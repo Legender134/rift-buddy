@@ -291,7 +291,7 @@ test('probes configured and PATH Python candidates until faster-whisper imports'
       callback(error, '', '');
     },
   });
-  assert.deepEqual(probes, [configured, path.join(os.homedir(), 'miniconda3', 'python.exe'), 'python', 'python3']);
+  assert.deepEqual(probes, [configured, 'python', 'python3']);
   assert.deepEqual(resolved, { ...tools, asrPython: 'python3' });
 });
 
