@@ -71,6 +71,7 @@ function createRoomCoordinator({
  let roomPublicShare = null;
  let ballotRoom = '';
  let roomBallotRound = 0;
+ let fallbackBallotModulePromise = null;
 
  const clearRoomBallot = () => {
   roomBallotRound++;
@@ -294,7 +295,7 @@ function createRoomCoordinator({
    roomPublicShare = roomPublicShare || renamedShare.share;
    if (!roomPublicShare) return;
    try {
-    getRoomUsagePublisher().publish({...roomPublicShare, ...(roomBallot ? {ballot: roomBallot} : {})}, {restoring: true});
+    (getRoomUsagePublisher?.() || roomService).publish({...roomPublicShare, ...(roomBallot ? {ballot: roomBallot} : {})}, {restoring: true});
    } catch (error) {
     roomAutoError = error?.message || '已连接房间，恢复分享失败';
     publishRoomUpdate(decorateRoom(roomService.snapshot()));
@@ -359,7 +360,7 @@ function createRoomCoordinator({
    }
    if (!snapshot || snapshot.mode === 'idle') throw Error('尚未创建或加入房间');
    const {ballot, championUsage, sessionGen, roomId, ...publicShare} = share || {};
-   const result = getRoomUsagePublisher().publish({...publicShare, ...(roomBallot ? {ballot: roomBallot} : {})});
+   const result = (getRoomUsagePublisher?.() || roomService).publish({...publicShare, ...(roomBallot ? {ballot: roomBallot} : {})});
    roomPublicShare = publicShare;
    return decorateRoom(result);
   },
@@ -378,7 +379,7 @@ function createRoomCoordinator({
      ? await Promise.resolve(roomBallotCore)
      : loadBallotRules
       ? await loadBallotRules()
-      : await import('../../src/core/room.mjs');
+      : await (fallbackBallotModulePromise ??= import('../../src/core/room.mjs'));
    const snapshot = roomService?.snapshot();
    if (
     service !== roomService ||
@@ -442,8 +443,8 @@ function createRoomCoordinator({
      throw Error('采用的候选或本人分路已变化，请重新选择');
     }
    }
-   const publicShare = roomPublicShare || snapshot.members.find(m => m.self)?.share || {lineup: [], pick: null, mode: 'rift'};
-   const result = getRoomUsagePublisher().publish({...publicShare, ballot});
+   const {ballot: _b, championUsage: _u, ...publicShare} = roomPublicShare || snapshot.members.find(m => m.self)?.share || {lineup: [], pick: null, mode: 'rift'};
+   const result = (getRoomUsagePublisher?.() || roomService).publish({...publicShare, ballot});
    roomBallot = ballot;
    return decorateRoom(result);
   },

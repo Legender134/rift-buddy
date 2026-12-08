@@ -1,4 +1,5 @@
 import {createFeedbackUI} from './feedback-view.mjs';
+import {championById} from './core/client-dictionary.mjs';
 import {hexAugmentDetail} from './core/hex-augment-detail.mjs';
 import {renderHexRankingsTabs,renderHexChampionsRanking,renderHexAugmentsRanking} from './hex-rankings-view.mjs';
 import {renderHexRadar} from './hex-radar-view.mjs';
@@ -143,7 +144,7 @@ import {ongoingGameView} from './ongoing-game-view.mjs';
 import {captureScroll,restoreScroll} from './scroll-state.mjs';
 import {ongoingGameAnalysisView} from './ongoing-game-analysis-view.mjs';
 import {analyzeAkariHistory,analyzeAkariTeam,compactAkariTimeline,inferHistoricalGroups} from './core/akari/bridge.mjs';
-import {matchHistoryToolsView,privateHistoryState,privateHistoryFilterTab} from './match-history-tools-view.mjs';
+import {matchHistoryToolsView,privateHistoryState,privateHistoryTab,privateHistoryGame,privateHistoryFilterTab} from './match-history-tools-view.mjs';
 import {parseHistoryFilterTree} from './core/match-history/filters.mjs';
 import {historyNavigationView} from './match-history-navigation-view.mjs';
 import {bindHistoryTooltips} from './match-history-hover.mjs';
@@ -230,13 +231,15 @@ async function changeWindowBuildSource(source){
 }
 const historyRequest=(operation,payload)=>api.matchHistory?api.matchHistory(operation,payload):Promise.reject(Error('请在桌面版连接客户端后查询战绩'));
 function currentHistoryCards(){
- const shown=privateHistoryState(history.state),tab=shown.tabs.find(t=>t.id===shown.current);
- return historyCardsView({...shown,tabs:tab?.page?[{...tab,page:{...tab.page,fullAnalysis:tab.analysis}}]:shown.tabs},data);
+ const tab=privateHistoryTab(history.state);
+ if(tab?.page)return historyCardsView({current:history.state.current,tabs:[{...tab,page:{...tab.page,fullAnalysis:tab.analysis}}]},data);
+ const shown=privateHistoryState(history.state);
+ return historyCardsView(shown,data);
 }
 function refreshHistoryAnalysis(){
- const tab=privateHistoryState(history.state).tabs.find(t=>t.id===history.state.current);if(!tab?.page)return;
+ const tab=privateHistoryTab(history.state);if(!tab?.page)return;
  const focus=disclosureState.captureFocus(app);disclosureState.capture(renderedDisclosureScope,app);
- const summary=app.querySelector('.history-summary');if(summary){const holder=document.createElement('template');const visible=history.visible().map(game=>tab.page.games.find(row=>row.id===game.id)||game);holder.innerHTML=historySummaryView(data,visible,{...tab.page,fullAnalysis:tab.analysis});summary.replaceWith(holder.content);}
+ const summary=app.querySelector('.history-summary');if(summary){const holder=document.createElement('template');const byId=new Map(tab.page.games.map(row=>[row.id,row]));const visible=history.visible().map(game=>byId.get(game.id)||game);holder.innerHTML=historySummaryView(data,visible,{...tab.page,fullAnalysis:tab.analysis});summary.replaceWith(holder.content);}
  const analysis=app.querySelector('.history-full-analysis');if(analysis){const body=analysis.querySelector('[data-history-analysis-body]');if(body)body.innerHTML=ongoingGameAnalysisView(tab.analysis,data,{streamer:history.state.streamer});}
  disclosureState.restore(renderedDisclosureScope,app);disclosureState.restoreFocus(focus,app);
 }
@@ -274,8 +277,8 @@ function acceptChampionUsage(value){
  if(route==='history'&&data){if(!patchChampionUsage(app,value,data,{mass:saved.preferences.familiarityMass}))render();history.autoLoadOwn(client,value).catch(error=>toast(error.message,true));}
 }
 const historyTooltips=bindHistoryTooltips({document,getData:()=>data,getGame:element=>{
- const tab=privateHistoryState(history.state).tabs.find(value=>value.id===history.state.current),id=Number(element.dataset.tipGame??element.closest('[data-history-match]')?.dataset.historyMatch);
- return tab?.details[id]?.game||tab?.page?.games.find(game=>game.id===id);
+ const id=Number(element.dataset.tipGame??element.closest('[data-history-match]')?.dataset.historyMatch);
+ return privateHistoryGame(history.state,id);
 }});
 // Loading ten players emits a change per page, rank and sample batch, and each
 // one repaints the whole page. Paint at most every 150 ms; the last change still paints.
@@ -658,7 +661,7 @@ const captureChampionReferenceFocus=()=>referenceFocus.captureChampionReferenceF
 const restoreChampionReferenceFocus=focus=>referenceFocus.restoreChampionReferenceFocus(focus);
 const captureRuneReferenceFocus=()=>referenceFocus.captureRuneReferenceFocus();
 const restoreRuneReferenceFocus=focus=>referenceFocus.restoreRuneReferenceFocus(focus);
-const champ=id=>data.champions.find(c=>c.id===id);
+const champ=id=>championById(data.champions,id);
 const roleName=id=>ROLES.find(r=>r.id===id)?.name||id;
 const assignedPlayerRole=()=>CLIENT_POSITION_ROLES[String(client.session?.myTeam?.find(p=>p.cellId===client.session.localPlayerCellId)?.assignedPosition||'').toUpperCase()];
 const rarityName={kSilver:'白银',kGold:'黄金',kPrismatic:'棱彩'};
@@ -732,13 +735,14 @@ function acceptSavedState(accepted,revision,base=savedBase){
  if(globalThis.localStorage)migrateBpPrivateSlots(savedBase?.draft?.slots,accepted.draft?.slots,true);
  const recommendationBefore=recommendationKey(recommendationInput());
  const previousPlanId=activeCreativePlan?.id;
- const previousChoice=JSON.stringify(saved.draft?.catalogChoice||null);
- const previous=JSON.stringify(saved),draftBefore=saved.draft,sourceBefore=JSON.stringify(saved.preferences.buildSource),guideBefore=JSON.stringify(saved.guide?.selection);
+ const prevChoice=saved.draft?.catalogChoice||null;
+ const previous=JSON.stringify(saved),draftBefore=saved.draft,prevSource=saved.preferences.buildSource,prevGuide=saved.guide?.selection;
  saved=rebaseWindowState(base,saved,accepted);savedBase=structuredClone(accepted);stateRevision=Math.max(stateRevision,revision);
  preparations.restore(saved.preparations);slots=saved.draft?.slots||initialSlots();scope=saved.draft?.scope||'party';soloRole=saved.draft?.soloRole||'';style=saved.draft?.style||saved.preferences.style||'fun';activeCreativePlan=saved.draft?.creativePlan||null;
  if(draftBefore?.clientGameId&&draftBefore.clientGameId!==saved.draft?.clientGameId||validPartyCount(draftBefore?.partyCount)&&!validPartyCount(saved.draft?.partyCount))clearSelectionUi();
  if(previousPlanId!==activeCreativePlan?.id&&(activeCreativePlan||lastTaskSelection?.comboId===previousPlanId))lastTaskSelection=null;
- if(previousChoice!==JSON.stringify(saved.draft?.catalogChoice||null)){
+ const nextChoice=saved.draft?.catalogChoice||null;
+ if(prevChoice!==nextChoice&&JSON.stringify(prevChoice)!==JSON.stringify(nextChoice)){
   lastTaskSelection=null;pendingIntentPreparation=null;pendingIntentPlanId='';
   // An open drawer belongs to the old explicit choice. Do not let a later
   // render or click apply it after another window selects a different group.
@@ -747,14 +751,14 @@ function acceptSavedState(accepted,revision,base=savedBase){
  // Configuration edits are already included in saved.preparations. Hydrate
  // open views before rendering; rendering an old drawer must not save its
  // stale defaults over a change accepted from the other window.
- if(viewed&&buildView&&!buildView.snapshotPreview){const currentGuide=saved.guide?.selection,guideChanged=!guideSyncPending&&guideBefore!==JSON.stringify(currentGuide)&&['id','role','mode'].every(field=>currentGuide?.[field]===viewed[field]);const next=guideChanged?currentGuide:saved.preparations.find(value=>preparationIdentity(value)===preparationIdentity(viewed));for(const field of [...CONFIGURATION_FIELDS,'augmentIds','compareIds','ownedAugmentIds'])delete buildView[field];Object.assign(buildView,{conditions:[],coreIndex:0},next||{id:viewed.id,role:viewed.role,mode:viewed.mode,...(viewed.comboId?{comboId:viewed.comboId,creativePlan:viewed.creativePlan}:{})});}
+ if(viewed&&buildView&&!buildView.snapshotPreview){const currentGuide=saved.guide?.selection,guideChanged=!guideSyncPending&&prevGuide!==currentGuide&&JSON.stringify(prevGuide)!==JSON.stringify(currentGuide)&&['id','role','mode'].every(field=>currentGuide?.[field]===viewed[field]);const next=guideChanged?currentGuide:saved.preparations.find(value=>preparationIdentity(value)===preparationIdentity(viewed));for(const field of [...CONFIGURATION_FIELDS,'augmentIds','compareIds','ownedAugmentIds'])delete buildView[field];Object.assign(buildView,{conditions:[],coreIndex:0},next||{id:viewed.id,role:viewed.role,mode:viewed.mode,...(viewed.comboId?{comboId:viewed.comboId,creativePlan:viewed.creativePlan}:{})});}
  if(companionPreview&&!companionPreview.readOnly&&!companionPreview.localReference){
   const next=saved.preparations.find(value=>preparationIdentity(value)===preparationIdentity(companionPreview));
   if(next)companionPreview={...structuredClone(next),readOnly:false};
  }
  if(pendingIntentPreparation){if(pendingIntentPlanId!==(activeCreativePlan?.id||'')){pendingIntentPreparation=null;pendingIntentPlanId='';}else pendingIntentPreparation=preparations.recall(pendingIntentPreparation);}
  if(!guideSyncPending){guideSelection=saved.guide?.selection||null;guideSyncBase=guideSelection;lastGuideSyncKey=guideSelection?buildChoiceKey(guideSelection):'';}
- if(sourceBefore!==JSON.stringify(saved.preferences.buildSource))dataState.selectSource();
+ if(prevSource!==saved.preferences.buildSource&&JSON.stringify(prevSource)!==JSON.stringify(saved.preferences.buildSource))dataState.selectSource();
  if(draftBefore?.clientGameId!==saved.draft?.clientGameId||recommendationBefore!==recommendationKey(recommendationInput())){markResultStale();cancelRecommendation();results=[];offset=0;queueCompanionRecommendation();}
  if(previousStreamer!==(saved.preferences.ongoing?.streamer===true))syncStreamerPreference();
  if(previous!==JSON.stringify(saved)){render();if(buildView)renderBuild();}
@@ -992,6 +996,7 @@ function render(){
  if(itemReference&&renderedItemReference&&itemReference.every((value,index)=>value===renderedItemReference[index]))return;
  const keptScroll=captureScroll(app);
  const sidebarPosition=captureSidebarPosition();
+ if(route!=='ongoing'&&typeof ongoingPaint!=='undefined'&&ongoingPaint){clearTimeout(ongoingPaint);ongoingPaint=null;}
  const content=route==='ongoing'?ongoingGameView(ongoing.state,data):route==='history'?matchHistoryView(history.state,data):route==='draft'?renderDraft():route==='room'?renderRoom():route==='builds'?renderLibrary():route==='reference'?renderReference():route==='rankings'?rankingContent():route==='patches'?'<div data-vue-route="patches"></div>':route==='hex'?renderHex():route==='favorites'?renderFavorites():renderSettings();
  historyTooltips.close();ongoingTooltips.close();replacingApp=true;let routeRender;
  try{routeRender=vueRoutes.render(app,shell+content+'</main></div></div>',{route,props:route==='favorites'?{data,favorites:saved.favorites}:route==='history'?currentHistoryCards():route==='builds'?{data,query:libraryQuery,role:libraryRole}:route==='patches'?{data,patch:patchVersion,query:patchQuery}:undefined});}finally{replacingApp=false;}
@@ -2248,16 +2253,18 @@ async function applyPreparedRunes(page,ticket,notice=null){
  return confirmed;
 }
 async function checkAppUpdate(silent=false){
- if(['checking','downloading','verifying','installing'].includes(appUpdate.phase))return;
- appUpdate={phase:'checking',release:null,received:0,total:null,error:'',via:null};if(!silent)render();
+ if(checkAppUpdate.busy||['checking','downloading','verifying','installing','pausing','cancelling'].includes(appUpdate.phase))return;
+ checkAppUpdate.busy=true;
+ const prev=appUpdate;
+ if(!silent){appUpdate={phase:'checking',release:null,received:0,total:null,error:'',via:null};render();}
  const cleanError=message=>String(message||'请稍后重试').replace(/^Error invoking remote method '[^']+':(?: Error:)?\s*/,'');
  try{
   const snapshot=await api.checkAppUpdate(silent);
-  if(appUpdate.phase==='checking')appUpdate={incrementalFailed:Boolean(snapshot.incrementalFailed),phase:snapshot.phase,release:snapshot.release||null,received:snapshot.received||0,total:snapshot.total??null,kind:snapshot.kind||snapshot.record?.kind||'full',via:snapshot.via||null,error:snapshot.error||'',...(snapshot.record?{record:snapshot.record}:{}),...(snapshot.dismissed?{dismissed:true}:{})};
+  if(appUpdate.phase==='checking'||(silent&&appUpdate===prev))appUpdate={incrementalFailed:Boolean(snapshot.incrementalFailed),phase:snapshot.phase,release:snapshot.release||null,received:snapshot.received||0,total:snapshot.total??null,kind:snapshot.kind||snapshot.record?.kind||'full',via:snapshot.via||null,fallbackNotice:Boolean(snapshot.fallbackNotice),error:snapshot.error||'',...(snapshot.record?{record:snapshot.record}:{}),...(snapshot.dismissed?{dismissed:true}:{})};
   if(['available','current','ready','paused'].includes(snapshot.phase)){saved.preferences.lastAppUpdateCheck=new Date().toISOString();persist();}
   if(!silent){if(snapshot.phase==='available')toast(`发现新版 v${snapshot.release.version}，可下载安装`);else if(snapshot.phase==='ready')toast(snapshot.record?.kind==='incremental'?'增量更新已就绪，可安装更新':'新版安装包已就绪，可退出并安装');else if(snapshot.phase==='paused')toast('已找到上次下载，可继续下载');else if(snapshot.phase==='current')toast('软件已是最新版本');else toast('软件更新检查未完成：'+cleanError(snapshot.error),true);}
- }catch(err){appUpdate={phase:'error',release:null,received:0,total:null,error:cleanError(err.message),via:null};if(!silent)toast('软件更新检查未完成：'+appUpdate.error,true);}
- finally{if(route==='settings'||!silent)render();}
+ }catch(err){if(!silent){appUpdate={phase:'error',release:null,received:0,total:null,error:cleanError(err.message),via:null};toast('软件更新检查未完成：'+appUpdate.error,true);}else if(appUpdate.phase==='checking')appUpdate=prev;}
+ finally{checkAppUpdate.busy=false;if(route==='settings'||!silent)render();}
 }
 let updateMirrorSave=null,updateMirrorError=null,appUpdateStart=null;
 function saveUpdateMirror(value){
@@ -2268,7 +2275,8 @@ function saveUpdateMirror(value){
 }
 async function downloadAppUpdate(options = {}){
  if(appUpdateStart)return;
- const request={previous:{...appUpdate},waitingSource:true};appUpdateStart=request;appUpdate={...appUpdate,phase:'downloading',incrementalFailed:false,error:''};render();
+ const keepPaused=appUpdate.phase==='paused'&&!options?.forceFull;
+ const request={previous:{...appUpdate},waitingSource:true};appUpdateStart=request;appUpdate={...appUpdate,phase:'downloading',incrementalFailed:false,fallbackNotice:false,error:'',...(keepPaused?{}:{received:0,total:null,via:null}),kind:options?.forceFull?'full':appUpdate.kind};render();
  try{
   while(updateMirrorSave){await updateMirrorSave;if(appUpdateStart!==request)return;}
   if(appUpdateStart!==request)return;
@@ -2284,7 +2292,7 @@ async function downloadAppUpdate(options = {}){
 }
 async function stopAppUpdateDownload(pause=false){
  const request=appUpdateStart?.waitingSource?appUpdateStart:null;
- if(request){appUpdateStart=null;appUpdate={...request.previous,phase:pause?'paused':'cancelling',error:''};render();if(pause)return;}
+ if(request){appUpdateStart=null;appUpdate={...request.previous,phase:pause?(request.previous.phase==='paused'?'paused':'available'):'cancelling',error:''};render();if(pause)return;}
  try{
   await (pause?api.pauseAppUpdate():api.cancelAppUpdate());
   if(request&&!appUpdateStart&&appUpdate.phase==='cancelling'){appUpdate={...request.previous,phase:'available',error:''};render();}
@@ -2766,7 +2774,7 @@ document.addEventListener('click',async event=>{
  else if(action==='app-update-pause')await stopAppUpdateDownload(true);
  else if(action==='app-update-install')await installAppUpdate();
  else if(action==='app-update-open-folder'){if(!api.openAppUpdateFolder)throw Error('请在桌面版打开更新文件夹');try{await api.openAppUpdateFolder();}catch(error){toast(String(error.message||'无法打开更新文件夹').replace(/^Error invoking remote method '[^']+':(?: Error:)?\s*/,''),true);}}
- else if(action==='app-update-delete'){try{await api.deleteAppUpdate();appUpdate={phase:'idle',release:null,received:0,total:null,error:'',via:null};render();}catch(err){toast(err.message,true);}}
+ else if(action==='app-update-delete'){try{await api.deleteAppUpdate();appUpdate={phase:'idle',release:null,received:0,total:null,error:'',via:null,kind:'full',fallbackNotice:false,incrementalFailed:false};render();}catch(err){toast(String(err.message||'清理未完成').replace(/^Error invoking remote method '[^']+':(?: Error:)?\s*/,''),true);}}
  else if(action==='app-update-dismiss'){saved.preferences.dismissedAppVersion=appUpdate.release?.tag;await persist();appUpdate={phase:'current',dismissed:true,release:appUpdate.release,received:0,total:null,error:'',via:null};render();}
 else if(action==='app-update-mirror-preset'){await saveUpdateMirror(String(el.dataset.url||''));render();}
 else if(action==='app-update-mirror-clear'){await saveUpdateMirror('');render();}
@@ -2832,9 +2840,9 @@ document.addEventListener('change',event=>{
   else{const next=changeCompanionPlan(data,buildSelection(),field,el.value);Object.assign(buildView,next);renderBuild();}
  }catch(error){toast(error.message,true);if(el.dataset.runeSurface==='companion')render();else renderBuild();}
 },true);
-function positionFitTooltip(event){const number=event.target.closest?.('.lineup-fit-number'),tip=number?.querySelector('.lineup-fit-hover');if(!tip||dismissedFitTooltip===number)return;dismissedFitTooltip=null;for(const open of document.querySelectorAll('.lineup-fit-hover:popover-open'))if(open!==tip)open.hidePopover();if(!tip.matches(':popover-open'))tip.showPopover();const bounds=number.getBoundingClientRect(),width=tip.offsetWidth||230,height=tip.offsetHeight||230;tip.style.left=Math.max(8,Math.min(innerWidth-width-8,bounds.right-width))+'px';tip.style.top=Math.max(8,Math.min(innerHeight-height-8,bounds.bottom+6))+'px';}
+function positionFitTooltip(event){const number=event.target.closest?.('.lineup-fit-number'),tip=number?.querySelector('.lineup-fit-hover');if(!tip||dismissedFitTooltip===number)return;dismissedFitTooltip=null;for(const open of document.querySelectorAll('.lineup-fit-hover:popover-open'))if(open!==tip)open.hidePopover();if(tip.matches(':popover-open'))return;tip.showPopover();const bounds=number.getBoundingClientRect(),width=tip.offsetWidth||230,height=tip.offsetHeight||230;tip.style.left=Math.max(8,Math.min(innerWidth-width-8,bounds.right-width))+'px';tip.style.top=Math.max(8,Math.min(innerHeight-height-8,bounds.bottom+6))+'px';}
 let dismissedFitTooltip=null;
-document.addEventListener('pointerover',positionFitTooltip);document.addEventListener('pointermove',positionFitTooltip);document.addEventListener('focusin',positionFitTooltip);
+document.addEventListener('pointerover',positionFitTooltip);document.addEventListener('focusin',positionFitTooltip);
 function hideFitTooltip(event){const number=event.target.closest?.('.lineup-fit-number');if(number&&!number.contains(event.relatedTarget)){if(dismissedFitTooltip===number)dismissedFitTooltip=null;number.querySelector('.lineup-fit-hover')?.hidePopover();}}
 document.addEventListener('pointerout',hideFitTooltip);document.addEventListener('focusout',hideFitTooltip);
 document.addEventListener('keydown',event=>{
@@ -2848,7 +2856,8 @@ document.addEventListener('input',event=>{referenceActions.handleReferenceInput(
 document.addEventListener('error',event=>{const img=event.target;if(img.tagName!=='IMG')return;if(img.dataset.fallback){const url=img.dataset.fallback;delete img.dataset.fallback;img.src=url;}else{img.style.visibility='hidden';}},true);
 window.addEventListener('unhandledrejection',event=>{toast(event.reason?.message||'操作失败，请重试',true);event.preventDefault();});
 let stopDataUpdates;
-window.addEventListener('pagehide',()=>{if(appUpdateStart?.waitingSource)appUpdateStart=null;stopDataUpdates?.();dataState.dispose();});
+function clearAppTimers(){for(const timer of [ongoingPaint,autoRecommendTimer,toastTimer,externalStateTimer,roomShareTimer,roomQuietTimer])clearTimeout(timer);ongoingPaint=null;}
+window.addEventListener('pagehide',()=>{if(appUpdateStart?.waitingSource)appUpdateStart=null;if(typeof clearAppTimers==='function')clearAppTimers();stopDataUpdates?.();dataState.dispose();});
 try{api.onHexRound?.(acceptHexRound);api.onHexScanResult?.(res=>{if(res?.slots?.length)render();});stopDataUpdates=api.onData?.(acceptSharedData);boot=await api.bootstrap();if(boot.appUpdate)appUpdate={...boot.appUpdate,incrementalFailed:Boolean(boot.appUpdate.incrementalFailed)};saved=boot.state;try{dataState.bootstrap({data:boot.data,revision:boot.dataRevision||0});}finally{boot.data=null;}savedBase=structuredClone(saved);stateRevision=boot.stateRevision||0;stateRecovery=saved.recovery||null;
  history.state.streamer=saved.preferences.ongoing?.streamer===true;
  ongoing.configure(saved.preferences.ongoing||{}).catch(()=>{});
