@@ -143,7 +143,16 @@
 <script>
 import {patchDirectionLabel} from '../core/patch-notes.mjs';
 import {dateLabel} from '../ui.mjs';
-import {championIcon} from '../core/client-dictionary.mjs';
+import {championIcon,championIdMap} from '../core/client-dictionary.mjs';
+
+const rowHaystackCache=new WeakMap();
+function rowHaystack(row,hero){
+ let cached=rowHaystackCache.get(row);
+ if(cached&&cached.hero===hero)return cached.text;
+ const text=[hero?.id,hero?.name,hero?.title,hero?.keywords,row.item,row.sourceName,row.system].join(' ').toLowerCase();
+ rowHaystackCache.set(row,{hero,text});
+ return text;
+}
 
 export default {
  props: {
@@ -159,9 +168,7 @@ export default {
    return this.patches.find(p => p.patch === this.patch) || this.patches[0] || null;
   },
   championById() {
-   const map = new Map();
-   for (const c of this.data?.champions || []) map.set(c.id, c);
-   return map;
+   return championIdMap(this.data?.champions);
   },
   needle() {
    return (this.query || '').trim().toLowerCase();
@@ -173,7 +180,7 @@ export default {
    for (let i = 0; i < (this.selected.champions || []).length; i++) {
     const row = this.selected.champions[i];
     const hero = this.championById.get(row.champion);
-    if (!this.matchesRow(row, hero)) continue;
+    if (this.needle && !rowHaystack(row, hero).includes(this.needle)) continue;
     let portrait = null;
     if (hero) {
      const cid = hero.id || (hero.key ? String(hero.key) : '');
@@ -200,7 +207,7 @@ export default {
    const rows = [];
    for (let i = 0; i < (this.selected.items || []).length; i++) {
     const row = this.selected.items[i];
-    if (!this.matchesRow(row, null)) continue;
+    if (this.needle && !rowHaystack(row, null).includes(this.needle)) continue;
     rows.push({
      key: `${this.selected.patch}:item:${row.item}:${i}`,
      name: row.item,
@@ -215,7 +222,7 @@ export default {
    const rows = [];
    for (let i = 0; i < (this.selected.systems || []).length; i++) {
     const row = this.selected.systems[i];
-    if (!this.matchesRow(row, null)) continue;
+    if (this.needle && !rowHaystack(row, null).includes(this.needle)) continue;
     rows.push({
      key: `${this.selected.patch}:system:${row.system}:${i}`,
      name: row.system,
@@ -227,13 +234,6 @@ export default {
   },
  },
  methods: {
-  matchesRow(row, hero) {
-   if (!this.needle) return true;
-   return [hero?.id, hero?.name, hero?.title, hero?.keywords, row.item, row.sourceName, row.system]
-    .join(' ')
-    .toLowerCase()
-    .includes(this.needle);
-  },
   directionLabel(direction) {
    return patchDirectionLabel(direction);
   },
