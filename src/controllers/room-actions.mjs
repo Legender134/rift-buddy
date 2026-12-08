@@ -198,7 +198,7 @@ export function createRoomActionHandler(ctx) {
         ctx.toast('已离开房间');
       } catch (error) {
         s.roomError = roomErrorMessage(error);
-        ctx.toast(s.roomError);
+        ctx.toast(s.roomError, true);
       } finally {
         ctx.render();
       }

@@ -275,10 +275,12 @@ export function mergePersonal(base,personal={duos:[],trios:[],loadouts:[],runes:
   }
   const ids=new Set(additions.map(x=>x.id));
   const comboKeys=(key==='duos'||key==='trios')?new Set(additions.map(comboKey)):null;
-  const skillKeys=key==='skillPlans'?new Set(additions.map(a=>`${a.champion}\0${a.role}\0${a.loadoutId}`)):null;
-  result[key]=(result[key]||[]).filter(x=>!ids.has(x.id)&&(!comboKeys||!comboKeys.has(comboKey(x)))&&(!skillKeys||!skillKeys.has(`${x.champion}\0${x.role}\0${x.loadoutId}`))).concat(additions);
+  const scopePart=v=>typeof v==='string'?`s${v.length}:${v}`:`${typeof v}:${String(v)}`;
+  const scopeKey=a=>`${scopePart(a.champion)}\0${scopePart(a.role)}\0${scopePart(a.loadoutId)}`;
+  const skillKeys=key==='skillPlans'?new Set(additions.map(scopeKey)):null;
+  result[key]=(result[key]||[]).filter(x=>!ids.has(x.id)&&(!comboKeys||!comboKeys.has(comboKey(x)))&&(!skillKeys||!skillKeys.has(scopeKey(x)))).concat(additions);
  }
- if(hasRunes||result.runes)result.runes={...result.runes,...(personal.runes||{})};
+ if(!result.runes||(typeof result.runes==='object'&&!Array.isArray(result.runes)))result.runes={...result.runes,...(personal.runes||{})};
  return validateCatalog(result);
 }
 export function catalogDiff(before,after){const changes=[];for(const [id,name] of Object.entries({name:"组合库名称",notes:"维护说明",source:"来源说明",version:"组合库版本",patch:"整理版本",reviewedAt:"复核日期",linkReviews:"逐条联动复核"}))if(JSON.stringify(before[id])!==JSON.stringify(after[id]))changes.push({kind:"metadata",type:"changed",id,name});for(const key of ['duos','trios','loadouts','runes','links','skillPlans']){const rows=c=>key==='runes'?Object.entries(c.runes).map(([id,v])=>({id,...v})):key==='links'?c.links.map(v=>({id:v.slice(0,2).sort().join(':'),name:v[2],value:v})):c[key]||[];const old=new Map(rows(before).map(v=>[v.id,v])),next=new Map(rows(after).map(v=>[v.id,v]));for(const [id,v] of next)if(!old.has(id)||JSON.stringify(old.get(id))!==JSON.stringify(v))changes.push({kind:key,type:old.has(id)?'changed':'added',id,name:v.name||id});for(const [id,v] of old)if(!next.has(id))changes.push({kind:key,type:'removed',id,name:v.name||id});}return changes;}

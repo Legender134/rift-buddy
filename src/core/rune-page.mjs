@@ -47,7 +47,7 @@ function getTreeIndex(trees){
   }
   const firstSlotOf=new Map();
   for(let s=0;s<slotSets.length;s++)for(const id of slotSets[s])if(!firstSlotOf.has(id))firstSlotOf.set(id,s);
-  map.set(tree.id,{slotSets,firstSlotOf});
+  if(!map.has(tree.id))map.set(tree.id,{slotSets,firstSlotOf});
  }
  treeIndexes.set(trees,{length:trees.length,refs,treeIds,slotRefs,slotLens,slotOffset,runeArrayRefs,runeArrayLens,runeIds,map});
  return map;

@@ -64,7 +64,8 @@ export const portrait=(c,cls='')=>{
  return `<img class="portrait ${cls}" src="${escape(localAssets[`champion/${cid}`]||(c.clientOnly&&fallback?fallback:`../data/images/champion/${cid}.png`))}" ${fallback?`data-fallback="${escape(fallback)}"`:''} alt="${escape(c.name||cid)}" decoding="async" loading="lazy" />`;
 };
 export const rosterPortrait=(c,cls='')=>c?portrait(c,cls).replace('<img ','<img draggable="false" '):`<span class="empty-portrait roster-empty" aria-hidden="true">${icon('user')}</span>`;
-let fallbackAssets=new Map(),localAssets={},remoteAssets=new Map();
+let fallbackAssets=new Map(),localAssets={},remoteAssets=new Map(),assetGeneration=0;
+export const getAssetGeneration=()=>assetGeneration;
 export function prepareAssets(data){
  const dd='https://ddragon.leagueoflegends.com';
  const fallback=new Map([
@@ -76,7 +77,7 @@ export function prepareAssets(data){
   ...data.runes.flatMap(t=>t.slots.flatMap(s=>s.runes.map(r=>[`rune/${r.id}`,`${dd}/cdn/img/${r.icon}`]))),
  ]);return {local:data.imageOverrides||{},fallback,remote:new Map((data.clientDictionary?.items||[]).filter(item=>item.icon&&!data.items[item.id]).map(item=>[`item/${item.id}`,item.icon]))};
 }
-export function installAssets(prepared){localAssets=prepared.local;fallbackAssets=prepared.fallback;remoteAssets=prepared.remote||new Map();}
+export function installAssets(prepared){localAssets=prepared.local;fallbackAssets=prepared.fallback;remoteAssets=prepared.remote||new Map();assetGeneration++;}
 export function configureAssets(data){installAssets(prepareAssets(data));}
 const defaultAssetFallback=(kind,id)=>kind==='champion'?championIcon(id):'';
 export const asset=(kind,id,alt='',cls='',tooltip=true)=>{const fallback=fallbackAssets.get(`${kind}/${id}`)||defaultAssetFallback(kind,id);return `<img class="${cls}" ${tooltip&&['item','rune','spell'].includes(kind)?`data-game-tooltip-kind="${kind}" data-game-tooltip-id="${escape(id)}"`:''} src="${escape(localAssets[`${kind}/${id}`]||remoteAssets.get(`${kind}/${id}`)||`../data/images/${kind}/${id}.png`)}" ${fallback?`data-fallback="${escape(fallback)}"`:''} alt="${escape(alt)}" decoding="async" loading="lazy" />`;};

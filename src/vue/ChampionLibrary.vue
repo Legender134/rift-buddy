@@ -31,9 +31,9 @@ import {championIcon} from '../core/client-dictionary.mjs';
 const ROLE_FILTERS = [{id: 'all', name: '全部位置'}, ...ROLES.map(r => ({id: r.id, name: r.name}))];
 const EMPTY_SET = new Set();
 const championBaseTileCache = new WeakMap();
-const supportedRoleMapCache = new WeakMap();
 
 function getBaseTileMeta(c) {
+ const tagsKey = Array.isArray(c.tags) ? c.tags.join('\0') : '';
  let meta = championBaseTileCache.get(c);
  if (
   meta &&
@@ -43,7 +43,7 @@ function getBaseTileMeta(c) {
   meta.titleRaw === c.title &&
   meta.icon === c.icon &&
   meta.clientOnly === c.clientOnly &&
-  meta.rolesRef === c.roles
+  meta.tagsKey === tagsKey
  ) {
   return meta;
  }
@@ -87,7 +87,7 @@ function getBaseTileMeta(c) {
   titleRaw: c.title,
   icon: c.icon,
   clientOnly: c.clientOnly,
-  rolesRef: c.roles,
+  tagsKey,
   overrideKey: `champion/${cid}`,
   defaultSrc,
   fallback,
@@ -107,8 +107,6 @@ function getBaseTileMeta(c) {
 function getSupportedByRoleMap(data) {
  if (!data?.champions?.length) return new Map();
  const evidence = buildRoleEvidence(data);
- const cached = supportedRoleMapCache.get(evidence);
- if (cached) return cached;
  const map = new Map();
  for (let i = 0; i < evidence.length; i++) {
   const entry = evidence[i];
@@ -119,7 +117,6 @@ function getSupportedByRoleMap(data) {
   }
   set.add(entry.champion);
  }
- supportedRoleMapCache.set(evidence, map);
  return map;
 }
 

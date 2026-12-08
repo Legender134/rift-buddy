@@ -1,6 +1,5 @@
 import {filterMatches,looksLikePuuid} from './core/match-history/model.mjs';
 import {compileHistoryFilter} from './core/match-history/filters.mjs';
-import {reuseUnchangedData} from './core/content-fingerprint.mjs';
 export function createHistoryController({request,onChange=()=>{},analyze=null,setTimer=setInterval,clearTimer=clearInterval}){
  const state={tabs:[],current:null,query:'',source:'auto',server:'',servers:[],error:'',searchResults:[],searching:false};let next=0,searchTicket=0,observedName='',observedSession='',observedConnected=false,autoSession='';
  const current=()=>state.tabs.find(t=>t.id===state.current);
@@ -16,15 +15,7 @@ export function createHistoryController({request,onChange=()=>{},analyze=null,se
   if(!games.size)replayTimers.delete(tab);
  }
  const alive=(tab,ticket)=>state.tabs.includes(tab)&&tab.ticket===ticket;
- const visibleCache=new WeakMap();
- const visibleForTab=tab=>{
-  const games=tab?.page?.games;
-  if(!Array.isArray(games)||!games.length)return [];
-  const filter=tab.filter||{};
-  let byGames=visibleCache.get(games);
-  if(!byGames){byGames=new WeakMap();visibleCache.set(games,byGames);}
-  return reuseUnchangedData(byGames,tab,{len:games.length,filter},()=>filterMatches(games,filter));
- };
+ const visibleForTab=tab=>tab?.page?filterMatches(tab.page.games,tab.filter):[];
  const recalculate=tab=>{if(analyze&&tab.page)tab.analysis=analyze(visibleForTab(tab),{timelines:tab.timelines||{}});};
  const timelineSizes=new WeakMap(),entrySizes=new WeakMap(),timelineLimit=24_000_000;
  const timelineSize=value=>{

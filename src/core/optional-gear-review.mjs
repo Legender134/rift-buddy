@@ -1,5 +1,5 @@
 import {comboKey,comboMembers} from './combo-members.mjs';
-import {catalogEntryRevision,createCatalogRevisionIndex} from './catalog-choice.mjs';
+import {catalogEntryRevision,createCatalogRevisionIndex,skillPlanScopeKey} from './catalog-choice.mjs';
 import {dependencyChanges} from './catalog-review.mjs';
 import {loadoutMechanicIssues} from './mechanics.mjs';
 import {validateRunePage} from './rune-page.mjs';
@@ -91,7 +91,7 @@ export function publicOptionalGearReviews(base,merged,personal={}){
  const personalLoadoutIds=personal.loadouts?.length?new Set(personal.loadouts.map(v=>v.id)):null;
  const personalRunes=personal.runes||null;
  const hasPersonalRunes=!!(personalRunes&&Object.keys(personalRunes).length);
- const personalSkillScopes=personal.skillPlans?.length?new Set(personal.skillPlans.map(v=>`${v.champion}\0${v.role}\0${v.loadoutId}`)):null;
+ const personalSkillScopes=personal.skillPlans?.length?new Set(personal.skillPlans.map(v=>skillPlanScopeKey(v.champion,v.role,v.loadoutId))):null;
  const mergedById=new Map();
  for(const list of [merged.duos||[],merged.trios||[]])for(let i=0;i<list.length;i++)if(!mergedById.has(list[i].id))mergedById.set(list[i].id,list[i]);
  const baseIndex=createCatalogRevisionIndex(base),mergedIndex=merged===base?baseIndex:createCatalogRevisionIndex(merged);
@@ -106,7 +106,7 @@ export function publicOptionalGearReviews(base,merged,personal={}){
    let overridden=false;
    for(let mIdx=0;mIdx<members.length;mIdx++){
     const m=members[mIdx],lid=m.loadoutId;
-    if(personalSkillScopes&&personalSkillScopes.has(`${m.champion}\0${m.role}\0${lid}`)){overridden=true;break;}
+    if(personalSkillScopes&&personalSkillScopes.has(skillPlanScopeKey(m.champion,m.role,lid))){overridden=true;break;}
     if(lid&&lid!=='default'){
      if(personalLoadoutIds&&personalLoadoutIds.has(lid)){overridden=true;break;}
      if(hasPersonalRunes){

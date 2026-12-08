@@ -53,7 +53,7 @@ import {favoriteBuildSummary, favoriteTeamSummary} from '../favorites-view.mjs';
 import {clientChampion, augmentById} from '../core/client-dictionary.mjs';
 import {ROLES} from '../core/rules.mjs';
 import {hexFavoriteIsCurrent} from '../core/hex-acquisition.mjs';
-import {dateLabel} from '../ui.mjs';
+import {dateLabel, getAssetGeneration} from '../ui.mjs';
 
 const ROLE_NAMES=new Map(ROLES.map(role=>[role.id,role.name]));
 const summaryCache=new WeakMap();
@@ -80,15 +80,18 @@ function favoriteRowKeys(favorites){
  });
 }
 function cachedFavoriteSummary(data,f,index){
+ const assetGen=getAssetGeneration();
  const cached=summaryCache.get(f);
- if(cached&&cached.version===data?.version&&cached.patch===data?.patch&&cached.champions===data?.champions&&cached.items===data?.items&&cached.runes===data?.runes&&cached.spells===data?.spells&&cached.augments===data?.augments&&cached.augmentError===data?.augmentError&&cached.augmentVersion===data?.augmentVersion&&cached.augmentDescriptions===data?.sources?.augmentDescriptions&&cached.builds===data?.builds&&cached.buildSource===data?.buildSource&&cached.buildSources===data?.buildSources&&cached.opponentBuildSources===data?.opponentBuildSources&&cached.hexBuilds===data?.hexBuilds&&cached.catalog===data?.catalog&&cached.catalogStatus===data?.catalogInfo?.status&&cached.loadoutStatus===data?.catalogInfo?.loadoutStatus&&cached.imageOverrides===data?.imageOverrides&&cached.index===index){
+ if(cached&&cached.version===data?.version&&cached.patch===data?.patch&&cached.champions===data?.champions&&cached.items===data?.items&&cached.runes===data?.runes&&cached.spells===data?.spells&&cached.augments===data?.augments&&cached.augmentError===data?.augmentError&&cached.augmentVersion===data?.augmentVersion&&cached.augmentDescriptions===data?.sources?.augmentDescriptions&&cached.builds===data?.builds&&cached.buildSource===data?.buildSource&&cached.buildSources===data?.buildSources&&cached.opponentBuildSources===data?.opponentBuildSources&&cached.hexBuilds===data?.hexBuilds&&cached.hexAugmentStats===data?.hexAugmentStats&&cached.hexWinRates===data?.hexWinRates&&cached.catalog===data?.catalog&&cached.catalogStatus===data?.catalogInfo?.status&&cached.loadoutStatus===data?.catalogInfo?.loadoutStatus&&cached.mechanicSourceRevision===data?.mechanicSourceRevision&&cached.clientDictionary===data?.clientDictionary&&cached.imageOverrides===data?.imageOverrides&&cached.assetGen===assetGen&&cached.index===index){
   return cached;
  }
  const entry={
   version:data?.version,patch:data?.patch,champions:data?.champions,items:data?.items,runes:data?.runes,spells:data?.spells,augments:data?.augments,
   augmentError:data?.augmentError,augmentVersion:data?.augmentVersion,augmentDescriptions:data?.sources?.augmentDescriptions,
   builds:data?.builds,buildSource:data?.buildSource,buildSources:data?.buildSources,opponentBuildSources:data?.opponentBuildSources,hexBuilds:data?.hexBuilds,
-  catalog:data?.catalog,catalogStatus:data?.catalogInfo?.status,loadoutStatus:data?.catalogInfo?.loadoutStatus,imageOverrides:data?.imageOverrides,index,
+  hexAugmentStats:data?.hexAugmentStats,hexWinRates:data?.hexWinRates,
+  catalog:data?.catalog,catalogStatus:data?.catalogInfo?.status,loadoutStatus:data?.catalogInfo?.loadoutStatus,
+  mechanicSourceRevision:data?.mechanicSourceRevision,clientDictionary:data?.clientDictionary,imageOverrides:data?.imageOverrides,assetGen,index,
   buildSummary:f.type==='build'?favoriteBuildSummary(data,f):'',
   teamSummary:f.type==='team'?favoriteTeamSummary(data,f,index,{includeConfigurations:false}):'',
  };

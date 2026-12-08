@@ -23,6 +23,9 @@ export function catalogChoiceMatches(choice,combo,slots){
  return !!choice&&!!combo&&choice.id===combo.id&&choice.members.map(key).sort().join('|')===comboKey(combo)&&choice.members.every(m=>slots.some(s=>!s.publicIntent&&s.role===m.role&&s.champion===m.champion));
 }
 
+const scopePart=v=>typeof v==='string'?`s${v.length}:${v}`:`${typeof v}:${String(v)}`;
+export const skillPlanScopeKey=(champion,role,loadoutId)=>`${scopePart(champion)}\0${scopePart(role)}\0${scopePart(loadoutId)}`;
+
 export function createCatalogRevisionIndex(catalog){
  if(!catalog||!Array.isArray(catalog.loadouts)||!catalog.runes)return null;
  const loadoutsById=new Map();
@@ -36,7 +39,7 @@ export function createCatalogRevisionIndex(catalog){
  for(let i=0;i<plans.length;i++){
   const p=plans[i];
   if(!p)continue;
-  const scopeKey=`${p.champion}\0${p.role}\0${p.loadoutId}`;
+  const scopeKey=skillPlanScopeKey(p.champion,p.role,p.loadoutId);
   let bucket=skillPlansByScope.get(scopeKey);
   if(!bucket){bucket=[];skillPlansByScope.set(scopeKey,bucket);}
   bucket.push({plan:p,pos:i});
@@ -87,13 +90,13 @@ export function catalogEntryRevision(combo,catalog,revisionIndex=null){
  const runes={};
  for(let i=0;i<runeIds.length;i++){
   const id=runeIds[i];
-  runes[id]=catalog.runes[id];
+  Object.defineProperty(runes,id,{value:catalog.runes[id],enumerable:true,writable:true,configurable:true});
  }
  let skillPlans;
  if(revisionIndex){
   const matched=[];
   for(let i=0;i<members.length;i++){
-   const m=members[i],bucket=revisionIndex.skillPlansByScope.get(`${m.champion}\0${m.role}\0${m.loadoutId}`);
+   const m=members[i],bucket=revisionIndex.skillPlansByScope.get(skillPlanScopeKey(m.champion,m.role,m.loadoutId));
    if(!bucket)continue;
    for(let j=0;j<bucket.length;j++){
     const entry=bucket[j];

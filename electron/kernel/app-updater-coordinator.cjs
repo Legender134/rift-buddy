@@ -269,6 +269,7 @@ function createAppUpdaterCoordinator({
    let fellBack = false;
    const forceFull = Boolean(options?.forceFull);
    const prev = status;
+   const wantFull = forceFull || (prev.phase === 'paused' || prev.phase === 'error') && prev.kind === 'full';
    const service = updater();
    const settleStopped = async record => {
     let paused;
@@ -313,13 +314,13 @@ function createAppUpdaterCoordinator({
        incrementalFailed: false,
        received: prev.phase === 'paused' && !forceFull ? prev.received : 0,
        total: prev.phase === 'paused' && !forceFull ? prev.total : null,
-       kind: forceFull ? 'full' : prev.kind,
+       kind: wantFull ? 'full' : prev.kind,
        via: prev.phase === 'paused' && !forceFull ? prev.via || null : null,
       });
       let lastPublishAt = 0, lastPublishBytes = -1, lastPublishTotal = undefined, lastPublishVia = null, lastPublishPhase = '', lastPublishKind = '';
       record = await service.download(release, {
        signal: abort.signal,
-       forceFull: forceFull || prev.phase === 'paused' && prev.kind === 'full',
+       forceFull: wantFull,
        onProgress: p => {
         if (stopMode) return;
         if (p.note === 'mirror-fallback') fellBack = true;
@@ -362,7 +363,7 @@ function createAppUpdaterCoordinator({
       });
      } catch (error) {
       if (stopMode) return settleStopped();
-      publish({phase: 'error', release, error: error.message, incrementalFailed: error.incremental === true});
+      publish({phase: 'error', release, error: error.message, incrementalFailed: error.incremental === true, ...(wantFull || status.kind === 'full' ? {kind: 'full'} : {})});
       throw error;
      }
      if (stopMode) return settleStopped(record);
