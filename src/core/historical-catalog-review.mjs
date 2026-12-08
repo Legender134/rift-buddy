@@ -1,5 +1,5 @@
 import {comboKey,comboMembers} from './combo-members.mjs';
-import {catalogEntryRevision,createCatalogRevisionIndex} from './catalog-choice.mjs';
+import {catalogEntryRevision,createCatalogRevisionIndex,skillPlanScopeKey} from './catalog-choice.mjs';
 import {createCatalogReviewIndex,dependencyRecords,reviewBaseline,fingerprint} from './catalog-review.mjs';
 import {mechanicSourceContentMatches,olderPatch} from './mechanic-source.mjs';
 import {memberLoadoutAvailable} from './optional-gear-review.mjs';
@@ -17,7 +17,7 @@ export function publicHistoricalOrigins(base,personal={}){
  const personalLoadoutIds=personal.loadouts?.length?new Set(personal.loadouts.map(v=>v.id)):null;
  const personalRunes=personal.runes||null;
  const hasPersonalRunes=!!(personalRunes&&Object.keys(personalRunes).length);
- const personalSkillScopes=personal.skillPlans?.length?new Set(personal.skillPlans.map(v=>`${v.champion}\0${v.role}\0${v.loadoutId}`)):null;
+ const personalSkillScopes=personal.skillPlans?.length?new Set(personal.skillPlans.map(v=>skillPlanScopeKey(v.champion,v.role,v.loadoutId))):null;
  const revIndex=createCatalogRevisionIndex(base);
  for(const list of [base.duos||[],base.trios||[]]){
   for(let i=0;i<list.length;i++){
@@ -27,7 +27,7 @@ export function publicHistoricalOrigins(base,personal={}){
    let overridden=false;
    for(let mIdx=0;mIdx<members.length;mIdx++){
     const m=members[mIdx],lid=m.loadoutId;
-    if(personalSkillScopes&&personalSkillScopes.has(`${m.champion}\0${m.role}\0${lid}`)){overridden=true;break;}
+    if(personalSkillScopes&&personalSkillScopes.has(skillPlanScopeKey(m.champion,m.role,lid))){overridden=true;break;}
     if(lid&&lid!=='default'){
      if(personalLoadoutIds&&personalLoadoutIds.has(lid)){overridden=true;break;}
      if(hasPersonalRunes){
@@ -82,8 +82,8 @@ export function historicalSkillCompatible(entry,catalog,data,revision,defaults=n
   const members=comboMembers(entry);if(!unchanged(entry,members.map(member=>member.champion)))return false;
   for(const member of members){
    const hero=heroesById.get(member.champion);if(!hero)return false;
-   const bucket=revisionIndex?revisionIndex.skillPlansByScope.get(`${member.champion}\0${member.role}\0${member.loadoutId}`):null;
-   const skills=bucket?bucket.map(b=>b.plan):(catalog.skillPlans||[]).filter(plan=>plan.champion===member.champion&&plan.role===member.role&&plan.loadoutId===member.loadoutId);
+   const bucket=revisionIndex?revisionIndex.skillPlansByScope.get(skillPlanScopeKey(member.champion,member.role,member.loadoutId)):null;
+   const skills=revisionIndex?(bucket?bucket.map(b=>b.plan):[]):(catalog.skillPlans||[]).filter(plan=>plan.champion===member.champion&&plan.role===member.role&&plan.loadoutId===member.loadoutId);
    if(skills.some(plan=>!notFuture(plan.patch)||!unchanged(plan,[member.champion])))return false;
    if(!member.loadoutId||member.loadoutId==='default')continue;
    const loadout=loadoutsById.get(member.loadoutId);

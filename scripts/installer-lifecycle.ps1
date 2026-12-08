@@ -80,7 +80,12 @@ function StopInstalled([string]$Root){
   $Proc=$null
   try{
    $Proc=Get-Process -Id $Entry.ProcessId -ErrorAction SilentlyContinue
-   if($Proc -and !$Proc.HasExited -and $Proc.MainWindowHandle -ne 0){$null=$Proc.CloseMainWindow();$null=$Proc.WaitForExit(2000)}
+   if(!$Proc){continue}
+   $null=$Proc.Handle
+   if($Proc.HasExited){continue}
+   $Current=Get-CimInstance Win32_Process -Filter ('ProcessId='+$Entry.ProcessId) -ErrorAction SilentlyContinue
+   if(!$Current -or !(IsAllowedProcessPath $Current.ExecutablePath $Allowed) -or $Current.CreationDate -ne $Entry.CreationDate){continue}
+   if($Proc.MainWindowHandle -ne 0){$null=$Proc.CloseMainWindow();$null=$Proc.WaitForExit(2000)}
   }catch{}finally{if($Proc){$Proc.Dispose()}}
  }
  for($Round=0;$Round -lt 10;$Round++){
@@ -90,10 +95,13 @@ function StopInstalled([string]$Root){
   foreach($Entry in $Remaining){
    $Proc=$null
    try{
+    $Proc=Get-Process -Id $Entry.ProcessId -ErrorAction SilentlyContinue
+    if(!$Proc){continue}
+    $null=$Proc.Handle
+    if($Proc.HasExited){continue}
     $Current=Get-CimInstance Win32_Process -Filter ('ProcessId='+$Entry.ProcessId) -ErrorAction SilentlyContinue
     if(!$Current -or !(IsAllowedProcessPath $Current.ExecutablePath $Allowed) -or $Current.CreationDate -ne $Entry.CreationDate){continue}
-    $Proc=Get-Process -Id $Entry.ProcessId -ErrorAction SilentlyContinue
-    if($Proc -and !$Proc.HasExited){Stop-Process -Id $Entry.ProcessId -Force -ErrorAction SilentlyContinue;$Handles+=$Proc;$Proc=$null}
+    $Proc.Kill();$Handles+=$Proc;$Proc=$null
    }catch{}finally{if($Proc){$Proc.Dispose()}}
   }
   foreach($Handle in $Handles){try{if(!$Handle.HasExited){$null=$Handle.WaitForExit(3000)}}catch{}finally{$Handle.Dispose()}}

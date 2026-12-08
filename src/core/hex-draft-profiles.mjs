@@ -31,6 +31,14 @@ function computeHexDraftProfile(hero,patch){
  return legacy?.reviewed&&mechanicReview(hero,patch)==='current'?{traits:legacy,evidence:null}:null;
 }
 
+function cloneTraits(t){
+ const copy={...t};
+ if(Array.isArray(copy.roles))copy.roles=copy.roles.slice();
+ if(copy.damageWeights&&typeof copy.damageWeights==='object')copy.damageWeights={...copy.damageWeights};
+ if(copy.window&&typeof copy.window==='object')copy.window={...copy.window};
+ return copy;
+}
+
 // This review covers base-kit public-bench comparisons only. It cannot renew
 // Rift cooperation rules, augment affinity, rankings or build recommendations.
 export function hexDraftProfile(hero,patch){
@@ -39,15 +47,15 @@ export function hexDraftProfile(hero,patch){
   heroProfileCache,
   hero,
   {
-   patch:patch??null,
-   id:hero.id??null,
-   stats:hero.stats??null,
-   mechanics:hero.mechanics??null,
-   mechanicSource:hero.mechanicSource??null,
-   tags:hero.tags??null,
-   info:hero.info??null,
+   patch,
+   id:hero.id,
+   stats:hero.stats,
+   mechanics:hero.mechanics,
+   mechanicSource:hero.mechanicSource,
+   tags:hero.tags,
+   info:hero.info,
   },
   ()=>computeHexDraftProfile(hero,patch)
  );
- return result?{traits:{...result.traits},evidence:result.evidence}:null;
+ return result?{traits:cloneTraits(result.traits),evidence:result.evidence}:null;
 }

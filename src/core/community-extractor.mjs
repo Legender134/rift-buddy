@@ -119,7 +119,7 @@ function entityIndexSignature(data) {
   const items = [];
   for (const item of Object.values(data.items ?? {})) {
     if (item?.maps?.['12'] && item.inStore && item.gold?.purchasable !== false) {
-      items.push([Number(item.id), item.name]);
+      items.push([item.id, item.name]);
     }
   }
   return [champs, augs, items];

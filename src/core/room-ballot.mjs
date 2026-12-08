@@ -194,8 +194,8 @@ function prepareProposalAvailability(current,champions,{clientSession,includePre
 }
 export function roomBallotBoard(room,current,champions,options={}){
  const members=(room?.members||[]).filter(m=>m.online!==false),groups=new Map();
- const isAvailable=members.length?prepareProposalAvailability(current,champions,options):null;
- for(const member of members){const proposal=member.share?.ballot?.proposal;if(!proposal||!isAvailable(proposal.lineup))continue;const key=proposalKey(proposal);let row=groups.get(key);
+ let isAvailable=null;
+ for(const member of members){const proposal=member.share?.ballot?.proposal;if(!proposal)continue;isAvailable??=prepareProposalAvailability(current,champions,options);if(!isAvailable(proposal.lineup))continue;const key=proposalKey(proposal);let row=groups.get(key);
   if(!row){
    const ids=[proposal.strategy?.curated?.id,...(proposal.strategy?.shared?.routes||[]).map(route=>route.loadoutGroup?.id)].filter(Boolean);
    const combo=proposal.mode==='rift'&&(ids.length?ids.map(id=>selectedCatalogCombo(proposal.lineup,id,options.catalogStatus,options.patch)).find(Boolean):currentCombo(proposal.lineup,null,null,options.catalogStatus,null,null,{patch:options.patch}));

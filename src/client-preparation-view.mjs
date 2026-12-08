@@ -14,10 +14,10 @@ export function clientPreparationFingerprint(data,plan){
  if(!b.runePage)return '';
  const preserveFlashSlot=!['d','f'].includes(data.flashSlot),comboId=s.comboId||'';
  const cached=fingerprintCache.get(b);
- if(cached&&cached.items===data.items&&cached.patch===data.patch&&cached.id===s.id&&cached.role===s.role&&cached.mode===s.mode&&cached.preserveFlashSlot===preserveFlashSlot&&cached.comboId===comboId)return cached.fingerprint;
+ if(cached&&cached.items===data.items&&cached.champions===data.champions&&cached.champion===champion&&cached.championKey===champion.key&&cached.championName===champion.name&&cached.patch===data.patch&&cached.id===s.id&&cached.role===s.role&&cached.mode===s.mode&&cached.preserveFlashSlot===preserveFlashSlot&&cached.comboId===comboId)return cached.fingerprint;
  const value={champion:s.id,role:s.role,mode:s.mode,page:b.runePage,summoners:[...b.summoners],preserveFlashSlot,itemSet:createItemSet(champion,b,data)};
  const fingerprint=JSON.stringify([value,b.skillOrder,b.first,b.priority,comboId]);
- fingerprintCache.set(b,{items:data.items,patch:data.patch,id:s.id,role:s.role,mode:s.mode,preserveFlashSlot,comboId,fingerprint});
+ fingerprintCache.set(b,{items:data.items,champions:data.champions,champion,championKey:champion.key,championName:champion.name,patch:data.patch,id:s.id,role:s.role,mode:s.mode,preserveFlashSlot,comboId,fingerprint});
  return fingerprint;
 }
 

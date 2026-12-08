@@ -11,22 +11,33 @@ import {promisify} from 'node:util';
 import {fileURLToPath} from 'node:url';
 import {createAppUpdateService} from '../services/app-update.mjs';
 import {appUpdatePanel} from '../src/app-update-view.mjs';
-import {GITEE_REPOSITORY_URL, compareVersions, releasePageUrl, mirrorManifestName, mirrorPartName, setupFileName} from '../src/core/app-update.mjs';
+import {GITEE_REPOSITORY_URL, compareVersions, releasePageUrl, mirrorManifestName, mirrorPartName, setupFileName, deltaManifestName, deltaFileName} from '../src/core/app-update.mjs';
+import {payloadManifest, installManifestText, INSTALL_MANIFEST} from '../scripts/installer-payload.mjs';
 import {localDirectory} from '../services/game-installation.mjs';
 import {buildAugmentDescriptions} from '../services/augments.mjs';
 import {getBuild, buildRoleEvidence, rankedClientRoles} from '../src/core/builds.mjs';
 import {RULE_CATALOG} from '../src/core/rules.mjs';
-import {validateCatalog, configureCatalog} from '../src/core/catalog.mjs';
+import {validateCatalog, configureCatalog, mergePersonal} from '../src/core/catalog.mjs';
+import {catalogEntryRevision, createCatalogRevisionIndex} from '../src/core/catalog-choice.mjs';
+import {createPairStatisticsIndex} from '../src/core/pair-statistics.mjs';
+import {validateRunePage} from '../src/core/rune-page.mjs';
+import {validHexAugmentStats} from '../src/core/hex-pool-evidence.mjs';
+import {nextSkill} from '../src/core/skill-advice.mjs';
 import {matchupPreparation, selectMatchupPreparation} from '../src/core/matchup-preparation.mjs';
 import {roomBallotBoard} from '../src/core/room-ballot.mjs';
 import {hexDraftProfile} from '../src/core/hex-draft-profiles.mjs';
-import {hexHandbookAugments, hexHandbookAugmentEntries} from '../src/core/hex-acquisition.mjs';
+import {hexHandbookAugments, hexHandbookAugmentEntries, hexAugmentAcquisition} from '../src/core/hex-acquisition.mjs';
 import {deriveLocalHexRankings} from '../src/core/hex-rankings.mjs';
 import {generateStatisticalHexPlays} from '../src/core/community-radar.mjs';
 import {matchesRules} from '../src/core/match-history/filters.mjs';
-import {championById, championIndex} from '../src/core/client-dictionary.mjs';
+import {championById, championIndex, augmentById, runeIndex} from '../src/core/client-dictionary.mjs';
 import {createReferenceActionHandler} from '../src/controllers/reference-actions.mjs';
+import {createRoomActionHandler} from '../src/controllers/room-actions.mjs';
 import {createHistoryController} from '../src/match-history-controller.mjs';
+import {matchHistoryView} from '../src/match-history-view.mjs';
+import {hexAugmentRankingView} from '../src/hex-draft-view.mjs';
+import {clientPreparationFingerprint} from '../src/client-preparation-view.mjs';
+import {installAssets, getAssetGeneration} from '../src/ui.mjs';
 import {createRoomService} from '../services/room.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -603,4 +614,334 @@ Write-Output $r
   const {stdout} = await execFileAsync(psExe, ['-NoProfile', '-NonInteractive', '-Command', script]);
   assert.equal(stdout.trim(), 'False');
  }
+ const text = raw.toString('utf8');
+ assert.match(text, /\$null=\$Proc\.Handle/, 'StopInstalled must pin m_processHandle via $Proc.Handle before CIM verification');
+ assert.match(text, /\$Proc\.Kill\(\)/, 'StopInstalled must kill via pinned Process handle instead of Stop-Process -Id');
+ assert.doesNotMatch(text, /Stop-Process -Id/, 'StopInstalled must not re-lookup PID via Stop-Process -Id');
+});
+
+test('multi-channel failover while offline preserves saved partial and rejects inverted 206 Content-Range', async t => {
+ const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'rb-offline-multichan-'));
+ t.after(() => fs.rm(dir, {recursive: true, force: true}));
+ const release = {version: '99.0.0', tag: 'v99.0.0', githubAvailable: true, giteeAvailable: true};
+ const bin = crypto.randomBytes(64 * 1024);
+ const file = setupFileName(release.version);
+ let mode = 'pause';
+ const ranges = [];
+ const server = http.createServer((req, res) => {
+  const name = req.url.split('/').at(-1);
+  if (name === `SHA256SUMS-${release.version}.txt`) {
+   res.writeHead(200); res.end(`${sha(bin)}  ${file}\n`); return;
+  }
+  const start = Number(/^bytes=(\d+)-$/.exec(req.headers.range || '')?.[1] || 0);
+  ranges.push(start);
+  if (mode === 'pause') {
+   res.writeHead(200, {'Content-Length': String(bin.length)});
+   res.write(bin.subarray(0, 16384));
+   return;
+  }
+  if (mode === 'inverted-206') {
+   res.writeHead(206, {'Content-Range': `bytes ${start}-${start - 1}/${start}`, 'Content-Length': '0'});
+   res.end();
+   return;
+  }
+  res.writeHead(start ? 206 : 200, {...(start ? {'Content-Range': `bytes ${start}-${bin.length - 1}/${bin.length}`} : {}), 'Content-Length': String(bin.length - start)});
+  res.end(bin.subarray(start));
+ });
+ server.listen(0, '127.0.0.1');
+ await once(server, 'listening');
+ t.after(async () => { server.closeAllConnections(); await new Promise(r => server.close(r)); });
+ const baseOpts = {
+  currentVersion: '1.0.0', tempDir: dir, storeFile: path.join(dir, 'app-update.json'),
+  insecureHosts: ['github.com', 'gitee.com'],
+  request: (url, {signal, ...opts}, cb) => http.request({...opts, hostname: '127.0.0.1', port: server.address().port, path: url.pathname}, cb),
+ };
+ const s1 = createAppUpdateService(baseOpts);
+ const ac = new AbortController();
+ await assert.rejects(s1.download(release, {signal: ac.signal, onProgress: p => { if (p.received >= 16384) ac.abort('pause'); }}), /取消/);
+ assert.equal((await s1.partial())?.received, 16384);
+
+ // Now both GitHub and Gitee are offline (ENOTFOUND): fallback channel must NOT wipe the saved partial!
+ const sOffline = createAppUpdateService({
+  ...baseOpts, insecureHosts: [],
+  lookup: async () => { throw Object.assign(Error('getaddrinfo ENOTFOUND'), {code: 'ENOTFOUND'}); },
+ });
+ await assert.rejects(sOffline.download(release), /ENOTFOUND/);
+ assert.equal((await sOffline.partial())?.received, 16384, 'Multi-channel offline failover must preserve saved partial');
+
+ // Network returns: resumes from 16384 cleanly
+ mode = 'ok';
+ const done = await s1.download(release);
+ assert.equal(done.sha256, sha(bin));
+ assert.equal(ranges.at(-1), 16384);
+
+ // Inverted 206 Content-Range (rangeEnd < range) must be rejected
+ await s1.cleanup();
+ mode = 'pause';
+ const ac2 = new AbortController();
+ await assert.rejects(s1.download({version: '99.0.0', tag: 'v99.0.0'}, {signal: ac2.signal, onProgress: p => { if (p.received >= 16384) ac2.abort('pause'); }}), /取消/);
+ mode = 'inverted-206';
+ await assert.rejects(s1.download({version: '99.0.0', tag: 'v99.0.0'}), /续传范围/);
+ assert.equal(await s1.partial(), null);
+});
+
+test('retrying transiently failed forceFull download preserves full mode even when delta manifest exists', async t => {
+ const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'rb-forcefull-retry-'));
+ const installDir = path.join(dir, 'installed');
+ await fs.mkdir(installDir);
+ await fs.writeFile(path.join(installDir, 'app.bin'), 'base-binary');
+ const base = await payloadManifest(installDir, '1.0.0');
+ await fs.writeFile(path.join(installDir, INSTALL_MANIFEST), installManifestText(base));
+ t.after(() => fs.rm(dir, {recursive: true, force: true}));
+
+ const release = {version: '99.0.0', tag: 'v99.0.0', githubAvailable: true, giteeAvailable: false};
+ const fullBin = crypto.randomBytes(32768), fullName = setupFileName(release.version);
+ const deltaBin = Buffer.from('small-delta'), deltaName = deltaFileName('1.0.0', release.version), metaName = deltaManifestName(release.version);
+ const meta = Buffer.from(JSON.stringify({schema: 1, version: release.version, packages: [{from: '1.0.0', baseManifestSha256: sha(installManifestText(base)), file: deltaName, bytes: deltaBin.length, sha256: sha(deltaBin)}]}));
+ const hits = [];
+ let failFull = 'half', activeRes = null;
+ const server = http.createServer((req, res) => {
+  const name = req.url.split('/').at(-1);
+  hits.push({name, range: req.headers.range || null});
+  if (name === metaName) { res.writeHead(200); res.end(meta); return; }
+  if (name === deltaName) { res.writeHead(200, {'Content-Length': String(deltaBin.length)}); res.end(deltaBin); return; }
+  if (name === `SHA256SUMS-${release.version}.txt`) { res.writeHead(200); res.end(`${sha(fullBin)}  ${fullName}\n${sha(meta)}  ${metaName}\n`); return; }
+  if (name === fullName) {
+   const start = Number(/^bytes=(\d+)-$/.exec(req.headers.range || '')?.[1] || 0);
+   if (failFull === 'half') {
+    if (start === 0) {
+     activeRes = res;
+     res.writeHead(200, {'Content-Length': String(fullBin.length)});
+     res.write(fullBin.subarray(0, 8192));
+     return;
+    }
+    res.writeHead(503); res.end(); return;
+   }
+   res.writeHead(start ? 206 : 200, {...(start ? {'Content-Range': `bytes ${start}-${fullBin.length - 1}/${fullBin.length}`} : {}), 'Content-Length': String(fullBin.length - start)});
+   res.end(fullBin.subarray(start));
+   return;
+  }
+  res.writeHead(404); res.end();
+ });
+ server.listen(0, '127.0.0.1');
+ await once(server, 'listening');
+ t.after(async () => { server.closeAllConnections(); await new Promise(r => server.close(r)); });
+
+ const service = createAppUpdateService({
+  currentVersion: '1.0.0', installDir, tempDir: path.join(dir, 'dl'), storeFile: path.join(dir, 'app-update.json'),
+  insecureHosts: ['github.com'],
+  request: (url, {signal, ...opts}, cb) => http.request({...opts, hostname: '127.0.0.1', port: server.address().port, path: url.pathname}, cb),
+ });
+ await assert.rejects(service.download(release, {
+  forceFull: true,
+  onProgress: p => { if (p.received >= 8192 && activeRes) { const r = activeRes; activeRes = null; r.destroy(); } },
+ }), /503|中断/);
+ assert.equal((await service.partial())?.kind, 'full');
+ assert.equal((await service.partial())?.received, 8192);
+ // Plain retry (without forceFull) must detect saved full partial, skip delta, and resume from 8192
+ failFull = 'ok';
+ hits.length = 0;
+ const rec = await service.download(release);
+ assert.equal(rec.kind, 'full');
+ assert.equal(rec.sha256, sha(fullBin));
+ assert.equal(hits.some(h => h.name === metaName || h.name === deltaName), false);
+ assert.equal(hits.find(h => h.name === fullName)?.range, 'bytes=8192-');
+
+ // Coordinator must also retain forceFull across an immediate 0-byte error
+ const {createAppUpdaterCoordinator} = await import('../electron/kernel/app-updater-coordinator.cjs');
+ const seenForceFull = [];
+ let failOnce = true;
+ const mockSvc = {
+  sweep: async () => ({}), partial: async () => null, pending: async () => null, cleanup: async () => {},
+  download: async (_r, opts) => {
+   seenForceFull.push(Boolean(opts.forceFull));
+   if (failOnce) { failOnce = false; throw Error('temporary 503'); }
+   return {version: release.version, bytes: 100, sha256: 'a'.repeat(64), kind: 'full', via: 'direct'};
+  },
+ };
+ const handlers = new Map();
+ const coord = createAppUpdaterCoordinator({
+  guard: (k, fn) => handlers.set(k, fn), shell: {openPath: async () => ''},
+  app: {getVersion: () => '1.0.0', quit: () => {}}, updater: () => mockSvc,
+  compareVersions, releasePageUrl, getState: () => ({preferences: {}}),
+  isQuitting: () => false, markQuitting: () => {}, publishProgress: () => {}, startBackgroundSweeps: false,
+ });
+ coord.setStatus({phase: 'available', release});
+ await assert.rejects(handlers.get('app-update-download')({forceFull: true}), /503/);
+ await handlers.get('app-update-download')();
+ assert.deepEqual(seenForceFull, [true, true]);
+});
+
+test('core engine parity fixes: pair-statistics, catalog-choice, mergePersonal, hexDraftProfile, rune-page, client-dictionary, hex-acquisition, hex-pool-evidence, skill-advice', async () => {
+ // 1. createPairStatisticsIndex type-tagged patch bucket & non-string patch safety
+ const snap = {
+  schema: 1, source: 'OP.GG', region: 'kr', tier: 'emerald_plus', patch: '16.21',
+  entries: [],
+ };
+ const champs = [{id: 'Ahri', key: 103}, {id: 'LeeSin', key: 64}];
+ const idxStr = createPairStatisticsIndex(snap, champs, {patch: '16.21'});
+ const idxNum = createPairStatisticsIndex(snap, champs, {patch: 16.21});
+ const idxSentinel = createPairStatisticsIndex(snap, champs, {patch: '\0u'});
+ const idxUndef = createPairStatisticsIndex(snap, champs, {patch: undefined});
+ const idxSym = createPairStatisticsIndex(snap, champs, {patch: Symbol('p')});
+ assert.notEqual(idxStr, idxNum);
+ assert.notEqual(idxSentinel, idxUndef);
+ assert.ok(idxSym);
+
+ // 2. catalogEntryRevision handles '__proto__' rune & type-tagged skillPlan scope keys
+ const miniCat = {
+  loadouts: [{id: 'l1', runes: ['__proto__']}],
+  runes: Object.defineProperty({}, '__proto__', {value: {name: 'proto-rune'}, enumerable: true, writable: true, configurable: true}),
+  skillPlans: [
+   {id: 'sp-undef', champion: 'Ahri', role: 'mid', loadoutId: undefined, order: 'QWE'},
+   {id: 'sp-str', champion: 'Ahri', role: 'mid', loadoutId: 'undefined', order: 'EWQ'},
+  ],
+ };
+ const comboUndef = {id: 'c1', members: [{champion: 'Ahri', role: 'mid', loadoutId: undefined}, {champion: 'LeeSin', role: 'jungle', loadoutId: 'l1'}]};
+ const comboStr = {id: 'c1', members: [{champion: 'Ahri', role: 'mid', loadoutId: 'undefined'}, {champion: 'LeeSin', role: 'jungle', loadoutId: 'l1'}]};
+ const revIdx = createCatalogRevisionIndex(miniCat);
+ assert.equal(catalogEntryRevision(comboUndef, miniCat, revIdx), catalogEntryRevision(comboUndef, miniCat, null));
+ assert.notEqual(catalogEntryRevision(comboUndef, miniCat, revIdx), catalogEntryRevision(comboStr, miniCat, revIdx));
+
+ // 3. mergePersonal succeeds when base.runes is omitted and personal has array additions without personal.runes
+ const baseNoRunes = structuredClone(RULE_CATALOG);
+ delete baseNoRunes.runes;
+ baseNoRunes.loadouts = [];
+ baseNoRunes.duos = [];
+ baseNoRunes.trios = [];
+ baseNoRunes.skillPlans = [];
+ const merged = mergePersonal(baseNoRunes, {
+  duos: [{
+   ...RULE_CATALOG.duos[0],
+   id: 'personal-only-duo',
+   members: [
+    {role: 'mid', champion: 'Ahri', job: '先手控制', loadoutId: 'default'},
+    {role: 'jungle', champion: 'LeeSin', job: '跟进爆发', loadoutId: 'default'},
+   ],
+  }],
+ });
+ assert.deepEqual(merged.runes, {});
+ assert.equal(merged.duos.length, 1);
+
+ // 4. hexDraftProfile legacy 16.20 clones nested roles/damageWeights/window
+ const data = await loadBundledGame();
+ const coopBase = JSON.parse(await fs.readFile(new URL('../src/core/cooperation-baseline.json', import.meta.url), 'utf8'));
+ const anchor = coopBase.sourceAnchors.Aatrox;
+ const aatrox1620 = structuredClone(data.champions.find(c => c.id === 'Aatrox'));
+ aatrox1620.mechanicSource = {...aatrox1620.mechanicSource, patch: '16.20', version: anchor.input.version, character: anchor.input.character, dataDragonURL: anchor.input.dataDragon.url};
+ const leg1 = hexDraftProfile(aatrox1620, '16.20');
+ assert.ok(leg1, '16.20 legacy hexDraftProfile fixture must resolve non-null');
+ const origRoles = [...leg1.traits.roles];
+ leg1.traits.roles.push('POISON');
+ leg1.traits.damageWeights.ad = 999;
+ leg1.traits.window.kind = 'POISON';
+ const leg2 = hexDraftProfile(aatrox1620, '16.20');
+ assert.deepEqual(leg2.traits.roles, origRoles);
+ assert.notEqual(leg2.traits.damageWeights.ad, 999);
+ assert.notEqual(leg2.traits.window.kind, 'POISON');
+
+ // 5. First-wins duplicate tree/rune IDs & NaN lookup guards
+ const dupTrees = [
+  {id: 8000, slots: [{runes: [{id: 8005, name: 'first'}]}, {runes: [{id: 9111, name: 'r1'}]}, {runes: [{id: 9104, name: 'r2'}]}, {runes: [{id: 8014, name: 'r3'}]}]},
+  {id: 8000, slots: [{runes: [{id: 9999, name: 'second'}]}, {runes: [{id: 9111, name: 'r1'}]}, {runes: [{id: 9104, name: 'r2'}]}, {runes: [{id: 8014, name: 'r3'}]}]},
+  {id: 8400, slots: [{runes: [{id: 8437, name: 'g'}]}, {runes: [{id: 8444, name: 's1'}]}, {runes: [{id: 8451, name: 's2'}]}]},
+ ];
+ assert.equal(validateRunePage({primaryStyleId: 8000, subStyleId: 8400, selectedPerkIds: [8005, 9111, 9104, 8014, 8444, 8451, 5008, 5008, 5001]}, dupTrees), true);
+ const rIdx = runeIndex(dupTrees);
+ assert.equal(rIdx.treesById.get(8000), dupTrees[0]);
+ assert.equal(championById([{id: NaN, key: 1}], NaN), undefined);
+ assert.equal(augmentById([{id: NaN}], NaN), undefined);
+
+ // 6. hexAugmentAcquisition non-string key, validHexAugmentStats non-enumerable combos, nextSkill array priority/first
+ assert.doesNotThrow(() => hexAugmentAcquisition(data, {id: 99999, key: 12345}));
+ const statRec = {
+  schema: 1, champion: 'Ahri', patch: '16.21', source: 'Mayhem:Meta',
+  sourceUrl: 'https://mayhemmeta.com/champions/ahri?patch=16.21', fetchedAt: '2026-10-10T00:00:00Z',
+  rows: [{id: 1, games: 100, withheld: false, rarity: 'Silver', pickRate: 10, winRate: 50, baselineWinRate: 50}],
+ };
+ Object.defineProperty(statRec, 'combos', {value: undefined, enumerable: false});
+ assert.ok(validHexAugmentStats(statRec, 'Ahri', '16.21'));
+ assert.equal(nextSkill('Ahri', ['Q', 'W', 'E'], ['Q', 'E', 'W'], {matched: true, level: 1, skills: {Q: 0, W: 0, E: 0, R: 0}}), 'Q');
+});
+
+test('UI & controller fixes: rosterPreview undefined team, visible() isolation, asset generation cache invalidation, clientPreparationFingerprint, ChampionLibrary tags, room-leave toast', async () => {
+ const data = await loadBundledGame();
+ // 1. rosterPreview handles participants with team: undefined without dropping them
+ const gameUndefTeam = {
+  id: 1, queue: 420, map: 11, duration: 1200, created: 1700000000000, arena: false,
+  self: {id: 1, name: 'Me', champion: 103, result: 'win', kills: 5, deaths: 1, assists: 5, kda: 10, kp: 0.5, damage: 10000, damageShare: 0.3, cs: 150, csPerMinute: 7.5, items: [], spells: [], runes: []},
+  participants: [
+   {id: 1, name: 'Alpha', champion: 103, team: undefined},
+   {id: 2, name: 'Beta', champion: 64, team: 200},
+  ],
+ };
+ const histHtml = matchHistoryView(
+  {tabs: [{id: 1, page: {player: {name: 'Me'}, games: [gameUndefTeam], start: 0, count: 20}, filter: {}, details: {}, options: {}}], current: 1, query: '', source: 'auto', server: '', servers: []},
+  data
+ );
+ assert.match(histHtml, /Alpha/);
+ assert.match(histHtml, /Beta/);
+ const gameArenaUndef = {...gameUndefTeam, id: 2, arena: true, participants: [{id: 1, name: 'A', champion: 103, team: undefined}, {id: 2, name: 'B', champion: 64, team: 'CHERRY-1'}]};
+ const arenaHtml = matchHistoryView(
+  {tabs: [{id: 1, page: {player: {name: 'Me'}, games: [gameArenaUndef], start: 0, count: 20}, filter: {}, details: {}, options: {}}], current: 1, query: '', source: 'auto', server: '', servers: []},
+  data
+ );
+ assert.match(arenaHtml, /已知 1 队 · 部分未读取/);
+
+ // 2. controller.visible() returns detached array & observes in-place game swap
+ const ctrl = createHistoryController({
+  request: async op => op === 'profile' ? null : {handle: 'h1', player: {puuid: 'p1', name: 'Me'}, games: [{id: 1, queue: 420, pve: false, self: {result: 'win'}}], hasMore: false, start: 0, count: 1},
+ });
+ await ctrl.open({puuid: 'p1'});
+ const vis1 = ctrl.visible();
+ vis1.push({id: 999});
+ assert.equal(ctrl.visible().length, 1);
+ ctrl.current().page.games[0] = {id: 2, queue: 420, pve: false, self: {result: 'loss'}};
+ assert.equal(ctrl.visible()[0].id, 2);
+
+ // 3. installAssets bumps assetGeneration and invalidates hexAugmentRankingView cache
+ const genBefore = getAssetGeneration();
+ const augData = structuredClone(data);
+ const rHtml1 = hexAugmentRankingView(augData);
+ const firstAugId = rHtml1.match(/data-id="(\d+)"/)?.[1];
+ assert.ok(firstAugId, 'Bundled hexAugmentRankingView must render at least one ranked augment');
+ installAssets({local: {[`augment/${firstAugId}`]: 'file:///custom-aug-icon.png'}, fallback: new Map(), remote: new Map()});
+ assert.equal(getAssetGeneration(), genBefore + 1);
+ const rHtml2 = hexAugmentRankingView(augData);
+ assert.match(rHtml2, /custom-aug-icon\.png/);
+ installAssets({local: {}, fallback: new Map(), remote: new Map()});
+
+ // 4. clientPreparationFingerprint invalidates when champion name mutates
+ const prepData = structuredClone(data);
+ const ahri = prepData.champions.find(c => c.id === 'Ahri');
+ const selection = {id: 'Ahri', role: 'mid', mode: 'rift'};
+ const build = getBuild(ahri, 'mid', prepData, selection);
+ const fp1 = clientPreparationFingerprint(prepData, {selection, build});
+ ahri.name = '九尾妖狐测试改名';
+ const fp2 = clientPreparationFingerprint(prepData, {selection, build});
+ assert.notEqual(fp1, fp2);
+
+ // 5. ChampionLibrary getBaseTileMeta invalidates when c.tags changes on unreviewed champion
+ const {default: ChampionLibrary} = await import('../src/generated/ChampionLibrary.mjs');
+ const fakeHero = {id: 'UnreviewedHeroX', key: 99999, name: '新英雄', title: '测试', tags: ['Marksman']};
+ const libData = {...data, champions: [fakeHero]};
+ const ctx1 = {data: libData, query: '', role: 'all', roleFilters: [], champions: [fakeHero], supportedByRole: new Map()};
+ const t1 = ChampionLibrary.computed.tiles.call(ctx1);
+ assert.equal(t1[0].defaultRole, 'bottom');
+ fakeHero.tags = ['Mage'];
+ const t2 = ChampionLibrary.computed.tiles.call(ctx1);
+ assert.equal(t2[0].defaultRole, 'mid');
+
+ // 6. room-leave error passes error=true to ctx.toast
+ const toasts = [];
+ const roomHandler = createRoomActionHandler({
+  state: {roomError: '', roomBusy: false},
+  api: {roomLeave: async () => { throw Error('disconnect failed'); }},
+  render: () => {},
+  toast: (msg, isErr) => toasts.push({msg, isErr}),
+  applyRoomSnapshot: () => {},
+ });
+ await roomHandler.handleAction('room-leave', {dataset: {}});
+ assert.equal(toasts.length, 1);
+ assert.equal(toasts[0].isErr, true);
 });

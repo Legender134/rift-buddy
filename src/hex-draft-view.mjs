@@ -1,7 +1,7 @@
 import {hexPartyDraft} from './core/hex-party-draft.mjs';
 import {hexAugmentStatistics} from './core/hex-augment-statistics.mjs';
 import {reuseUnchangedData} from './core/content-fingerprint.mjs';
-import {escape as e,portrait,button,asset} from './ui.mjs';
+import {escape as e,portrait,button,asset,getAssetGeneration} from './ui.mjs';
 
 const labels={self:'我',party:'我们',teammate:'队友'};
 const zhNumber=new Intl.NumberFormat('zh-CN');
@@ -88,5 +88,5 @@ export function hexAugmentRankingView(data){
   return `<section class="hex-augment-ranking" aria-label="全英雄强化胜率榜"><header class="companion-section-head"><h3>强化胜率</h3>${coverage?`<small>${e(coverage)}</small>`:''}<details class="hex-ranking-source"><summary aria-label="强化统计来源" title="统计口径与来源">ⓘ</summary><div>${e(details)}<br>${e(basis)}<br>${e(stats.attribution)} ${button('link','来源 ↗','','quiet small',`data-url="${e(stats.sourceUrl)}"`)}${stats.licenseUrl&&stats.licenseUrl!==stats.sourceUrl?' '+button('link','许可','','quiet small',`data-url="${e(stats.licenseUrl)}"`):''}</div></details></header><div class="hex-augment-ranking-grid">${rowParts.join('')}</div></section>`;
  };
  if(!cacheOwner)return renderHtml();
- return reuseUnchangedData(augmentRankingHtmlCache,cacheOwner,{stats,overrides:data.imageOverrides??null},renderHtml);
+ return reuseUnchangedData(augmentRankingHtmlCache,cacheOwner,{stats,overrides:data.imageOverrides??null,assetGen:getAssetGeneration()},renderHtml);
 }

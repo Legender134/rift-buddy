@@ -143,15 +143,16 @@ function detailView(data,d,id){
 // links every name. Arena games have up to eight subteams, and even one unknown
 // subteam key would collapse into a single unreadable column, so Arena always
 // shows the summary instead.
+const UNSET_TEAM=Symbol();
 function rosterPreview(data,m){
  const parts=m.participants||[];
  const teams=[];
- let t0=undefined,t1=undefined;
+ let t0=UNSET_TEAM,t1=UNSET_TEAM;
  for(let i=0;i<parts.length;i++){
   const t=parts[i].team;
   if(t===t0||t===t1)continue;
-  if(t0===undefined){t0=t;teams.push(t);}
-  else if(t1===undefined){t1=t;teams.push(t);}
+  if(t0===UNSET_TEAM){t0=t;teams.push(t);}
+  else if(t1===UNSET_TEAM){t1=t;teams.push(t);}
   else if(!teams.includes(t))teams.push(t);
  }
  if(m.arena||teams.length>2){

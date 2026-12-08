@@ -31,7 +31,7 @@ function getChampionIndex(list){
  for(let i=0;i<list.length;i++){
   const c=list[i];refs[i]=c;ids[i]=c?.id;keys[i]=c?.key;
   if(!c)continue;
-  if(c.id!==undefined&&!byId.has(c.id)){byId.set(c.id,i);mapById.set(c.id,c);}
+  if(c.id!==undefined&&!Number.isNaN(c.id)&&!byId.has(c.id)){byId.set(c.id,i);mapById.set(c.id,c);}
   const k=Number(c.key);if(Number.isSafeInteger(k)&&k>0&&!byKey.has(k)){byKey.set(k,i);mapByKey.set(k,c);}
  }
  lockMap(mapById);lockMap(mapByKey);
@@ -41,7 +41,7 @@ function getChampionIndex(list){
 }
 
 export function championById(list,id){
- if(!Array.isArray(list)||id===undefined||id===null)return undefined;
+ if(!Array.isArray(list)||id===undefined||id===null||Number.isNaN(id))return undefined;
  const idx=getChampionIndex(list),pos=idx.byId.get(id);
  return pos!==undefined?list[pos]:undefined;
 }
@@ -92,7 +92,7 @@ export function runeIndex(trees){
   const tree=trees[i];
   refs.push(tree);treeIds.push(tree?.id);slotRefs.push(tree?.slots);slotOffset.push(runeArrayRefs.length);
   if(!tree){slotLens.push(0);continue;}
-  treesById.set(tree.id,tree);
+  if(!treesById.has(tree.id))treesById.set(tree.id,tree);
   const slots=Array.isArray(tree.slots)?tree.slots:[];
   slotLens.push(slots.length);
   for(let s=0;s<slots.length;s++){
@@ -103,8 +103,9 @@ export function runeIndex(trees){
     const r=runes[j];
     runeRefs.push(r);runeIds.push(r?.id);runeNames.push(r?.name);
     if(!r)continue;
-    byId.set(r.id,r);
-    byStringId.set(String(r.id),r);
+    if(!byId.has(r.id))byId.set(r.id,r);
+    const sid=String(r.id);
+    if(!byStringId.has(sid))byStringId.set(sid,r);
     names.set(r.id,r.name);
     if(s===0&&!keystones.has(r.id))keystones.set(r.id,r);
    }
@@ -137,8 +138,10 @@ function getAugmentIndex(list){
  for(let i=0;i<list.length;i++){
   const a=list[i];refs[i]=a;ids[i]=a?.id;
   if(!a)continue;
-  if(!byId.has(a.id)){byId.set(a.id,i);mapById.set(a.id,a);}
-  const s=String(a.id);if(!byStringId.has(s)){byStringId.set(s,i);mapByStringId.set(s,a);}
+  if(!Number.isNaN(a.id)){
+   if(!byId.has(a.id)){byId.set(a.id,i);mapById.set(a.id,a);}
+   const s=String(a.id);if(!byStringId.has(s)){byStringId.set(s,i);mapByStringId.set(s,a);}
+  }
  }
  lockMap(mapById);lockMap(mapByStringId);
  cached={length:list.length,refs,ids,byId,byStringId,objectMaps:Object.freeze({byId:mapById,byStringId:mapByStringId})};
@@ -150,7 +153,7 @@ export function augmentIndex(list){
  return idx?idx.objectMaps:EMPTY_AUGMENT_INDEX;
 }
 export function augmentById(list,id){
- if(!Array.isArray(list)||id===undefined||id===null)return undefined;
+ if(!Array.isArray(list)||id===undefined||id===null||Number.isNaN(id))return undefined;
  const cached=getAugmentIndex(list);
  const pos=cached.byId.get(id)??cached.byStringId.get(String(id));
  return pos!==undefined?list[pos]:undefined;

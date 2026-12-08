@@ -85,7 +85,7 @@ export async function binaryPatches(baseDirectory,targetDirectory,base,target,ch
   // than re-downloading app.asar. Require a clear compressed saving in that case.
   if(patchByteLength>=row.bytes*.5&&gzipSync(Buffer.from(patchJson)).length>=gzipSync(targetBytes).length*.5)continue;
   const addedBytes=patchByteLength+(files.length?1:0);
-  if(files.length>=200||totalJsonBytes+addedBytes>maxDescriptorBytes)continue;
+  if(patch.operations.length<1||patch.operations.length>100000||files.length>=200||totalJsonBytes+addedBytes>maxDescriptorBytes)continue;
   totalJsonBytes+=addedBytes;
   reusedBytes+=patch.reusedBytes;files.push(patch);
  }

@@ -87,7 +87,7 @@ export function validHexPoolRecord(record,hero,patch){
 export function validHexAugmentStats(record,hero,patch){
  if(!record||record.schema!==1||record.champion!==hero||record.patch!==patch||record.source!=='Mayhem:Meta'||typeof record.fetchedAt!=='string'||!Number.isFinite(Date.parse(record.fetchedAt))||!Array.isArray(record.rows)||!record.rows.length||record.rows.length>400)return null;
  const protoClean=isObjectProtoClean();
- const hasCombos=Object.hasOwn(record,'combos');
+ const hasCombos=Object.prototype.propertyIsEnumerable.call(record,'combos');
  if(!hasExactKeys(record,hasCombos?AUG_STATS_KEYS_8:AUG_STATS_KEYS_7,hasCombos?AUG_STATS_SET_8:AUG_STATS_SET_7,protoClean))return null;
  if(!validMayhemSource(record,hero,patch))return null;
  const stamp=nextIdStamp(),rows=record.rows,rLen=rows.length;

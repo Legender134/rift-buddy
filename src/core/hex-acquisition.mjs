@@ -25,7 +25,7 @@ export function hexAugmentAcquisition(data,augment){
  const current=isCurrentHexData(data);
  // Withdrawing an explanation cannot promote a system record into an ordinary
  // offer. Preserve the ID/namespace boundary even if source identity drifts.
- const keyStr=augment.key||'';
+ const keyStr=typeof augment.key==='string'?augment.key:'';
  const system=skills.has(augment.id)||augment.id===3176||keyStr.startsWith('GoH_PentakillAug_');
  if(system&&(!current||augment.key!==(augment.id===3176?'GoH_PentakillAug_Generic':'GoH_PentakillAug_'+skills.get(augment.id))))return UNVERIFIED_SPECIAL_ACQ;
  if(!current)return UNKNOWN_ACQ;

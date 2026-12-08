@@ -181,10 +181,17 @@ export function createAppUpdateService({currentVersion,installDir='',tempDir=os.
   const localFailure=e=>{e.localFailure=true;return e;};
   const removeLocal=async file=>{try{await removeFile(file);}catch(e){throw localFailure(e);}};
   const channelKey=via==='mirror'?'mirror:'+crypto.createHash('sha256').update(mirror).digest('hex').slice(0,16):via;
-  let opened;
-  try{opened=await partials.open({release,key:[release.version,setup,delta?.sha256||manifest?.sha256||'full',channelKey].join(':'),total:delta?.bytes||manifest?.bytes||null,kind:delta?'incremental':'full',via});}catch(e){throw localFailure(e);}
-  const {handle,raw}=opened,target=raw.file;
-  let received=raw.received,total=raw.total;
+  const partialKey=[release.version,setup,delta?.sha256||manifest?.sha256||'full',channelKey].join(':');
+  const partialMeta={release,key:partialKey,total:delta?.bytes||manifest?.bytes||null,kind:delta?'incremental':'full',via};
+  let opened=null,handle=null,raw=null,target=null,received=0,total=partialMeta.total;
+  const ensureOpen=async()=>{
+   if(opened)return opened;
+   try{opened=await partials.open(partialMeta);}catch(e){throw localFailure(e);}
+   ({handle,raw}=opened);target=raw.file;received=raw.received;total=raw.total;
+   return opened;
+  };
+  const existing=await partials.read().catch(()=>null);
+  if(existing?.key===partialKey)await ensureOpen();
   const savePartial=async()=>{raw.total=total;raw.via=via;raw.received=received;await partials.save(raw);};
   const progress=(stage,note)=>{if(onProgress)onProgress({received,total,stage,via,note,kind:delta?'incremental':'full'});};
   try{
@@ -212,13 +219,14 @@ export function createAppUpdateService({currentVersion,installDir='',tempDir=os.
        if(status===206){
         const match=/^bytes (\d+)-(\d+)\/(\d+)$/.exec(h['content-range']||'');
         const rangeEnd=match?Number(match[2]):-1,rangeTotal=match?Number(match[3]):-1;
-        if(!match||Number(match[1])!==range||rangeEnd+1!==rangeTotal||rangeTotal>assetCap||asset.bytes&&rangeTotal!==asset.bytes||(!manifest&&total!=null&&rangeTotal!==total)||length!=null&&length!==rangeEnd-range+1)throw Error('续传范围不一致，请重新下载');
+        if(!match||Number(match[1])!==range||rangeEnd<range||rangeEnd+1!==rangeTotal||rangeTotal>assetCap||asset.bytes&&rangeTotal!==asset.bytes||(!manifest&&total!=null&&rangeTotal!==total)||length!=null&&length!==rangeEnd-range+1)throw Error('续传范围不一致，请重新下载');
         responseLimit=rangeEnd-range+1;
         if(!manifest)total=rangeTotal;
        }else{
         if(range){received=assetStart;partBytes=0;if(partHash)partHash=crypto.createHash('sha256');await handle.truncate(assetStart);}
         if(length!=null&&(!Number.isInteger(length)||length<0||length>assetCap))throw Error('安装包超过大小限制，已停止下载');
         if(asset.bytes&&length!=null&&length!==asset.bytes)throw Error('下载文件与发布校验不一致，已删除；请稍后重试');
+        if(!opened)await ensureOpen();
         responseLimit=asset.bytes??length??SETUP_BYTES_LIMIT;
         if(!manifest)total=asset.bytes??length;
        }
@@ -250,9 +258,11 @@ export function createAppUpdateService({currentVersion,installDir='',tempDir=os.
   }catch(e){
    const paused=Boolean(signal?.aborted&&signal.reason==='pause');
    const keepRecoverable=!signal?.aborted&&!e.localFailure&&e.transient===true&&received>0;
-   await handle.close().catch(()=>{});
-   if((paused&&received>0)||keepRecoverable){try{await savePartial();}catch{}}
-   else await partials.clear().catch(error=>{throw localFailure(error);});
+   if(handle)await handle.close().catch(()=>{});
+   if(opened){
+    if((paused&&received>0)||keepRecoverable){try{await savePartial();}catch{}}
+    else await partials.clear().catch(error=>{throw localFailure(error);});
+   }
    throw e;
   }
   try{await handle.close();}catch(e){await partials.clear();throw localFailure(e);}
@@ -320,10 +330,12 @@ export function createAppUpdateService({currentVersion,installDir='',tempDir=os.
   }
   await cleanup({partials:false});
   const savedPartial=await partials.read().catch(()=>null);
+  const existingPartial=savedPartial&&savedPartial.release?.version===release.version&&savedPartial.kind==='full'&&savedPartial.received>0?savedPartial:null;
+  const useFull=forceFull||Boolean(existingPartial);
   let checkedIncremental=false;
   try{
-   const candidate=forceFull?null:await incrementalPackage(release,{signal});
-   checkedIncremental=!forceFull&&Boolean(installDir);
+   const candidate=useFull?null:await incrementalPackage(release,{signal});
+   checkedIncremental=!useFull&&Boolean(installDir);
    if(candidate){
     const resumeIncDirect=Boolean(savedPartial&&savedPartial.release?.version===release.version&&savedPartial.kind==='incremental'&&savedPartial.via==='direct'&&savedPartial.received>0&&release.githubAvailable!==false);
     const resumeIncGitee=Boolean(savedPartial&&savedPartial.release?.version===release.version&&savedPartial.kind==='incremental'&&savedPartial.via==='gitee'&&savedPartial.received>0&&release.giteeAvailable!==false);
@@ -337,8 +349,6 @@ export function createAppUpdateService({currentVersion,installDir='',tempDir=os.
     let lastError;
     for(const [index,channel] of channels.entries()){
      if(index>0){
-      // Never resume unverified partial bytes from a failing proxy/channel onto another source.
-      await partials.clear().catch(()=>{});
       if(channel.mirrorFallback)onProgress?.({received:0,total:null,stage:'downloading',via:'direct',note:'mirror-fallback',kind:'incremental'});
      }
      try{return await downloadVia(release,{signal,onProgress,...channel,delta:candidate.delta,fallback:Boolean(channel.mirrorFallback)});}
@@ -350,7 +360,6 @@ export function createAppUpdateService({currentVersion,installDir='',tempDir=os.
   }catch(error){
    if(signal?.aborted||error.localFailure||error.incremental)throw error;
   }
-  const existingPartial=savedPartial&&savedPartial.release?.version===release.version&&savedPartial.kind==='full'&&savedPartial.received>0?savedPartial:null;
   const resumeGitee=Boolean(existingPartial&&existingPartial.via==='gitee'&&release.giteeAvailable!==false);
   const resumeDirect=Boolean(existingPartial&&existingPartial.via==='direct'&&release.githubAvailable!==false);
   if(checkedIncremental&&!existingPartial)onProgress?.({received:0,total:null,stage:'downloading',via:preferGitee?'gitee':mirror?'mirror':'direct',note:'incremental-fallback',kind:'full'});
@@ -360,7 +369,6 @@ export function createAppUpdateService({currentVersion,installDir='',tempDir=os.
    catch(error){
     if(signal?.aborted||error.localFailure||error.releaseSignature||release.githubAvailable===false)throw error;
     giteeFailed=true;
-    await partials.clear().catch(()=>{});
     onProgress?.({received:0,total:null,stage:'downloading',via:mirror?'mirror':'direct',...(mirror?{}:{note:'mirror-fallback'}),kind:'full'});
    }
   }
@@ -372,7 +380,6 @@ export function createAppUpdateService({currentVersion,installDir='',tempDir=os.
   for(const [index,channel] of channels.entries()){
    if(index>0){
     if(attemptError?.checksumStage&&!channel.gitee)continue;
-    await partials.clear().catch(()=>{});
     if(channel.mirrorFallback)onProgress?.({received:0,total:null,stage:'downloading',via:'direct',note:'mirror-fallback',kind:'full'});
    }
    try{return await downloadVia(release,{signal,onProgress,...channel,fallback:Boolean(channel.mirrorFallback||(giteeFailed&&!channel.mirror&&!channel.gitee))});}

@@ -145,19 +145,19 @@ export function skillOptions(champion,live){
  }
  return {ranks,initial,spent,points,standardUltimate:champion!=='Udyr',allowed};
 }
+const toChars=value=>typeof value==='string'||Array.isArray(value)?value:value&&typeof value[Symbol.iterator]==='function'?[...value]:'';
 export function nextSkill(champion,priority,first,live,order=null){
  const options=skillOptions(champion,live);if(!options?.points)return null;
  const {allowed,spent,ranks}=options;
+ const prioList=toChars(priority);
  if(legalSkillOrder(order,champion)&&spent<order.length){
   const expected={Q:options.initial.Q,W:options.initial.W,E:options.initial.E,R:options.initial.R};
   for(let i=0;i<=spent;i++)expected[order[i]]++;
   const firstCandidate=order[spent];
   if(allowed.includes(firstCandidate)&&ranks[firstCandidate]<expected[firstCandidate])return firstCandidate;
-  if(typeof priority==='string'){
-   for(let i=0;i<priority.length;i++){
-    const k=priority[i];
-    if(allowed.includes(k)&&ranks[k]<expected[k])return k;
-   }
+  for(let i=0;i<prioList.length;i++){
+   const k=prioList[i];
+   if(allowed.includes(k)&&ranks[k]<expected[k])return k;
   }
   for(let i=0;i<keys.length;i++){
    const k=keys[i];
@@ -166,24 +166,21 @@ export function nextSkill(champion,priority,first,live,order=null){
  }
  if(options.standardUltimate&&allowed.includes('R'))return 'R';
  // Banked points must not skip earlier unlocks merely because the player is now level 3+.
- const opening=typeof first==='string'&&spent<3?first[spent]:null;
+ const firstList=toChars(first);
+ const opening=spent<3?firstList[spent]:null;
  if(opening&&allowed.includes(opening))return opening;
  const slots=champion==='Udyr'?'QWER':'QWE';
- if(typeof first==='string'){
-  for(let i=0;i<first.length;i++){
-   const k=first[i];
-   if(slots.includes(k)&&ranks[k]===0&&allowed.includes(k))return k;
-  }
+ for(let i=0;i<firstList.length;i++){
+  const k=firstList[i];
+  if(slots.includes(k)&&ranks[k]===0&&allowed.includes(k))return k;
  }
- if(typeof priority==='string'){
-  for(let i=0;i<priority.length;i++){
-   const k=priority[i];
-   if(slots.includes(k)&&ranks[k]===0&&allowed.includes(k))return k;
-  }
-  for(let i=0;i<priority.length;i++){
-   const k=priority[i];
-   if(slots.includes(k)&&allowed.includes(k))return k;
-  }
+ for(let i=0;i<prioList.length;i++){
+  const k=prioList[i];
+  if(slots.includes(k)&&ranks[k]===0&&allowed.includes(k))return k;
+ }
+ for(let i=0;i<prioList.length;i++){
+  const k=prioList[i];
+  if(slots.includes(k)&&allowed.includes(k))return k;
  }
  return null;
 }
