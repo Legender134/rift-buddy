@@ -2,7 +2,7 @@ import {
   buildEntityIndex, extractCommunityEntities, extractPatchMention, isTftOrNoise,
 } from './community-extractor.mjs';
 import { COMMUNITY_RADAR_SOURCES, isAllowedCommunityUrl, verifyCommunityCandidate } from './community-radar.mjs';
-import { fingerprint, reuseUnchangedData } from './content-fingerprint.mjs';
+import { fingerprint } from './content-fingerprint.mjs';
 import { hexCatalogDisabled } from './hex-catalog.mjs';
 
 const ASR_REPAIRS = {
@@ -130,20 +130,8 @@ export function splitTranscriptSections({ segments, text } = {}) {
   return sections;
 }
 
-const transcriptIndexCache = new WeakMap();
-function transcriptIndexSignature(data) {
-  const champs = list(data.champions).map(c => [c?.id, c?.name, c?.title]);
-  const augs = list(data.augments).map(a => [a?.id, a?.name, a?.key, hexCatalogDisabled(data, a)]);
-  const items = [];
-  for (const [id, item] of Object.entries(data.items ?? {})) {
-    const m11 = purchasable(item, '11');
-    const m12 = purchasable(item, '12');
-    if (m11 || m12) items.push([id, item.id, item.name, m11, m12]);
-  }
-  return [champs, augs, items];
-}
-
-function compileTranscriptIndexes(data, index = null) {
+export function buildTranscriptIndexes(data, index = null) {
+  if (index?.hex && index?.rift) return index;
   const items = Object.fromEntries(Object.entries(data.items ?? {}).filter(([, item]) => purchasable(item, '11'))
     .map(([id, item]) => [id, { ...item, maps: { '12': true } }]));
   // The community matcher supplies canonical names and aliases. Projecting the
@@ -153,12 +141,6 @@ function compileTranscriptIndexes(data, index = null) {
   const hasDisabled = list(data.augments).some(augment => hexCatalogDisabled(data, augment));
   const hexSpeech = hasDisabled ? buildEntityIndex({ ...data, augmentError: true }) : hex;
   return { hex, hexSpeech, rift: buildEntityIndex({ ...data, items }) };
-}
-
-export function buildTranscriptIndexes(data, index = null) {
-  if (index?.hex && index?.rift) return index;
-  if (index || !data || typeof data !== 'object') return compileTranscriptIndexes(data, index);
-  return reuseUnchangedData(transcriptIndexCache, data, transcriptIndexSignature(data), () => compileTranscriptIndexes(data, null));
 }
 
 function timings(start, end) {
@@ -235,36 +217,31 @@ export function captureRiftMechanicBaseline(heroes, data) {
     .map(id => [id, fingerprint(roster.get(id).mechanics ?? null)]));
 }
 
-function buildCurrentPairMap(data, filterHeroes = null) {
+function currentPairStats(heroes, data) {
   const statistics = data.pairStatistics;
   const snapshots = statistics?.snapshots ?? (Array.isArray(statistics) ? [{ entries: statistics }] : [statistics]);
   const matching = new Map();
-  let ordinal = 0;
 
   function collect(row, members, snapshot, entry = row) {
     const [left, right] = members;
     const patch = row.patch ?? snapshot.patch ?? data.patch;
     const { games, wins } = row;
     if (patch !== data.patch || !left || !right || left.champion === right.champion ||
-        (filterHeroes && (!filterHeroes.has(left.champion) || !filterHeroes.has(right.champion))) || !positiveId(games)) return;
+        !heroes.includes(left.champion) || !heroes.includes(right.champion) || !positiveId(games)) return;
     const winRate = Number.isSafeInteger(wins) && wins >= 0 && wins <= games ? 100 * wins / games : row.winRate;
     if (!Number.isFinite(winRate) || winRate < 0 || winRate > 100) return;
 
     const pair = members.map(({ champion, role }) => ({ champion, role: ROLE_NAMES.has(role) ? role : null }));
-    const a = left.champion, b = right.champion;
-    const key = a < b ? `${a}:${b}` : `${b}:${a}`;
+    const key = [left.champion, right.champion].sort().join(':');
     const fetchedAt = entry.fetchedAt ?? null;
     const previous = matching.get(key);
     // Directional observations can overlap. Use a single current observation per champion pair.
-    if (previous && (previous.row.games > games || (previous.row.games === games && (previous.row.fetchedAt ?? '') >= (fetchedAt ?? '')))) return;
+    if (previous && (previous.games > games || (previous.games === games && (previous.fetchedAt ?? '') >= (fetchedAt ?? '')))) return;
     matching.set(key, {
-      order: previous ? previous.order : ordinal++,
-      row: {
-        members: pair, games, winRate, patch, current: true,
-        wins: Number.isSafeInteger(wins) && wins >= 0 && wins <= games ? wins : null,
-        source: snapshot.source ?? null, region: snapshot.region ?? null, tier: snapshot.tier ?? null,
-        sourceUrl: entry.sourceUrl ?? null, fetchedAt,
-      },
+      members: pair, games, winRate, patch, current: true,
+      wins: Number.isSafeInteger(wins) && wins >= 0 && wins <= games ? wins : null,
+      source: snapshot.source ?? null, region: snapshot.region ?? null, tier: snapshot.tier ?? null,
+      sourceUrl: entry.sourceUrl ?? null, fetchedAt,
     });
   }
 
@@ -282,31 +259,7 @@ function buildCurrentPairMap(data, filterHeroes = null) {
       }
     }
   }
-  return matching;
-}
-
-function clonePairStat(row) {
-  return { ...row, members: row.members.map(m => ({ ...m })) };
-}
-
-function currentPairStats(heroes, data, preindexed = null) {
-  if (heroes.length < 2) return null;
-  if (preindexed) {
-    const hits = [];
-    for (let i = 0; i < heroes.length; i++) {
-      for (let j = i + 1; j < heroes.length; j++) {
-        const a = heroes[i], b = heroes[j];
-        if (!a || !b || a === b) continue;
-        const hit = preindexed.get(a < b ? `${a}:${b}` : `${b}:${a}`);
-        if (hit) hits.push(hit);
-      }
-    }
-    if (!hits.length) return null;
-    if (hits.length > 1) hits.sort((a, b) => a.order - b.order);
-    return hits.map(hit => clonePairStat(hit.row));
-  }
-  const matching = buildCurrentPairMap(data, new Set(heroes));
-  return matching.size ? [...matching.values()].map(hit => hit.row) : null;
+  return matching.size ? [...matching.values()] : null;
 }
 
 const pairWarning = stats => list(stats).some(pair => pair.games >= 100 && pair.winRate < 47);
@@ -358,28 +311,14 @@ export function makeTranscriptRiftCombo({
 }
 
 export function revalidateRiftCombos(combos, data) {
-  const rows = list(combos);
   const roster = championIndex(data);
-  const mechanicHashes = new Map();
-  const mechanicHashFor = hero => {
-    if (mechanicHashes.has(hero)) return mechanicHashes.get(hero);
-    const digest = fingerprint(roster.get(hero).mechanics ?? null);
-    mechanicHashes.set(hero, digest);
-    return digest;
-  };
-  let neededHeroes = null;
-  if (rows.length > 1) {
-    neededHeroes = new Set();
-    for (const combo of rows) for (const hero of list(combo?.heroes)) if (typeof hero === 'string') neededHeroes.add(hero);
-  }
-  const preindexedPairs = rows.length > 1 ? buildCurrentPairMap(data, neededHeroes) : null;
   const valid = [];
   const needsReview = [];
-  for (const combo of rows) {
+  for (const combo of list(combos)) {
     const heroes = unique(combo?.heroes);
     const missingChampions = heroes.filter(hero => !roster.has(hero));
     const changedChampions = heroes.filter(hero => roster.has(hero) &&
-      combo.mechanicBaseline?.[hero] !== mechanicHashFor(hero));
+      combo.mechanicBaseline?.[hero] !== fingerprint(roster.get(hero).mechanics ?? null));
     const removedItems = unique(combo?.itemIds).filter(id => !positiveId(id) || !purchasable(data.items?.[id], '11'));
     const evidenceBasis = riftEvidenceBasis(combo ?? {}, { legacy: true });
     const reasons = [];
@@ -388,7 +327,7 @@ export function revalidateRiftCombos(combos, data) {
     if (changedChampions.length) reasons.push('mechanics-changed');
     if (removedItems.length) reasons.push('removed-item');
     if (heroes.length < 2 || heroes.length > 3) reasons.push('invalid-combo');
-    const pairStats = currentPairStats(heroes, data, preindexedPairs);
+    const pairStats = currentPairStats(heroes, data);
     const evidence = { ...combo, stance: riftStance(combo?.stance, combo?.excerpt, combo?.summary),
       evidenceBasis, pairStats, pairWarning: pairWarning(pairStats) };
     if (reasons.length) needsReview.push({ ...evidence, status: 'needs-review', changedChampions, missingChampions, removedItems, reasons });

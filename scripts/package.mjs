@@ -6,7 +6,7 @@ import crypto from 'node:crypto';
 import {createRequire} from 'node:module';
 import {pathToFileURL} from 'node:url';
 import {buildConnectionLauncher} from './build-connection-launcher.mjs';
-import {excludedServicePattern,isExcludedServiceFile,collectHelperBundlePaths} from './inspect-package.mjs';
+import {excludedServicePattern,isExcludedServiceFile} from './inspect-package.mjs';
 import {checkBaselineFreshness} from './sync-baselines.mjs';
 import {buildWindowObserver} from '../services/window-observer.mjs';
 import {buildHexOcrWorker} from '../services/hex-card-ocr.mjs';
@@ -66,8 +66,7 @@ const ocrWorker=path.join(directory,'resources/hex-ocr-worker.exe');await fs.cop
 const helperRoot=path.join(directory,'resources/connection');
 await fs.mkdir(helperRoot,{recursive:true});
 await fs.copyFile(process.execPath,path.join(helperRoot,'node.exe'));
-const helperClosure=await collectHelperBundlePaths(root);
-for(const folder of ['services','src/core'])await fs.cp(path.join(root,folder),path.join(helperRoot,folder),{recursive:true,filter:source=>!isExcludedServiceFile(path.relative(root,source))&&(!helperClosure||helperClosure.pathsWithDirs.has(path.relative(root,source).replaceAll('\\','/')))});
+for(const folder of ['services','src/core'])await fs.cp(path.join(root,folder),path.join(helperRoot,folder),{recursive:true,filter:source=>!isExcludedServiceFile(path.relative(root,source))});
 await fs.mkdir(path.join(helperRoot,'electron'),{recursive:true});
 await fs.copyFile(path.join(root,'electron/client-helper-entry.mjs'),path.join(helperRoot,'electron/client-helper-entry.mjs'));
 await fs.mkdir(path.join(helperRoot,'data'),{recursive:true});

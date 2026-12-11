@@ -23,11 +23,11 @@ const {createGameDisplayCoordinator}=require('./kernel/game-display-coordinator.
 const {createOpenLinkHandler}=require('./kernel/open-link-policy.cjs');
 const {buildAppUpdateBase,createAppUpdaterCoordinator}=require('./kernel/app-updater-coordinator.cjs');
 const {createRoomCoordinator}=require('./kernel/room-coordinator.cjs');
-const {projectRendererData,projectRendererChanges}=require('./kernel/data-projection.cjs');
+const {projectRendererData}=require('./kernel/data-projection.cjs');
 const preparationLedger=createPreparationLedger();
 const sharedDataFields=new Map();
-function appWindows(){return [win,companion?.getWindow()].filter(w=>w&&!w.isDestroyed()&&w.webContents&&!w.webContents.isDestroyed?.());}
-function publishWindows(channel,value,exclude){for(const window of appWindows())if(window.webContents!==exclude)try{window.webContents.send(channel,value);}catch{}}
+function appWindows(){return [win,companion?.getWindow()].filter(w=>w&&!w.isDestroyed());}
+function publishWindows(channel,value,exclude){for(const window of appWindows())if(window.webContents!==exclude)window.webContents.send(channel,value);}
 const getPresentation=()=>state?.preferences?.presentation;
 function publishHudPresentation(){
  guide?.publish();
@@ -41,8 +41,14 @@ function observePreparation(){publishPreparation(preparationLedger.observe(lates
 function beginPreparation(kind,payload){observePreparation();const operation=preparationLedger.begin(kind,payload);publishPreparation(operation.event);if(kind!=='items')latestNoticeOperation=operation.token.operationId;return operation.token;}
 function finishPreparation(token,payload){return publishPreparation(preparationLedger.finish(token,payload));}
 function publishData(keys,replace=false){
- const changes=projectRendererChanges(data,keys,sharedDataFields,replace);
- for(const _ in changes){publishWindows('data-update',{changes,replace,revision:++dataRevision});break;}
+ if(replace)sharedDataFields.clear();
+ const skipBuilds=replace&&data?.buildSources&&Object.keys(data.buildSources).length>0;
+ const changes={};
+ for(const key of keys){
+  if(skipBuilds&&key==='builds'){sharedDataFields.set('builds',data.builds);continue;}
+  if(replace||sharedDataFields.get(key)!==data[key]){changes[key]=data[key];sharedDataFields.set(key,data[key]);}
+ }
+ if(Object.keys(changes).length)publishWindows('data-update',{changes,replace,revision:++dataRevision});
 }
 const {installClientDictionary}=require('../src/core/client-dictionary.mjs');
 let dictionaryRevision=0;
@@ -56,27 +62,7 @@ const shouldHideMainForGame=()=>{const age=Date.now()-observedAt;return inGame()
 const mainRelease=require('./main-window-release.cjs')({getWindow:()=>win,canRelease:()=>shouldHideMainForGame()&&!mainExplicitInGame&&!!tray&&!quitting,isBusy:window=>!!mainRequests.get(window.webContents.id)||applyingRunes||importingItemSet||updating,getSaveTask:()=>saveTask,release:window=>{rendererReady=false;diagnostic('released hidden main renderer for game');window.destroy();},diagnostic});
 let synchronizeSavedState=()=>{},observeRoomPreferences=()=>{};
 function saveCurrentState(update,exclude,onCommitted){
- const cloneBail=Symbol(),getter=Object.prototype.__lookupGetter__;
- const cloneNode=(node,depth)=>{
-  if(node===null||typeof node!=='object'){const t=typeof node;if(t==='function'||t==='symbol')throw cloneBail;return node;}
-  if(depth>32)throw cloneBail;
-  if(Array.isArray(node)){
-   if(Object.getPrototypeOf(node)!==Array.prototype||Object.getOwnPropertySymbols(node).length!==0)throw cloneBail;
-   const len=node.length,out=new Array(len);
-   for(let i=0;i<len;i++){if(!Object.hasOwn(node,i)||getter.call(node,i))throw cloneBail;out[i]=cloneNode(node[i],depth+1);}
-   return out;
-  }
-  if(Object.getPrototypeOf(node)!==Object.prototype||Object.getOwnPropertySymbols(node).length!==0)throw cloneBail;
-  const keys=Object.keys(node),out={};
-  for(let i=0;i<keys.length;i++){
-   const k=keys[i];if(getter.call(node,k))throw cloneBail;
-   const c=cloneNode(node[k],depth+1);
-   if(k==='__proto__')Object.defineProperty(out,k,{value:c,configurable:true,enumerable:true,writable:true});else out[k]=c;
-  }
-  return out;
- };
- const fastClone=value=>{try{return cloneNode(value,0);}catch(e){if(e!==cloneBail)throw e;return structuredClone(value);}};
- saveTask=saveTask.catch(()=>{}).then(async()=>{const snapshot=fastClone(update?update(fastClone(state)):state);await storage.saveState(storeRoot,snapshot);const previous=state.preferences;state=snapshot;observeRoomPreferences(previous,state.preferences);if(onCommitted)onCommitted(state);synchronizeSavedState(previous);publishWindows('state-update',{state,revision:++stateRevision},exclude);return state;});return saveTask;
+ saveTask=saveTask.catch(()=>{}).then(async()=>{const snapshot=structuredClone(update?update(structuredClone(state)):state);await storage.saveState(storeRoot,snapshot);const previous=state.preferences;state=snapshot;observeRoomPreferences(previous,state.preferences);if(onCommitted)onCommitted(state);synchronizeSavedState(previous);publishWindows('state-update',{state,revision:++stateRevision},exclude);return state;});return saveTask;
 }
 app.setName('开黑搭子');
 if(process.platform==='win32')app.setAppUserModelId('local.rift-buddy');
@@ -281,11 +267,9 @@ async function boot(){
  const refreshBuild=refreshReference(buildCache,['builds','buildSources','hexBuilds']);
  const liveService=await import('../services/live-client.mjs');
  const {createAppUpdateService}=await import('../services/app-update.mjs');
- const {createPublicResolver}=await import('../services/public-host.mjs');
  const {compareVersions:compareAppVersion,releasePageUrl,isReleaseNotesUrl}=await import('../src/core/app-update.mjs');
  const appUpdateBase=buildAppUpdateBase({app,storeRoot});
- const appUpdateResolver=createPublicResolver();
- const updater=()=>createAppUpdateService({...appUpdateBase,mirrorBase:state.preferences.updateMirror,resolveHost:appUpdateResolver});
+ const updater=()=>createAppUpdateService({...appUpdateBase,mirrorBase:state.preferences.updateMirror});
  const appUpdate=createAppUpdaterCoordinator({
   guard,shell,app,updater,compareVersions:compareAppVersion,releasePageUrl,
   getState:()=>state,isQuitting:()=>quitting,markQuitting:()=>{quitting=true;},
@@ -768,25 +752,7 @@ async function boot(){
   const gameId=publicClientGameId(latestClient),draftContext=reconcileClientDraft(next.draft,gameId,state.draft?.clientGameId||state.guide?.match?.gameId,{phase:latestClient.phase});
   next.draft=draftContext.newGame&&state.draft?.clientGameId===gameId?structuredClone(state.draft):draftContext.draft;
   // The renderer cannot claim ownership of existing user rune pages.
-  const cloneStateFast=root=>{
-   const bail=Symbol(),getter=Object.prototype.__lookupGetter__;
-   const walk=(n,d)=>{
-    if(n===null||typeof n!=='object'){const t=typeof n;if(t==='function'||t==='symbol')throw bail;return n;}
-    if(d>32)throw bail;
-    if(Array.isArray(n)){
-     if(Object.getPrototypeOf(n)!==Array.prototype||Object.getOwnPropertySymbols(n).length!==0)throw bail;
-     const len=n.length,out=new Array(len);
-     for(let i=0;i<len;i++){if(!Object.hasOwn(n,i)||getter.call(n,i))throw bail;out[i]=walk(n[i],d+1);}
-     return out;
-    }
-    if(Object.getPrototypeOf(n)!==Object.prototype||Object.getOwnPropertySymbols(n).length!==0)throw bail;
-    const keys=Object.keys(n),out={};
-    for(let i=0;i<keys.length;i++){const k=keys[i];if(getter.call(n,k))throw bail;const c=walk(n[k],d+1);if(k==='__proto__')Object.defineProperty(out,k,{value:c,configurable:true,enumerable:true,writable:true});else out[k]=c;}
-    return out;
-   };
-   try{return walk(root,0);}catch(e){if(e!==bail)throw e;return structuredClone(root);}
-  };
-  const before=base?storage.validateState(base):cloneStateFast(state),same=isDeepStrictEqual;
+  const before=base?storage.validateState(base):structuredClone(state),same=isDeepStrictEqual;
   if(!same(next.preferences.buildSource,before.preferences.buildSource)){
    if(sourceEpoch===undefined)noteWindowSource(sender,next.preferences.buildSource,undefined,{saveFallback:true});
    else {const entry=windowSources.get(sender);if(!(entry&&sourceEpoch<entry.epoch&&same(entry.source,next.preferences.buildSource)))noteWindowSource(sender,next.preferences.buildSource,sourceEpoch);}
@@ -1453,7 +1419,7 @@ async function boot(){
 }
 if(lock)app.whenReady().then(boot).catch(error=>{diagnostic(`startup error ${error.message}`);dialog.showErrorBox('开黑搭子启动失败',error.message);app.quit();});
 app.on('window-all-closed',()=>{if(!tray||quitting)app.quit();});
-app.on('will-quit',()=>{lcuEvents?.disconnect();postgameLifecycle?.dispose();postgame?.destroy();hexScanner?.destroy();mainRelease.cancel();mainPeek.destroy();clearInterval(statusTimer);clearInterval(liveTimer);clearTimeout(dataFeedStartup);clearInterval(dataFeedTimer);roomUsagePublisher?.dispose();windowObserver?.stop();companion?.destroy();guide?.destroy();try{roomService?.leave();}catch{}try{tray?.destroy?.();}catch{}globalShortcut.unregisterAll();});
+app.on('will-quit',()=>{lcuEvents?.disconnect();postgameLifecycle?.dispose();postgame?.destroy();hexScanner?.destroy();mainRelease.cancel();mainPeek.destroy();clearInterval(statusTimer);clearInterval(liveTimer);clearTimeout(dataFeedStartup);clearInterval(dataFeedTimer);roomUsagePublisher?.dispose();windowObserver?.stop();companion?.destroy();guide?.destroy();try{roomService?.leave();}catch{}globalShortcut.unregisterAll();});
 app.on('before-quit',event=>{
  if(cleanupDone||!helper)return;
  event.preventDefault();if(cleaningUp)return;cleaningUp=true;quitting=true;windowObserver?.stop();postgameLifecycle?.dispose();

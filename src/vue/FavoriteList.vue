@@ -50,13 +50,10 @@
 </template>
 <script>
 import {favoriteBuildSummary, favoriteTeamSummary} from '../favorites-view.mjs';
-import {clientChampion, augmentById} from '../core/client-dictionary.mjs';
+import {clientChampion} from '../core/client-dictionary.mjs';
 import {ROLES} from '../core/rules.mjs';
 import {hexFavoriteIsCurrent} from '../core/hex-acquisition.mjs';
-import {dateLabel, getAssetGeneration} from '../ui.mjs';
 
-const ROLE_NAMES=new Map(ROLES.map(role=>[role.id,role.name]));
-const summaryCache=new WeakMap();
 // Legacy favorites may share both the saved ID and the creation date. Keep an
 // identity for each surviving record so deleting a duplicate cannot reuse its key.
 const duplicateRows=new WeakMap();
@@ -79,25 +76,6 @@ function favoriteRowKeys(favorites){
   return rowKey;
  });
 }
-function cachedFavoriteSummary(data,f,index){
- const assetGen=getAssetGeneration();
- const cached=summaryCache.get(f);
- if(cached&&cached.version===data?.version&&cached.patch===data?.patch&&cached.champions===data?.champions&&cached.items===data?.items&&cached.runes===data?.runes&&cached.spells===data?.spells&&cached.augments===data?.augments&&cached.augmentError===data?.augmentError&&cached.augmentVersion===data?.augmentVersion&&cached.augmentDescriptions===data?.sources?.augmentDescriptions&&cached.builds===data?.builds&&cached.buildSource===data?.buildSource&&cached.buildSources===data?.buildSources&&cached.opponentBuildSources===data?.opponentBuildSources&&cached.hexBuilds===data?.hexBuilds&&cached.hexAugmentStats===data?.hexAugmentStats&&cached.hexWinRates===data?.hexWinRates&&cached.catalog===data?.catalog&&cached.catalogStatus===data?.catalogInfo?.status&&cached.loadoutStatus===data?.catalogInfo?.loadoutStatus&&cached.mechanicSourceRevision===data?.mechanicSourceRevision&&cached.clientDictionary===data?.clientDictionary&&cached.imageOverrides===data?.imageOverrides&&cached.assetGen===assetGen&&cached.index===index){
-  return cached;
- }
- const entry={
-  version:data?.version,patch:data?.patch,champions:data?.champions,items:data?.items,runes:data?.runes,spells:data?.spells,augments:data?.augments,
-  augmentError:data?.augmentError,augmentVersion:data?.augmentVersion,augmentDescriptions:data?.sources?.augmentDescriptions,
-  builds:data?.builds,buildSource:data?.buildSource,buildSources:data?.buildSources,opponentBuildSources:data?.opponentBuildSources,hexBuilds:data?.hexBuilds,
-  hexAugmentStats:data?.hexAugmentStats,hexWinRates:data?.hexWinRates,
-  catalog:data?.catalog,catalogStatus:data?.catalogInfo?.status,loadoutStatus:data?.catalogInfo?.loadoutStatus,
-  mechanicSourceRevision:data?.mechanicSourceRevision,clientDictionary:data?.clientDictionary,imageOverrides:data?.imageOverrides,assetGen,index,
-  buildSummary:f.type==='build'?favoriteBuildSummary(data,f):'',
-  teamSummary:f.type==='team'?favoriteTeamSummary(data,f,index,{includeConfigurations:false}):'',
- };
- summaryCache.set(f,entry);
- return entry;
-}
 export default {
  props: { favorites: {type: Array, default: () => []}, data: Object },
  data() { return {expandedIds: Object.create(null)}; },
@@ -105,11 +83,10 @@ export default {
   dataVersion() { return this.data?.version || ''; },
   rows() {
    const keys=favoriteRowKeys(this.favorites);
-   return this.favorites.flatMap((f,index)=>{
-    if(!hexFavoriteIsCurrent(this.data,f))return [];
-    const {buildSummary,teamSummary}=cachedFavoriteSummary(this.data,f,index);
-    return [{...f,index,rowKey:keys[index],buildSummary,teamSummary}];
-   });
+   return this.favorites.flatMap((f,index)=>hexFavoriteIsCurrent(this.data,f)?[{
+    ...f,index,rowKey:keys[index],buildSummary:f.type==='build'?favoriteBuildSummary(this.data,f):'',
+    teamSummary:f.type==='team'?favoriteTeamSummary(this.data,f,index,{includeConfigurations:false}):'',
+   }]:[]);
   },
  },
  watch: {
@@ -132,9 +109,9 @@ export default {
   memberSummary(f,selection) { return favoriteBuildSummary(this.data,{...selection,type:'build',champion:selection.id,version:f.version}); },
   heroIds(f) { return (f.type==='team'?(f.slots||[]).filter(s=>s.party).map(s=>s.champion):[f.champion]).filter(Boolean).slice(0,5); },
   hero(id) { return clientChampion(this.data,id); },
-  roleName(id) { return ROLE_NAMES.get(id)||''; },
-  augmentText(f) { return (f.augments||[]).map(id=>{const n=Number(id);return (Number.isSafeInteger(n)&&n>0?augmentById(this.data?.augments,n)?.name:null)||'旧版强化';}).join(' · '); },
-  dateLabel(v) { return dateLabel(v); },
+  roleName(id) { return ROLES.find(role=>role.id===id)?.name||''; },
+  augmentText(f) { return (f.augments||[]).map(id=>(this.data?.augments||[]).find(a=>a.id===id)?.name||'旧版强化').join(' · '); },
+  dateLabel(v) { return v?new Date(v).toLocaleDateString('zh-CN',{year:'numeric',month:'2-digit',day:'2-digit'}):'未知'; },
  },
 };
 </script>

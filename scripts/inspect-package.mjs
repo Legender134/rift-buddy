@@ -7,56 +7,6 @@ import {pathToFileURL} from 'node:url';
 export const excludedServicePattern=/^\/?services\/(?:[^/]+\/)*(?:[^/]+-publish|server-[^/]+-collector|server-data-[^/]+|video-transcript|subtitle-llm-extractor|community-collectors|live-snapshot-sync)\.mjs$/;
 export const isExcludedServiceFile=name=>excludedServicePattern.test(name.replaceAll('\\','/'));
 
-const relativeImportPattern=/(?:\bfrom\s*|\bimport\s*(?:\(\s*)?|\brequire\(\s*)['"](\.\.?\/[^'"]+)['"]/g;
-
-async function resolveExistingModule(basePath){
- for(const ext of ['','.mjs','.cjs','.js','.json']){
-  const candidate=basePath+ext;
-  try{if((await fs.stat(candidate)).isFile())return candidate;}catch{}
- }
- return null;
-}
-
-// Compute the exact transitive runtime file & ancestor-directory closure reachable from
-// electron/client-helper-entry.mjs inside resources/connection/, pruning ~4.4 MB of
-// UI-only recommendation/Hex route catalogs while preserving every helper capability.
-export async function collectHelperBundlePaths(projectRoot=path.resolve('.')){
- const root=path.resolve(projectRoot);
- const entry=path.join(root,'electron/client-helper-entry.mjs');
- try{
-  if(!(await fs.stat(entry)).isFile())return null;
- }catch{
-  return null;
- }
- const files=new Set(),visited=new Set(),queue=[entry];
- while(queue.length){
-  const current=queue.shift();
-  const rel=path.relative(root,current).replaceAll('\\','/');
-  if(visited.has(rel)||isExcludedServiceFile(rel))continue;
-  visited.add(rel);
-  if(rel.startsWith('services/')||rel.startsWith('src/core/'))files.add(rel);
-  if(!/\.[mc]?js$/.test(rel))continue;
-  const source=await fs.readFile(current,'utf8');
-  for(const match of source.matchAll(relativeImportPattern)){
-   const target=await resolveExistingModule(path.resolve(path.dirname(current),match[1]));
-   if(!target)continue;
-   const targetRel=path.relative(root,target).replaceAll('\\','/');
-   if(!visited.has(targetRel)&&!isExcludedServiceFile(targetRel))queue.push(target);
-  }
- }
- const pathsWithDirs=new Set(files);
- for(const file of files){
-  let dir=path.posix.dirname(file);
-  while(dir&&dir!=='.'){
-   pathsWithDirs.add(dir);
-   const next=path.posix.dirname(dir);
-   if(next===dir)break;
-   dir=next;
-  }
- }
- return {files,pathsWithDirs};
-}
-
 export function assertBundledScript(name,source){
  if (/[a-z]:[\\/]+users[\\/]+/i.test(source))throw Error(`Personal Windows path in packaged script: ${name}`);
  if (/['"`]\.\.[\\/]+(?:\.\.[\\/]+)*scripts[\\/]+/.test(source))throw Error(`Reference to excluded scripts directory in packaged script: ${name}`);
@@ -71,7 +21,7 @@ const release=JSON.parse(await fs.readFile('release/latest.json','utf8'));
 const file=path.join(release.directory,'resources/app.asar');
 const entries=asar.listPackage(file).map(name=>name.replaceAll('\\','/').replace(/^\//,''));
 const entryNames=new Set(entries);
-const allowed=new Set(['electron','services','src','assets','data','package.json','LICENSE','NOTICE.md','THIRD_PARTY_NOTICES.md','使用说明.txt','组合库维护说明.txt']);
+const allowed=new Set(['electron','services','src','assets','data','package.json','NOTICE.md','THIRD_PARTY_NOTICES.md','使用说明.txt','组合库维护说明.txt']);
 const unexpected=entries.filter(name=>!allowed.has(name.split('/')[0])||isExcludedServiceFile(name));
 if(unexpected.length)throw Error('Unexpected package contents: '+unexpected.join(', '));
 for(const name of entries)if(/\.[mc]js$/.test(name))assertBundledScript(name,asar.extractFile(file,path.normalize(name)).toString('utf8'));
@@ -80,7 +30,7 @@ const builds=JSON.parse(asar.extractFile(file,'data/builds.json'));
 const hex=JSON.parse(asar.extractFile(file,'data/hex-builds.json'));
 const mismatch=[];
 async function walk(folder){const found=[];for(const child of await fs.readdir(folder,{withFileTypes:true})){const name=path.join(folder,child.name);if(child.isDirectory())found.push(...await walk(name));else found.push(name);}return found;}
-const expected=['package.json','LICENSE','NOTICE.md','THIRD_PARTY_NOTICES.md','使用说明.txt','组合库维护说明.txt',...(await Promise.all(['src','electron','services','data','assets'].map(walk))).flat()].filter(name=>!isExcludedServiceFile(name));
+const expected=['package.json','NOTICE.md','THIRD_PARTY_NOTICES.md','使用说明.txt','组合库维护说明.txt',...(await Promise.all(['src','electron','services','data','assets'].map(walk))).flat()].filter(name=>!isExcludedServiceFile(name));
 for(const name of expected){
  if(name==='package.json'){
   const {scripts,devDependencies,private:privateFlag,packageManager,...runtimePackage}=JSON.parse(await fs.readFile(name,'utf8'));
@@ -90,9 +40,7 @@ for(const name of expected){
  if(!entryNames.has(name.replaceAll('\\','/'))||!asar.extractFile(file,path.normalize(name)).equals(await fs.readFile(name)))mismatch.push(name);
 }
 const connectionRoot=path.join(release.directory,'resources/connection');
-const helperClosure=await collectHelperBundlePaths('.');
-const helperModules=helperClosure?[...helperClosure.files]:(await Promise.all(['services','src/core'].map(walk))).flat();
-const helperFiles=['electron/client-helper-entry.mjs','data/game.json',...helperModules].filter(name=>!isExcludedServiceFile(name));
+const helperFiles=['electron/client-helper-entry.mjs','data/game.json',...(await Promise.all(['services','src/core'].map(walk))).flat()].filter(name=>!isExcludedServiceFile(name));
 const helperMismatch=[];
 for(const name of helperFiles){const bundled=await fs.readFile(path.join(connectionRoot,name)).catch(()=>null);if(!bundled?.equals(await fs.readFile(name)))helperMismatch.push(name);}
 const helperRuntime=await fs.readFile(path.join(connectionRoot,'node.exe')).catch(()=>null);

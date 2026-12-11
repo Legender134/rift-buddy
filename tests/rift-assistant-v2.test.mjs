@@ -201,130 +201,26 @@ test('interactive substitute cards target the draft slot and escape their button
   assert.ok(!escaped.includes(attribute));
 });
 
-test('the Rift draft opens blocked offers and applies a still-available substitute locally', async () => {
+test('the Rift draft slots stay clean without find-bp-substitutes button clutter', () => {
   const source = readFileSync(new URL('../src/app.mjs', import.meta.url), 'utf8');
+  assert.doesNotMatch(source, /find-bp-substitutes|找替补|收起替补/);
   const region = (start, end) => {
     const from = source.indexOf(start);
     const to = source.indexOf(end, from + start.length);
     assert.ok(from >= 0 && to > from, start);
     return source.slice(from, to);
   };
-  const slots = createSlots().map(slot => {
-    if (slot.role === 'jungle') return { ...slot, party: true, partyManual: true, champion: 'Gragas', locked: true };
-    if (slot.role === 'mid') return { ...slot, party: true, champion: 'Yasuo', locked: true, clientCellId: 2, manualPosition: true };
-    return { ...slot, party: false };
-  });
-  const session = { gameId: '123', localPlayerCellId: 1, allowDuplicatePicks: false, actions: [], bans: [],
-    myTeam: [{ cellId: 1, assignedPosition: 'JUNGLE', championId: 0 },
-      { cellId: 2, assignedPosition: 'TOP', championId: champion('Yasuo').key, pickState: 'locked' },
-      { cellId: 3, assignedPosition: 'SUPPORT', championId: champion('Rell').key }],
-    theirTeam: [{ cellId: 6, championId: champion('Poppy').key }],
-  };
-  const handlers = new Map(), privateSlots = new Map(), clientWrites = [], invalidations = [];
+  const slots = createSlots();
   const context = vm.createContext({
-    slots, data: swap.data, client: { connected: true, phase: 'ChampSelect', mode: { id: 'rift' }, session },
-    saved: { draft: { slots, playerPosition: { cellId: 1, role: 'jungle' } },
-      preferences: { pool: [], rolePools: { jungle: { heroes: ['Diana'] } } } },
-    scope: 'party', soloRole: 'jungle', route: 'draft', windowLayout: { docked: false },
-    clientBans: [], enemy: ['Poppy'],
-    e, button, icon, roleIcon, rosterPortrait,
-    findRoleSubstitutes, renderRoleSubstitutesView, publicDraftPicks, selectManualChampion, clientRecommendationDraft, roleRepresentatives,
+    slots, data: swap.data, client: { connected: false, phase: 'None', mode: { id: 'rift' }, session: null },
+    scope: 'party', soloRole: 'jungle',
+    e, icon, roleIcon, rosterPortrait,
     champ: champion, roleName: role => ROLES.find(row => row.id === role)?.name,
-    selectionRequestContext: () => 'public-draft-123', taskOwnRole: () => 'jungle', publicMatchupIds: () => context.enemy,
-    historyChartAction: () => false, backdropGesture: null, draggedAt: 0, configurationEventSelection: () => null,
-    document: { addEventListener: (type, handler) => { handlers.set(type, handler); } },
-    app: { querySelector: () => null }, localStorage: {
-      setItem: (key, value) => privateSlots.set(key, value), getItem: key => privateSlots.get(key),
-    },
-    api: new Proxy({}, { get: (_, key) => { clientWrites.push(key); throw Error('unexpected client call'); } }),
-    invalidate: options => { invalidations.push(structuredClone(options)); }, render() {}, toast() {},
   });
   vm.runInContext(region('const selectedInClient=', '\nfunction refreshClientClock(') + '\n' +
-    region('let bpSubstituteRequest=', '\nfunction renderDraft(') + '\n' +
-    region('function slotHTML(', '\nfunction resultCard(') + '\n' +
-    region("document.addEventListener('click',async event=>{\n if(historyChartAction", "\ndocument.addEventListener('submit'"), context);
-  const target = () => context.slots.find(slot => slot.role === 'jungle');
-  const offer = () => context.bpSubstituteOffer(target(), context.bpSubstituteContext());
-  const panels = () => context.bpSubstitutePanels(context.bpSubstituteContext());
-  const slotHTML = slot => context.slotHTML(slot, context.bpSubstituteContext());
-  const press = async (html, action, championId) => {
-    const element = (html.match(/<button\b[^>]*>/g) ?? []).find(tag => tag.includes(`data-action="${action}"`) &&
-      (!championId || tag.includes(`data-champion="${championId}"`)));
-    assert.ok(element, `Rendered ${action} button`);
-    const dataset = Object.fromEntries(Array.from(element.matchAll(/\bdata-(action|role|champion)="([^"]*)"/g), match => match.slice(1)));
-    await handlers.get('click')({ target: { closest: () => ({ dataset }) } });
-  };
-
-  assert.equal(offer(), null);
-  assert.equal(panels(), '');
-  await press(slotHTML(target()), 'find-bp-substitutes');
-  assert.equal(offer().requested, true);
-  assert.match(panels(), /data-champion="Diana"/);
-  await press(slotHTML(target()), 'find-bp-substitutes');
-  assert.equal(panels(), '');
-
-  context.clientBans = ['Gragas', 'Amumu'];
-  session.bans = context.clientBans.map(id => champion(id).key);
-  assert.deepEqual(offer().rows.map(row => row.champion), ['Diana', 'Vi', 'Sejuani']);
-  context.clientBans = ['Amumu'];
-  session.bans = [champion('Amumu').key];
-  context.enemy = ['Poppy', 'Gragas'];
-  session.theirTeam.push({ cellId: 7, championId: champion('Gragas').key });
-  assert.deepEqual(offer().rows.map(row => row.champion), ['Diana', 'Vi', 'Sejuani']);
-  const buttons = panels();
-  context.clientBans.push('Diana');
-  session.bans.push(champion('Diana').key);
-  await press(buttons, 'apply-bp-substitute', 'Diana');
-  assert.equal(target().champion, 'Gragas');
-  assert.equal(invalidations.length, 0);
-  await press(buttons, 'apply-bp-substitute', 'Vi');
-  assert.deepEqual(structuredClone(target()), { ...slots.find(slot => slot.role === 'jungle'), champion: 'Vi' });
-  assert.deepEqual(structuredClone(context.slots.find(slot => slot.role === 'mid')), slots.find(slot => slot.role === 'mid'));
-  assert.deepEqual(context.saved.draft.playerPosition, { cellId: 1, role: 'jungle' });
-  assert.deepEqual(invalidations, [{ publishRoom: false }]);
-  assert.equal(offer(), null);
-  assert.deepEqual(clientWrites, []);
-
-  context.slots = context.slots.map(slot => slot.role === 'jungle' ? { ...slot, champion: null, locked: false } : slot);
-  context.saved.preferences.rolePools.jungle.mode = 'off';
-  context.data = { ...swap.data, champions: [...jungleRoster, champion('Hecarim')] };
-  await press(slotHTML(target()), 'find-bp-substitutes');
-  const reference = panels().match(/<select\b[^>]*data-bp-reference="([^"]+)"/);
-  assert.ok(reference);
-  assert.equal(offer().unavailableChampion, 'Hecarim');
-  assert.deepEqual(offer().rows.map(row => row.champion), ['Vi', 'Sejuani']);
-  handlers.get('change')({ target: { dataset: { bpReference: reference[1] }, value: 'Gragas' } });
-  assert.match(panels(), /data-champion="Vi"/);
-  await press(panels(), 'apply-bp-substitute', 'Sejuani');
-  assert.equal(target().champion, 'Sejuani');
-  assert.deepEqual(clientWrites, []);
-
-  // A queued room publish can run after disconnect, when the public draft falls back to local slots.
-  context.client.connected = false;
-  Object.assign(context, { roomOwnRole: () => 'jungle', publicDraftContext: () => context.slots,
-    shareFromSlots, activeCreativePlan: null, automaticCreativePlan: () => null, roomStrategySnapshot: null,
-    rankedDraftPolicy: () => ({ ranked: false }), preparations: [], guideSelection: null, buildView: null,
-    captureRoomStrategy: () => null, captureRoomConfigurations: lineup => lineup.filter(s => s.champion),
-  });
-  vm.runInContext(region('function roomSharePayload(){', '\nasync function confirmRoomAdoption('), context);
-  const shared = context.roomSharePayload();
-  assert.ok(!JSON.stringify(shared).includes('Sejuani'));
-  assert.equal(shared.lineup.find(s => s.role === 'mid').champion, 'Yasuo');
-
-  context.client.connected = true;
-  context.slots = context.slots.map(s => s.role === 'jungle'
-    ? { ...s, champion: null, locked: false, clientCellId: 1, manualPosition: true } : s);
-  session.myTeam[0].championPickIntent = champion('Gragas').key;
-  assert.equal(offer().unavailableChampion, 'Gragas');
-  await press(panels(), 'apply-bp-substitute', 'Vi');
-  assert.equal(target().clientCellId, 1);
-  assert.equal(target().manualPosition, true);
-  assert.equal(target().champion, null);
-  assert.match(slotHTML(target()), /bp-local-portrait/);
-  assert.match(slotHTML(target()), /本地替补 · 蔚/);
-  assert.deepEqual(clientWrites, []);
-  context.client.mode.id = 'hex';
-  assert.equal(panels(), '');
+    region('function slotHTML(', '\nfunction resultCard('), context);
+  const html = slots.map(slot => context.slotHTML(slot)).join('');
+  assert.doesNotMatch(html, /找替补|find-bp-substitutes|bp-slot-alternative/);
 });
 
 const post = { title: '蔚和发条的中野联动' };

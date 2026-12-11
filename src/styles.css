@@ -350,47 +350,6 @@ body{background:radial-gradient(1100px 520px at 75% -8%,#17261f 0%,transparent 6
 .hex-mayhem-stat b{color:var(--rb-ink,#e8edf4)}
 .hex-mayhem-items>.bottom-note{margin-top:6px;color:var(--rb-muted);line-height:1.5}
 
-.callout.role-substitutes{
- min-width:0;margin:6px 0;padding:8px 10px;border-color:var(--rb-line);
- background:var(--rb-panel);color:var(--rb-muted);
- font-size:calc(12px * var(--text-scale,1));line-height:1.5;overflow-wrap:anywhere;
-}
-.role-substitutes>h4{color:var(--rb-ink);font-size:calc(13px * var(--text-scale,1));margin-bottom:6px}
-label.role-substitutes{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
-.role-substitutes select{min-width:0;max-width:100%}
-.role-substitutes>.play-steps{
- display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,200px),1fr));gap:6px;
- margin:0;padding:0;list-style:none;line-height:inherit;
-}
-.role-substitutes>.play-steps>li{
- display:grid;align-content:start;gap:4px;min-width:0;padding:6px 8px;
- border:1px solid var(--rb-line);border-radius:6px;background:var(--rb-bg);
-}
-.role-substitutes li>p:first-child{display:flex;align-items:center;flex-wrap:wrap;gap:4px 6px}
-.role-substitutes b{color:var(--rb-ink)}
-.role-substitutes .badge.green{
- padding:1px 5px;font-size:var(--fs-meta);color:var(--rb-success);
- border:1px solid var(--rb-line);background:var(--rb-panel);
-}
-.role-substitutes [data-action=apply-bp-substitute],:is(.slot,.companion-roster-row) [data-action=find-bp-substitutes]{
- justify-self:start;max-width:100%;min-width:0;min-height:24px;padding:2px 5px;
- border:1px solid transparent;border-radius:4px;background:transparent;color:var(--rb-muted);
- font-size:var(--fs-meta);line-height:1.35;white-space:normal;overflow-wrap:anywhere;
-}
-.role-substitutes [data-action=apply-bp-substitute]{color:var(--rb-ink);border-color:var(--rb-line)}
-.role-substitutes [data-action=apply-bp-substitute]:hover:not(:disabled),:is(.slot,.companion-roster-row) [data-action=find-bp-substitutes]:is(:hover:not(:disabled),[aria-expanded=true]){
- background:var(--rb-raised);color:var(--rb-ink);border-color:var(--rb-accent);
-}
-:is(.slot,.companion-roster-row) .bp-slot-alternative{
- min-width:0;color:var(--rb-accent);font-size:var(--fs-meta);
- line-height:1.4;overflow-wrap:anywhere;
-}
-:is(.slot,.companion-roster-row):has(.bp-local-portrait)>.roster-display[data-drag-role]:not([data-id]){display:none}
-.bp-slot-alternative .bp-local-portrait{
- position:relative;display:block;width:min(40px,100%);margin:2px auto;
-}
-.bp-slot-alternative .bp-local-portrait>.portrait{display:block;width:100%;height:auto;aspect-ratio:1}
-.roster-display[data-id]~.bp-slot-alternative .bp-local-portrait{display:none}
 /* Strict CSP utility rules replacing legacy inline style attributes. */
 .app-update-actions{display:flex;gap:9px;flex-wrap:wrap}
 .app-update-location{min-width:0}

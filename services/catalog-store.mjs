@@ -8,8 +8,6 @@ export {publicAddress} from './public-host.mjs';
 import {atomicJSON} from './data.mjs';
 import {comboMembers} from '../src/core/combo-members.mjs';
 import {publicLinkOrigins,linkReviewStatuses} from '../src/core/catalog-link-review.mjs';
-import {createCatalogRevisionIndex} from '../src/core/catalog-choice.mjs';
-import {createCatalogReviewIndex} from '../src/core/catalog-review.mjs';
 import {publicOptionalGearReviews,optionalGearCompatibility} from '../src/core/optional-gear-review.mjs';
 import {publicHistoricalOrigins,historicalSkillCompatible,historicalLoadoutsAvailable} from '../src/core/historical-catalog-review.mjs';
 import {validateOptionalCatalogReceipt} from './optional-catalog-receipt.mjs';
@@ -43,9 +41,8 @@ function validatePersonalChange(base,before,after,entryId,data){
  for(const combo of [...(after.duos||[]),...(after.trios||[])])if(changed(oldCombos.get(combo.id),combo)&&issues.status[combo.id]?.invalid)throw Error('组合引用的英雄或配置不可用，请先核对');
  const saved=[...(after.duos||[]),...(after.trios||[])].find(c=>c.id===entryId);
  if(!saved||issues.status[entryId]?.invalid)throw Error('当前组合引用的英雄或配置不可用，请先核对');
- const nextLoadoutsById=new Map(nextCatalog.loadouts.map(l=>[l.id,l]));
  for(const member of comboMembers(saved)){
-  if(member.loadoutId!=='default')checkLoadout(nextLoadoutsById.get(member.loadoutId));
+  if(member.loadoutId!=='default')checkLoadout(nextCatalog.loadouts.find(l=>l.id===member.loadoutId));
   for(const p of nextCatalog.skillPlans||[])if(p.champion===member.champion&&p.role===member.role&&p.loadoutId===member.loadoutId&&!heroes.has(p.champion))throw Error('个人加点引用的英雄不可用，请先核对');
  }
  return nextCatalog;
@@ -74,34 +71,18 @@ export async function downloadCatalog(url,{lookup=dns.lookup,request=https.reque
  const u=new URL(url);if(u.hostname==='localhost'||u.hostname.endsWith('.localhost')||u.hostname.endsWith('.local')||u.hash)throw Error('不支持本机或内网组合库地址');
  const resolve=lookup===dns.lookup&&dohRequest===undefined?resolvePublicHost:createPublicResolver({lookup,dohRequest});
  const records=await resolve(u.hostname,{timeout,signal,deniedMessage:'组合库地址不能指向本机、内网或保留地址',timeoutMessage:'解析组合库地址超时'});
- return new Promise((resolve,reject)=>{let bytes=0,settled=false,response=null,timer=null;const parts=[];
-  const finish=(err,val)=>{if(settled)return;settled=true;clearTimeout(timer);if(err)reject(err);else resolve(val);};
+ return new Promise((resolve,reject)=>{let bytes=0,parts=[];
   const req=request(u,{method:'GET',headers:{Accept:'application/json'},signal,lookup:(_host,options,cb)=>options?.all?cb(null,records):cb(null,records[0].address,records[0].family)},res=>{
-   response=res;
-   if(res.statusCode!==200){res.resume();finish(Error('组合库服务未返回 JSON 数据（HTTP '+res.statusCode+'）；不跟随跳转'));return;}
-   res.on('data',chunk=>{if(settled)return;bytes+=chunk.length;if(bytes>CATALOG_LIMIT){const err=Error('组合库数据超过 '+CATALOG_LIMIT/1_000_000+' MB');finish(err);res.destroy?.();req.destroy(err);return;}parts.push(chunk);});
-   res.on('error',err=>finish(err));res.on('aborted',()=>finish(Error('组合库下载已中断')));
-   res.on('end',()=>{if(settled)return;try{finish(null,JSON.parse(Buffer.concat(parts).toString('utf8')));}catch{finish(Error('组合库下载内容不是有效 JSON'));}});
-   res.on('close',()=>finish(Error('组合库下载已中断')));
-  });timer=setTimeout(()=>{const err=Error('组合库下载超时，继续使用本地库');finish(err);response?.destroy?.();req.destroy(err);},timeout);req.on('error',err=>finish(err));req.on('close',()=>clearTimeout(timer));req.end();
+   if(res.statusCode!==200){res.resume();reject(Error('组合库服务未返回 JSON 数据（HTTP '+res.statusCode+'）；不跟随跳转'));return;}
+   res.on('data',chunk=>{bytes+=chunk.length;if(bytes>CATALOG_LIMIT){req.destroy(Error('组合库数据超过 '+CATALOG_LIMIT/1_000_000+' MB'));return;}parts.push(chunk);});
+   res.on('error',reject);res.on('end',()=>{try{resolve(JSON.parse(Buffer.concat(parts).toString('utf8')));}catch{reject(Error('组合库下载内容不是有效 JSON'));}});
+  });const timer=setTimeout(()=>req.destroy(Error('组合库下载超时，继续使用本地库')),timeout);req.on('error',reject);req.on('close',()=>clearTimeout(timer));req.end();
  });
 }
 
 export async function createCatalogStore({root,getData,write=atomicJSON,download=downloadCatalog}){
  const filename=path.join(root,'combinations.json');let state={schema:1,installed:null,previous:null,personal:empty(),sourceUrl:'',lastCheckedAt:null},recovery='',recoveryBlocked=false;
- try{
-  const rawText=await fs.readFile(filename,'utf8');
-  const raw=JSON.parse(rawText);
-  // Scientific notation (e.g. 1e20 -> 21 chars) can expand JSON by up to 5.25x on re-stringify.
-  if(!raw||raw.schema!==1||(rawText.length*6>CATALOG_LIMIT*3&&JSON.stringify(raw).length>CATALOG_LIMIT*3))throw Error('存储格式');
-  if(raw.installed)validateCatalog(raw.installed);
-  if(raw.previous)validateCatalog(raw.previous);
-  const personal={...empty(),...raw.personal};
-  if(['duos','trios','loadouts'].some(k=>!Array.isArray(personal[k])||personal[k].some(x=>!x?.id?.startsWith('local-'))))throw Error('自定义格式');
-  mergePersonal(raw.installed||BUNDLED_CATALOG,personal);
-  if(raw.sourceUrl&&!safeSourceURL(raw.sourceUrl))throw Error('更新地址');
-  state={...state,...raw,personal};
- }
+ try{const raw=JSON.parse(await fs.readFile(filename,'utf8'));if(raw.schema!==1||JSON.stringify(raw).length>CATALOG_LIMIT*3)throw Error('存储格式');if(raw.installed)validateCatalog(raw.installed);if(raw.previous)validateCatalog(raw.previous);const personal={...empty(),...raw.personal};if(['duos','trios','loadouts'].some(k=>!Array.isArray(personal[k])||personal[k].some(x=>!x?.id?.startsWith('local-'))))throw Error('自定义格式');mergePersonal(raw.installed||BUNDLED_CATALOG,personal);if(raw.sourceUrl&&!safeSourceURL(raw.sourceUrl))throw Error('更新地址');state={...state,...raw,personal};}
  catch(error){
   if(error.code!=='ENOENT'){
    try{
@@ -118,7 +99,7 @@ export async function createCatalogStore({root,getData,write=atomicJSON,download
  const selectedBase=(data=getData(),candidate=community)=>state.installed?{kind:'installed',catalog:state.installed}:candidate&&(candidate.patch===data.patch||candidate.signedReceipt&&olderPatch(candidate.patch,data.patch))?{kind:'community',catalog:candidate.catalog}:{kind:'bundled',catalog:BUNDLED_CATALOG};
  const base=(data=getData(),candidate=community)=>selectedBase(data,candidate).catalog,active=(data=getData(),candidate=community)=>mergePersonal(base(data,candidate),state.personal);
  const contentVersion=value=>JSON.stringify([{...value,lastCheckedAt:null},community]);
- const summary=(data=getData(),candidate=community)=>{const selected=selectedBase(data,candidate),catalog=mergePersonal(selected.catalog,state.personal),base=selected.catalog,isPublic=['bundled','community'].includes(selected.kind),origin=isPublic?publicLinkOrigins(base,state.personal):{publicIds:[],configurationOverrides:{}},sharedReviewIndex=createCatalogReviewIndex(catalog,data),sharedRevisionIndex=createCatalogRevisionIndex(catalog),issues=catalogIssues(catalog,data,sharedReviewIndex),useHistorical=selected.kind==='bundled'||selected.kind==='community'&&candidate?.signedReceipt===true,combinationOrigins=useHistorical?publicHistoricalOrigins(base,state.personal):{};const allEntries=[...catalog.duos,...catalog.trios],entryById=new Map(allEntries.map(value=>[value.id,value])),optionalReviewIds=isPublic||useHistorical?publicOptionalGearReviews(base,catalog,state.personal):[];if(isPublic)for(const id of optionalReviewIds){const entry=entryById.get(id),missing=entry?optionalGearCompatibility(entry,catalog,data,{checkDefaults:false,revisionIndex:sharedRevisionIndex}):null;if(missing&&issues.status[id]){issues.status[id].optionalEvidence=missing;if(optionalGearCompatibility(entry,catalog,data,{revisionIndex:sharedRevisionIndex}))Object.assign(issues.status[id],{optionalCompatible:true,optionalMissing:missing});}}if(useHistorical){const origins=combinationOrigins,skillOnly=new Set(optionalReviewIds),historicalDefaults=new Map();for(const entry of allEntries){const revision=origins[entry.id],status=issues.status[entry.id];if(!revision||!status)continue;status.historicalEvidence=revision;status.historicalSkillOnly=skillOnly.has(entry.id);if(!status.invalid&&status.stale&&historicalSkillCompatible(entry,catalog,data,revision,historicalDefaults,{skillOnly:status.historicalSkillOnly,checkAvailability:false,reviewIndex:sharedReviewIndex,revisionIndex:sharedRevisionIndex})){status.historicalProof={revision,patch:data.patch,version:data.version};if(historicalLoadoutsAvailable(entry,catalog,data,historicalDefaults))Object.assign(status,{historicalCompatible:true,historicalPatch:data.patch});}}}return {catalog,info:{baseKind:selected.kind,version:base.version,name:base.name,patch:base.patch,reviewedAt:base.reviewedAt,sourceUrl:state.sourceUrl,lastCheckedAt:state.lastCheckedAt,personalCount:state.personal.duos.length+state.personal.trios.length,canRollback:!!state.previous,recovery,combinationOrigins,linkOrigins:origin.publicIds,linkConfigOverrides:origin.configurationOverrides,linkStatus:linkReviewStatuses(catalog,{...data,allowHistoricalLinks:useHistorical}),...issues}};};
+ const summary=(data=getData(),candidate=community)=>{const selected=selectedBase(data,candidate),catalog=mergePersonal(selected.catalog,state.personal),base=selected.catalog,isPublic=['bundled','community'].includes(selected.kind),origin=isPublic?publicLinkOrigins(base,state.personal):{publicIds:[],configurationOverrides:{}},issues=catalogIssues(catalog,data),useHistorical=selected.kind==='bundled'||selected.kind==='community'&&candidate?.signedReceipt===true,combinationOrigins=useHistorical?publicHistoricalOrigins(base,state.personal):{};const allEntries=[...catalog.duos,...catalog.trios],entryById=new Map(allEntries.map(value=>[value.id,value])),optionalReviewIds=isPublic||useHistorical?publicOptionalGearReviews(base,catalog,state.personal):[];if(isPublic)for(const id of optionalReviewIds){const entry=entryById.get(id),missing=entry?optionalGearCompatibility(entry,catalog,data,{checkDefaults:false}):null;if(missing&&issues.status[id]){issues.status[id].optionalEvidence=missing;if(optionalGearCompatibility(entry,catalog,data))Object.assign(issues.status[id],{optionalCompatible:true,optionalMissing:missing});}}if(useHistorical){const origins=combinationOrigins,skillOnly=new Set(optionalReviewIds),historicalDefaults=new Map();for(const entry of allEntries){const revision=origins[entry.id],status=issues.status[entry.id];if(!revision||!status)continue;status.historicalEvidence=revision;status.historicalSkillOnly=skillOnly.has(entry.id);if(!status.invalid&&status.stale&&historicalSkillCompatible(entry,catalog,data,revision,historicalDefaults,{skillOnly:status.historicalSkillOnly,checkAvailability:false})){status.historicalProof={revision,patch:data.patch,version:data.version};if(historicalLoadoutsAvailable(entry,catalog,data,historicalDefaults))Object.assign(status,{historicalCompatible:true,historicalPatch:data.patch});}}}return {catalog,info:{baseKind:selected.kind,version:base.version,name:base.name,patch:base.patch,reviewedAt:base.reviewedAt,sourceUrl:state.sourceUrl,lastCheckedAt:state.lastCheckedAt,personalCount:state.personal.duos.length+state.personal.trios.length,canRollback:!!state.previous,recovery,combinationOrigins,linkOrigins:origin.publicIds,linkConfigOverrides:origin.configurationOverrides,linkStatus:linkReviewStatuses(catalog,{...data,allowHistoricalLinks:useHistorical}),...issues}};};
  let chain=Promise.resolve(),mutating=0,revision=0;const mutate=fn=>{if(recoveryBlocked)return Promise.reject(Error(recovery));mutating++;const task=chain.then(async()=>{const next=await fn(structuredClone(state));await write(filename,next);state=next;revision++;return summary();}).finally(()=>{mutating--;});chain=task.catch(()=>{});return task;};
  const staged=new Map();
  const preview=raw=>{const incoming=validateCatalog(raw,getData()),effective=mergePersonal(incoming,state.personal),current=active(),changes=catalogDiff(current,effective),personalIds=new Set([...state.personal.duos,...state.personal.trios,...state.personal.loadouts].map(c=>c.id)),preservedPersonal=catalogDiff(incoming,effective).filter(c=>personalIds.has(c.id));const token=crypto.randomUUID();staged.set(token,{incoming,baseVersion:contentVersion(state),createdAt:Date.now()});while(staged.size>8)staged.delete(staged.keys().next().value);return {token,version:incoming.version,name:incoming.name,patch:incoming.patch,notes:incoming.notes,reviewedAt:incoming.reviewedAt,changes,preservedPersonal,issues:catalogIssues(effective,getData()),same:JSON.stringify(current)===JSON.stringify(effective)};};

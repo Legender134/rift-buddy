@@ -160,12 +160,16 @@ export function createRoomService({nick='队友',onUpdate=()=>{},diagnostic=()=>
   guests.clear();ownShare=null;ownMemberId=null;ballots=false;multiVotes=false;adoptions=false;packedStates=false;championUsage=false;warning='';room=null;pin=null;port=null;mode='idle';transport=null;relayUrl=null;relayLink='idle';relayPinHash=null;relayActiveNick=nick;relayRenamed=false;relayFailures=0;relayStopped=false;
  }
 
- const isPackedEncoded=line=>typeof line==='string'&&line.startsWith('{"kind":"state","v":1,"encoding":');
  function broadcast(frame,except,encodedLine){
-  const line=encodedLine??encodeFrame(frame);
-  if(!line)return;
-  const packed=isPackedEncoded(line);
-  for(const [socket,guest] of guests)if(typeof socket!=='string'&&socket!==except&&(!packed||guest.packedStates))sendLine(socket,line);
+  const packed=needsPacked(frame);
+  let line=encodedLine;
+  for(const [socket,guest] of guests){
+   if(typeof socket!=='string'&&socket!==except&&(!packed||guest.packedStates)){
+    if(line===undefined)line=encodeFrame(frame);
+    if(!line)return;
+    sendLine(socket,line);
+   }
+  }
  }
 
  // A frame handler bound to one host-side connection. Each connection owns its
@@ -175,7 +179,6 @@ export function createRoomService({nick='队友',onUpdate=()=>{},diagnostic=()=>
   const decoder=new StringDecoder('utf8');
   let buffer='',hello=null,dead=false;const budget=frameBudget();
   let handshakeTimer=setTimeout(()=>socket.destroy(),handshakeTimeoutMs);
-  handshakeTimer.unref?.();
   socket.setKeepAlive(true,15000);
   socket.on('error',()=>{});
   const remote=socket.remoteAddress||'';
@@ -774,13 +777,12 @@ export function createRoomService({nick='队友',onUpdate=()=>{},diagnostic=()=>
    }
    throw Error('当前中继或房主版本只支持单选投票，请更新后重新连接');
   }
-  const isPacked=isPackedEncoded(encoded);
-  if(!packedStates&&isPacked)throw Error('当前房间版本不支持完整五人方案，请更新中继或房主后重新连接');
-  if(isPacked&&[...guests.values()].some(g=>!g.packedStates))throw Error('有队友版本较旧，完整多人方案需要队友更新助手后再同步');
+  if(!packedStates&&Buffer.byteLength(JSON.stringify(clean))+1>MAX_FRAME)throw Error('当前房间版本不支持完整五人方案，请更新中继或房主后重新连接');
+  if(needsPacked(clean)&&[...guests.values()].some(g=>!g.packedStates))throw Error('有队友版本较旧，完整多人方案需要队友更新助手后再同步');
   if(mode==='host')broadcast(clean,undefined,encoded);
   else if(transport==='relay'){
    if(relayLink==='failed')throw Error('中继连接已失败，请重新加入');
-   if(relayLink==='connected'&&!relaySend(relayActiveNick===nick?clean:{...clean,from:relayActiveNick}))throw Error('分享失败：中继连接不可用');
+   if(relayLink==='connected'&&!relaySend({...clean,from:relayActiveNick}))throw Error('分享失败：中继连接不可用');
   }
   else if(!upstream||!sendLine(upstream.socket,encoded))throw Error('分享失败：房间连接不可用');
   ownShare=shareBody(clean);

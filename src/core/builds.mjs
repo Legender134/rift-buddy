@@ -7,7 +7,7 @@ import {validBuildSource,buildSourceLabel,selectedBuildReference,collectBuildSou
 import {profile, RULES_PATCH, RULES_VERSION, DUOS, TRIOS} from './rules.mjs';
 import {dependencyChanges} from './catalog-review.mjs';
 import {LOADOUT_DATE,LOADOUT_PATCH,RUNE_PLANS,SKILL_PLANS,loadoutOptions,loadoutSkillPlans,comboLoadout,comboSources,mechanismRuneKeys} from './loadouts.mjs';
-import {itemConflicts,itemPairConflicts,runeMechanicIssue} from './mechanics.mjs';
+import {itemConflicts,runeMechanicIssue} from './mechanics.mjs';
 import {adaptEquipment} from './adaptive-build.mjs';
 import {validRankedStatistics} from './ranked-statistics.mjs';
 import {prepareGear} from './gear-choices.mjs';
@@ -18,7 +18,6 @@ import {creativeMemberCombo,validateCreativePlan} from './creative-plan.mjs';
 import {catalogEntryRevision,catalogPlanGroups,catalogPlanCurrent} from './catalog-choice.mjs';
 import {fallbackMemberPlay} from './plan-stages.mjs';
 import {validateRunePage,validateCustomRunePage} from './rune-page.mjs';
-import {championById,championIdMap,runeIndex,runeNameMap} from './client-dictionary.mjs';
 import {validHexPoolRecord,validHexAugmentStats} from './hex-pool-evidence.mjs';
 import {isCurrentHexData,isReadableHexData,HEX_DATA_PENDING} from './hex-data-current.mjs';
 export {validateRunePage} from './rune-page.mjs';
@@ -30,12 +29,6 @@ export function isFreshBuildReference(ref,patch,mode='rift',now=Date.now()){
 }
 const rune = (primary,secondary,ids,shards=[5008,5008,5001])=>({primaryStyleId:primary,subStyleId:secondary,selectedPerkIds:[...ids,...shards]});
 const ENERGY_USERS=new Set('Akali Ambessa Kennen LeeSin Shen Zed'.split(' '));
-let cachedTrios=null,cachedDuos=null,cachedAllCombos=null;
-const allCombos=()=>{if(cachedTrios!==TRIOS||cachedDuos!==DUOS){cachedTrios=TRIOS;cachedDuos=DUOS;cachedAllCombos=[...TRIOS,...DUOS];}return cachedAllCombos;};
-let cachedRunePlans=null,cachedDefaultRunePlanList=null;
-const defaultRunePlanList=()=>{if(cachedRunePlans!==RUNE_PLANS){cachedRunePlans=RUNE_PLANS;cachedDefaultRunePlanList=Object.values(RUNE_PLANS);}return cachedDefaultRunePlanList;};
-const cloneRunePage=page=>({...page,selectedPerkIds:[...page.selectedPerkIds]});
-const cloneTemplate=tmpl=>({...tmpl,items:[...tmpl.items],late:[...tmpl.late],start:[...tmpl.start],runes:cloneRunePage(tmpl.runes)});
 export const SHARDS={5008:'适应之力',5005:'攻击速度',5007:'技能急速',5001:'成长生命值',5010:'移动速度',5011:'生命值',5013:'韧性与减速抗性'};
 export function featuredRuneOptions(options,limit=3){
  const source=options.filter(o=>o.source==='OP.GG'),pool=source.length?source:options,selected=[],keystones=new Set(),families=new Set();
@@ -69,141 +62,42 @@ const skillOrders={
 };
 const firstLevels={Aatrox:'QEW',Akshan:'EQQ',Ambessa:'QWE',Anivia:'QEE',AurelionSol:'EQW',Aurora:'QEW',Azir:'WQE',Belveth:'QEW',Briar:'WEQ',Evelynn:'QEW',Gnar:'QWE',Illaoi:'QWE',Irelia:'QEW',Jayce:'QWE',Kayn:'QEW',Kled:'QEW',KSante:'QEW',Leblanc:'WQE',Locke:'QEW',Mel:'QEW',Naafiri:'QEW',Qiyana:'WQE',Quinn:'EQW',RekSai:'QWE',Skarner:'QWE',Yunara:'QWE',Zaahen:'QEW',Yasuo:'QEW',Yone:'QWE',Jinx:'QWE',Jhin:'QWE',Ashe:'WQE',Caitlyn:'QWE',Corki:'EQW',Lux:'EQW',MissFortune:'QWE',Alistar:'QWE',Malphite:'QEW',Amumu:'QEW',Nautilus:'QWE',Leona:'EQW',Rell:'WQE',Ezreal:'QEW',Lucian:'QEW',Nami:'WEQ',Lulu:'EQW',KogMaw:'WQE',Twitch:'EQW',Samira:'QEW',Nilah:'QEW',Taric:'EQW',Seraphine:'QEW',Sona:'QWE',Zyra:'EQW',Veigar:'QEW',Chogath:'EQW',TahmKench:'QWE',Senna:'QWE',Heimerdinger:'QWE',Ziggs:'QEW',Swain:'EQW',Kalista:'EQW',Pyke:'QEW',Xayah:'WQE',Rakan:'WQE'};
 
-const BUILD_OPTION_ID_RE=/^[a-z0-9-]{1,150}$/;
-const BUILD_PATCH_RE=/^[1-9]\d*\.[1-9]\d*$/;
-const RIFT_ROLE_SET=new Set(['top','jungle','mid','bottom','support']);
-
-function isQwerCode(code){return code===81||code===87||code===69||code===82;}
-function validPriorityString(p){
- if(p===null)return true;
- if(typeof p!=='string'||p.length!==3)return false;
- const c0=p.charCodeAt(0),c1=p.charCodeAt(1),c2=p.charCodeAt(2);
- return isQwerCode(c0)&&isQwerCode(c1)&&isQwerCode(c2)&&c0!==c1&&c0!==c2&&c1!==c2;
-}
-function validSourceRows(rows,data,map,skipMap=false){
- if(!Array.isArray(rows)||rows.length>30)return false;
- const itemsMap=data.items;
- for(let i=0;i<rows.length;i++){
-  const row=rows[i];
-  if(!row||!Array.isArray(row.items)||row.items.length>12||!Number.isFinite(row.samples)||row.samples<0)return false;
-  const rItems=row.items;
-  for(let j=0;j<rItems.length;j++){
-   const id=rItems[j];
-   if(!Number.isSafeInteger(id)||id<=0||(!skipMap&&!itemsMap[id]?.maps?.[map]))return false;
-  }
- }
- return true;
-}
-function validCoreRows(rows,data,map,skipMap,checkConflicts){
- if(!Array.isArray(rows)||rows.length===0||rows.length>30)return false;
- const itemsMap=data.items;
- for(let i=0;i<rows.length;i++){
-  const row=rows[i];
-  if(!row||!Array.isArray(row.items)||row.items.length!==3||!Number.isFinite(row.samples)||row.samples<0)return false;
-  const id0=row.items[0],id1=row.items[1],id2=row.items[2];
-  if(!Number.isSafeInteger(id0)||id0<=0||!Number.isSafeInteger(id1)||id1<=0||!Number.isSafeInteger(id2)||id2<=0)return false;
-  if(!skipMap){
-   if(!itemsMap[id0]?.maps?.[map]||!itemsMap[id1]?.maps?.[map]||!itemsMap[id2]?.maps?.[map])return false;
-   if(checkConflicts&&(itemPairConflicts(id1,id0)||itemPairConflicts(id2,id0)||itemPairConflicts(id2,id1)))return false;
-  }
- }
- return true;
-}
-function validLaterRows(later,data,map,skipMap){
- if(!Array.isArray(later))return false;
- for(let i=0;i<later.length;i++)if(!validSourceRows(later[i],data,map,skipMap))return false;
- return true;
-}
-function validSourceMetadata(ref,data,older=false){
- if(typeof ref.sourceUrl!=='string'||!ref.sourceUrl.startsWith('https://op.gg/')||!validPriorityString(ref.priority)||!Number.isFinite(Date.parse(ref.fetchedAt)))return false;
- const sum=ref.summoners;
- if(sum===null)return true;
- if(!Array.isArray(sum)||sum.length!==2)return false;
- const s0=sum[0],s1=sum[1];
- return typeof s0==='string'&&typeof s1==='string'&&(older||!!(data.spells[s0]&&data.spells[s1]));
-}
-function storedRunePage(page){
- if(!page||!Number.isSafeInteger(page.primaryStyleId)||page.primaryStyleId<=0||!Number.isSafeInteger(page.subStyleId)||page.subStyleId<=0||page.primaryStyleId===page.subStyleId)return false;
- const perks=page.selectedPerkIds;
- if(!Array.isArray(perks)||perks.length!==9)return false;
- for(let i=0;i<9;i++){
-  const id=perks[i];
-  if(!Number.isSafeInteger(id)||id<=0)return false;
- }
- return true;
-}
+function validSourceRows(rows,data,map,older=false){return Array.isArray(rows)&&rows.length<=30&&rows.every(row=>row&&Array.isArray(row.items)&&row.items.length<=12&&row.items.every(id=>Number.isSafeInteger(id)&&id>0&&(older||data.items[id]?.maps?.[map]))&&Number.isFinite(row.samples)&&row.samples>=0);}
+function validSourceMetadata(ref,data,older=false){return Number.isFinite(Date.parse(ref.fetchedAt))&&typeof ref.sourceUrl==='string'&&ref.sourceUrl.startsWith('https://op.gg/')&&
+ (ref.summoners===null||Array.isArray(ref.summoners)&&ref.summoners.length===2&&ref.summoners.every(id=>typeof id==='string'&&(older||data.spells[id])))&&
+ (ref.priority===null||typeof ref.priority==='string'&&/^[QWER]{3}$/.test(ref.priority)&&new Set(ref.priority).size===3);}
+function storedRunePage(page){return !!(page&&Number.isSafeInteger(page.primaryStyleId)&&page.primaryStyleId>0&&Number.isSafeInteger(page.subStyleId)&&page.subStyleId>0&&page.primaryStyleId!==page.subStyleId&&Array.isArray(page.selectedPerkIds)&&page.selectedPerkIds.length===9&&page.selectedPerkIds.every(id=>Number.isSafeInteger(id)&&id>0));}
 export function compareBuildPatches(a,b){
- if(typeof a!=='string'||typeof b!=='string'||!BUILD_PATCH_RE.test(a)||!BUILD_PATCH_RE.test(b))return null;
- if(a===b)return 0;
- const dotA=a.indexOf('.'),dotB=b.indexOf('.');
- const majDiff=Number(a.slice(0,dotA))-Number(b.slice(0,dotB));
- if(majDiff!==0)return Math.sign(majDiff);
- return Math.sign(Number(a.slice(dotA+1))-Number(b.slice(dotB+1)));
+ const parts=patch=>/^[1-9]\d*\.[1-9]\d*$/.test(patch||'')?patch.split('.').map(Number):null;
+ const left=parts(a),right=parts(b);
+ return left&&right?Math.sign(left[0]-right[0]||left[1]-right[1]):null;
 }
 export function usableBuildPatch(patch,current,allowOlder=false){const order=compareBuildPatches(patch,current);return order===0||allowOlder&&order===-1;}
 export function previousPatch(patch){
  const match=/^(\d+)\.(\d+)$/.exec(patch||'');
  return match&&Number(match[2])>1?`${Number(match[1])}.${Number(match[2])-1}`:null;
 }
-function validRuneOptionsList(options,runes,older){
- if(options===undefined)return true;
- if(!Array.isArray(options)||options.length===0||options.length>18)return false;
- for(let i=0;i<options.length;i++){
-  const o=options[i];
-  if(!o||typeof o.id!=='string'||!BUILD_OPTION_ID_RE.test(o.id)||!Number.isFinite(o.samples)||o.samples<0||!(older?storedRunePage(o.page):validateRunePage(o.page,runes)))return false;
- }
- return true;
-}
-function validSkillOptionsList(options,heroId){
- if(options===undefined)return true;
- if(!Array.isArray(options)||options.length>5)return false;
- for(let i=0;i<options.length;i++){
-  const o=options[i];
-  if(!o||typeof o.id!=='string'||!BUILD_OPTION_ID_RE.test(o.id)||!Number.isSafeInteger(o.samples)||o.samples<=0||!legalSkillOrder(o.order,heroId))return false;
- }
- return true;
-}
 export function validReference(ref,champion,role,data,{allowOlder=false,opponent,allowInvalidEquipment=false}={}) {
- if(!ref||ref.schema!==1||ref.champion!==champion.id||ref.role!==role)return false;
- const patchOrder=compareBuildPatches(ref.patch,data.patch);
- if(patchOrder!==0&&!(allowOlder&&patchOrder===-1))return false;
- const older=allowOlder&&patchOrder===-1;
- const skipMap=older||(allowInvalidEquipment&&patchOrder===0);
- return !!((opponent?validOpponentScope(ref,champion,role,opponent,data):ref.scope===undefined&&ref.opponent===undefined)&&
-  validBuildSource(ref)&&validCoreRows(ref.core,data,'11',skipMap,true)&&
-  validSourceRows(ref.boots,data,'11',skipMap)&&validSourceRows(ref.start,data,'11',skipMap)&&validLaterRows(ref.later,data,'11',skipMap)&&
-  validSourceMetadata(ref,data,older)&&(older?storedRunePage(ref.runePage):validateRunePage(ref.runePage,data.runes))&&
-  validRuneOptionsList(ref.runeOptions,data.runes,older)&&
+ const older=allowOlder&&compareBuildPatches(ref?.patch,data.patch)===-1;
+ const relaxedEquipment=allowInvalidEquipment&&ref?.patch===data.patch;
+ return !!(ref&&ref.schema===1&&ref.champion===champion.id&&ref.role===role&&usableBuildPatch(ref.patch,data.patch,allowOlder)&&
+  (opponent?validOpponentScope(ref,champion,role,opponent,data):ref.scope===undefined&&ref.opponent===undefined)&&
+  validBuildSource(ref)&&Array.isArray(ref.core)&&ref.core.length&&
+  ref.core.every(c=>c&&Array.isArray(c.items)&&c.items.length===3&&c.items.every((id,i)=>Number.isSafeInteger(id)&&id>0&&(older||relaxedEquipment||data.items[id]?.maps?.['11']&&!itemConflicts(id,c.items.slice(0,i)))))&&
+  validSourceMetadata(ref,data,older)&&validSourceRows(ref.core,data,'11',older||relaxedEquipment)&&validSourceRows(ref.boots,data,'11',older||relaxedEquipment)&&validSourceRows(ref.start,data,'11',older||relaxedEquipment)&&Array.isArray(ref.later)&&ref.later.every(rows=>validSourceRows(rows,data,'11',older||relaxedEquipment))&&(older?storedRunePage(ref.runePage):validateRunePage(ref.runePage,data.runes))&&
+  (ref.runeOptions===undefined||Array.isArray(ref.runeOptions)&&ref.runeOptions.length>0&&ref.runeOptions.length<=18&&ref.runeOptions.every(o=>o&&typeof o.id==='string'&&/^[a-z0-9-]{1,150}$/.test(o.id)&&Number.isFinite(o.samples)&&o.samples>=0&&(older?storedRunePage(o.page):validateRunePage(o.page,data.runes))))&&
   validSourceSummonerOptions(ref.sourceSummonerOptions,data,{older})&&
   (ref.matchups===undefined||validMatchups(ref.matchups))&&(ref.rankedStatistics===undefined||validRankedStatistics(ref.rankedStatistics))&&
-  validSkillOptionsList(ref.skillOptions,champion.id));
-}
-function validObsoleteRowStats(rows){
- for(let i=0;i<rows.length;i++){
-  const row=rows[i];
-  if(!row||!Number.isSafeInteger(row.samples)||row.samples<0)return false;
-  if(row.wins!=null&&(!Number.isSafeInteger(row.wins)||row.wins<0||row.wins>row.samples))return false;
-  if(row.wins!=null&&row.winRate!=null&&(row.samples===0||!Number.isFinite(row.winRate)||Math.abs(row.winRate-100*row.wins/row.samples)>0.005001))return false;
-  if(row.winRate!=null&&(!Number.isFinite(row.winRate)||row.winRate<0||row.winRate>100))return false;
-  if(row.pickRate!=null&&(!Number.isFinite(row.pickRate)||row.pickRate<0||row.pickRate>100))return false;
-  if(row.early!==undefined){
-   if(!Array.isArray(row.early)||row.early.length>12)return false;
-   for(let j=0;j<row.early.length;j++)if(!Number.isSafeInteger(row.early[j])||row.early[j]<=0)return false;
-  }
- }
- return true;
+  (ref.skillOptions===undefined||Array.isArray(ref.skillOptions)&&ref.skillOptions.length<=5&&ref.skillOptions.every(o=>o&&typeof o.id==='string'&&/^[a-z0-9-]{1,150}$/.test(o.id)&&legalSkillOrder(o.order,champion.id)&&Number.isSafeInteger(o.samples)&&o.samples>0)));
 }
 // Admit current source records with obsolete equipment only after validating their
 // original identity. Each equipment row is still checked when it is displayed.
 export function validReferenceForUse(ref,champion,role,data,{allowOlder=false,opponent}={}){
- if(!champion||!RIFT_ROLE_SET.has(role))return false;
+ if(!champion||!['top','jungle','mid','bottom','support'].includes(role))return false;
  if(validReference(ref,champion,role,data,{allowOlder,opponent}))return true;
- if(ref?.patch!==data.patch||ref.source!=='OP.GG'||!Array.isArray(ref.core)||!Array.isArray(ref.boots)||!Array.isArray(ref.start)||!Array.isArray(ref.later))return false;
- if(!validObsoleteRowStats(ref.core)||!validObsoleteRowStats(ref.boots)||!validObsoleteRowStats(ref.start))return false;
- for(let i=0;i<ref.later.length;i++){
-  const sub=ref.later[i];
-  if(!Array.isArray(sub)||!validObsoleteRowStats(sub))return false;
- }
+ if(ref?.patch!==data.patch||ref.source!=='OP.GG'||!Array.isArray(ref.core)||!Array.isArray(ref.boots)||!Array.isArray(ref.start)||!Array.isArray(ref.later)||!ref.later.every(Array.isArray))return false;
+ const rows=[...(ref.core||[]),...(ref.boots||[]),...(ref.start||[]),...(Array.isArray(ref.later)?ref.later.flat():[])];
+ if(rows.some(row=>!row||!Number.isSafeInteger(row.samples)||row.samples<0||row.wins!=null&&(!Number.isSafeInteger(row.wins)||row.wins<0||row.wins>row.samples)||row.wins!=null&&row.winRate!=null&&(row.samples===0||!Number.isFinite(row.winRate)||Math.abs(row.winRate-100*row.wins/row.samples)>0.005001)||['winRate','pickRate'].some(key=>row[key]!=null&&(!Number.isFinite(row[key])||row[key]<0||row[key]>100))||row.early!==undefined&&(!Array.isArray(row.early)||row.early.length>12||!row.early.every(id=>Number.isSafeInteger(id)&&id>0))))return false;
  const position=role==='bottom'?'adc':role;
  try{
   const url=new URL(ref.sourceUrl);
@@ -218,12 +112,10 @@ export function validReferenceForUse(ref,champion,role,data,{allowOlder=false,op
 // caller still passes the former allowOlder option. Saved player plans remain
 // independent of this source-validation boundary.
 export function validHexReference(ref,champion,data){
- if(!ref||ref.schema!==1||ref.mode!=='hex'||ref.champion!==champion.id||ref.patch!==data.patch||ref.region!=='global'||ref.tier!=='all')return false;
- if(!validCoreRows(ref.core,data,'12',false,false)||!validSourceRows(ref.boots,data,'12',false)||!validSourceRows(ref.start,data,'12',false)||!validLaterRows(ref.later,data,'12',false)||!validSourceMetadata(ref,data,false))return false;
- const augIds=ref.augmentIds;
- if(!Array.isArray(augIds))return false;
- for(let i=0;i<augIds.length;i++)if(!Number.isInteger(augIds[i]))return false;
- return !!((ref.poolEvidence===undefined||validHexPoolRecord(ref.poolEvidence,champion.id,ref.patch))&&
+ return !!(ref&&ref.schema===1&&ref.mode==='hex'&&ref.champion===champion.id&&ref.patch===data.patch&&ref.region==='global'&&ref.tier==='all'&&
+  Array.isArray(ref.core)&&ref.core.length&&ref.core.every(c=>Array.isArray(c.items)&&c.items.length===3&&c.items.every(id=>Number.isSafeInteger(id)&&id>0&&data.items[id]?.maps?.['12']))&&
+  validSourceMetadata(ref,data,false)&&validSourceRows(ref.core,data,'12',false)&&validSourceRows(ref.boots,data,'12',false)&&validSourceRows(ref.start,data,'12',false)&&Array.isArray(ref.later)&&ref.later.every(rows=>validSourceRows(rows,data,'12',false))&&Array.isArray(ref.augmentIds)&&ref.augmentIds.every(Number.isInteger)&&
+  (ref.poolEvidence===undefined||validHexPoolRecord(ref.poolEvidence,champion.id,ref.patch))&&
   (ref.augmentStats===undefined||validHexAugmentStats(ref.augmentStats,champion.id,ref.patch)));
 }
 // A current statistical reference is distinct from the legacy global rule review.
@@ -238,7 +130,7 @@ export function validCurrentHexReference(ref,champion,data){
 // the local mechanism profile has not yet declared that secondary position.
 // Keep evidence from other saved regions for eligibility, not for strength.
 export function buildRoleEvidence(data){
- const champions=championIdMap(data.champions),seen=new Set(),result=[];
+ const champions=new Map(data.champions.map(c=>[c.id,c])),seen=new Set(),result=[];
  for(const ref of Object.values(collectBuildSources(data))){
   const champion=champions.get(ref.champion),key=ref.champion+':'+ref.role;
   if(!champion||seen.has(key)||!validReferenceForUse(ref,champion,ref.role,data,{allowOlder:true}))continue;
@@ -249,22 +141,20 @@ export function buildRoleEvidence(data){
 // Compare only positions from the currently selected, validated source. A
 // missing/old position is not a zero-sample position and remains a fallback.
 export function rankedClientRoles(data){
- const selected=normalizeBuildSource(data.buildSource),champions=championIdMap(data.champions),byChampion=new Map(),vals=data.builds?Object.values(data.builds):[];
- for(let i=0;i<vals.length;i++){
-  const ref=vals[i];
-  if(!ref||!Number.isSafeInteger(ref.roleSamples)||ref.roleSamples<=0||!sameBuildSource(ref,selected))continue;
-  const champion=champions.get(ref.champion);
-  if(!champion||!validReferenceForUse(ref,champion,ref.role,data))continue;
-  let rows=byChampion.get(champion.id);
-  if(!rows){rows=[];byChampion.set(champion.id,rows);}
-  rows.push(ref);
- }
  const result={};
+ const source=normalizeBuildSource(data.buildSource);
+ const byChampion=new Map();
+ for(const ref of Object.values(data.builds||{})){
+  if(!ref||!sameBuildSource(ref,source))continue;
+  let list=byChampion.get(ref.champion);
+  if(!list){list=[];byChampion.set(ref.champion,list);}
+  list.push(ref);
+ }
  for(const champion of data.champions){
-  const rows=byChampion.get(champion.id);
-  if(rows?.length&&rows.every(ref=>ref.region===rows[0].region&&ref.tier===rows[0].tier)){
-   result[champion.id]=rows.sort((a,b)=>b.roleSamples-a.roleSamples||a.role.localeCompare(b.role)).map(ref=>ref.role);
-  }
+  const list=byChampion.get(champion.id);
+  if(!list)continue;
+  const rows=list.filter(ref=>validReferenceForUse(ref,champion,ref.role,data)&&Number.isSafeInteger(ref.roleSamples)&&ref.roleSamples>0);
+  if(rows.length&&rows.every(ref=>ref.region===rows[0].region&&ref.tier===rows[0].tier))result[champion.id]=rows.sort((a,b)=>b.roleSamples-a.roleSamples||a.role.localeCompare(b.role)).map(ref=>ref.role);
  }
  return result;
 }
@@ -293,7 +183,7 @@ export function getBuild(champion,role,data,{mode='rift',variant='default',condi
  coreIndex=Number.isInteger(coreIndex)&&coreIndex>=0?coreIndex:0;
  if(!Array.isArray(conditions))conditions=[];
  const p=profile(champion,mode==='hex'?undefined:role);let key=p.build;
- const mechanismRunePage=page=>{const adjusted=cloneRunePage(page);if(p.manaFree)adjusted.selectedPerkIds=adjusted.selectedPerkIds.map(id=>id===8226?8275:id===8009&&!ENERGY_USERS.has(champion.id)?9111:id);return adjusted;};
+ const mechanismRunePage=page=>{const adjusted=structuredClone(page);if(p.manaFree)adjusted.selectedPerkIds=adjusted.selectedPerkIds.map(id=>id===8226?8275:id===8009&&!ENERGY_USERS.has(champion.id)?9111:id);return adjusted;};
  if(champion.id==='Ashe'&&role==='support'&&mode==='rift')key='pokeSupport';
  // Solo-lane Karma/Zilean need an AP route; selected dedicated loadouts still override this base.
  if(['Karma','Zilean'].includes(champion.id)&&role==='mid')key='mage';
@@ -301,7 +191,7 @@ export function getBuild(champion,role,data,{mode='rift',variant='default',condi
  if(variant==='tank')key=role==='support'?'supportTank':'tank';
  const availableLoadoutItem=id=>{const i=data.items[id],base=data.items[i?.specialRecipe],purchase=i?.inStore&&i.gold?.purchasable!==false?i:base;return i?.maps?.['11']&&purchase?.maps?.['11']&&purchase.inStore&&purchase.gold?.purchasable!==false&&!i.requiredAlly&&!purchase.requiredAlly&&(!i.requiredChampion||i.requiredChampion===champion.id)&&(!purchase.requiredChampion||purchase.requiredChampion===champion.id);};
  const creative=mode==='rift'&&creativePlan?.id===comboId?creativeMemberCombo(creativePlan,champion.id,role):null;
- const duo=creative||(mode==='rift'&&comboId?allCombos().find(d=>d.id===comboId&&comboLoadout(d,champion,role)!==null):null);
+ const duo=creative||(mode==='rift'?[...TRIOS,...DUOS].find(d=>d.id===comboId&&comboLoadout(d,champion,role)!==null):null);
  const play=creative?(creative.play||fallbackMemberPlay(creative,data,champion.id,role)):duoPlay(duo,data,{champion:champion.id,role});
  if(play){play.currentPatch=data.patch;play.stale=Object.values(play.stages).some(stage=>(stage.patch||play.patch)!==data.patch);}
  const preferred=comboLoadout(duo,champion,role);
@@ -319,7 +209,7 @@ export function getBuild(champion,role,data,{mode='rift',variant='default',condi
  // preserve their original samples and validate each row at display time.
  const scopedRef=scoped&&validReferenceForUse(scoped,champion,role,data,{allowOlder:true,opponent:sourceOpponent})?scoped:null;
  const standardRef=scopedRef||((mode==='rift'?validReferenceForUse(generic,champion,role,data,{allowOlder:true}):validReference(generic,champion,role,data,{allowOlder:true}))?generic:null);
- const referenceLabel=ref=>buildSourceLabel(ref)+(ref?.opponent?' · 对 '+(championById(data.champions,ref.opponent)?.name||ref.opponent)+' 的来源参考':'');
+ const referenceLabel=ref=>buildSourceLabel(ref)+(ref?.opponent?' · 对 '+(data.champions.find(c=>c.id===ref.opponent)?.name||ref.opponent)+' 的来源参考':'');
  const preferredLoadout=availableLoadouts.find(c=>c.id===preferred);
  const historicStatus=reviewedId&&data.catalogInfo?.status?.[reviewedId];
  const unchangedAutomatic=mode==='rift'&&variant==='default'&&coreAuto===true&&!sharedEquipmentBase&&!coreId&&!sourceOpponent&&!laterIds?.length&&(!loadoutId||loadoutId==='auto')&&historicStatus?.historicalCompatible===true&&historicStatus.historicalPatch===data.patch&&(!creative||catalogPlanCurrent(creativePlan,data.catalog,data.catalogInfo?.status,data.patch));
@@ -332,7 +222,7 @@ export function getBuild(champion,role,data,{mode='rift',variant='default',condi
  if(unchangedAutomatic&&preferredLoadout&&config===preferredLoadout)selectionWarnings.push('组合整理于旧版；已审技能来源指纹一致。普通装备效果、任务与视野按当前规则核对；原配置不代表当前版本统计。');
  if(config&&(loadoutId===config.id||automaticOptional)){const unavailable=[...config.late,...(config.early||[])].filter(id=>!availableLoadoutItem(id));if(unavailable.length)selectionWarnings.push(`玩法核心和符文保留；旧的过渡或后期备选 ${unavailable.map(id=>data.items[id]?.name||`#${id}`).join('、')} 当前不可购买，已跳过。${automaticOptional?'该已审技能配合不要求固定装备；':'请核对这些装备是否为配合必要条件，再选择其他装备。'}`);}
  if(creative?.archetype==='shared'&&!config)selectionWarnings.push('当前行动路线没有适用的专用配置，个人准备使用普通位置参考；可在“配置玩法”主动选择，已有个人选择优先保留。');
- if(mode==='rift'&&sourceOpponent&&!scopedRef)selectionWarnings.push(`原对 ${championById(data.champions,sourceOpponent)?.name||sourceOpponent} 的来源参考在当前筛选下暂不可用，保留原选择，暂显示普通同位置配置；可刷新对手参考或恢复普通来源。`);
+ if(mode==='rift'&&sourceOpponent&&!scopedRef)selectionWarnings.push(`原对 ${data.champions.find(c=>c.id===sourceOpponent)?.name||sourceOpponent} 的来源参考在当前筛选下暂不可用，保留原选择，暂显示普通同位置配置；可刷新对手参考或恢复普通来源。`);
  if(currentReferencePreferred)selectionWarnings.push(`原组合配装版本或依赖资料待复核，当前先展示${standardRef?` ${standardRef.patch} 同位置统计参考`:'同位置基础参考'}；组合专用配装可在“配置玩法”主动选择，统计不代表组合适配已经验证。`);
  if(comboId&&!duo)selectionWarnings.push('原组合已移出当前库，或不适用于这个英雄位置；请重新确认玩法。');
  if(duo?.patch&&duo.patch!==data.patch)selectionWarnings.push(`这套组合整理于 ${duo.patch}，当前资料 ${data.patch}；${creative?'旧版配合说明保留，机制待复核':'机制与专用配置待复核'}。`);
@@ -344,14 +234,14 @@ export function getBuild(champion,role,data,{mode='rift',variant='default',condi
  if(requested!=='default'&&!config)selectionWarnings.push('原玩法不适用于当前英雄或位置，已使用通用配置。');
  if(config)key=config.base;
  if(config&&data.catalogInfo?.loadoutStatus?.[config.id]?.stale)selectionWarnings.push('这套专用配置关联的资料已变化，请在资料依赖复核中检查后再使用。');
- const t=cloneTemplate(templates[key]||templates.mage);
+ const t=structuredClone(templates[key]||templates.mage);
  if(p.manaFree&&key==='mage'&&!config){
   t.items=[...templates.apAssassin.items];t.late=[...templates.apAssassin.late];t.name='无蓝耗法术基础方案';
   t.tips='核心按法强与生存机制整理，不购买无法利用的法力上限。按自己技能的实际命中、进入与退出条件使用装备，未验证最优路线。';
  }
  if(champion.id==='Samira'||champion.id==='Nilah'){t.items=[6676,3031,3072];t.late=[3036,3026];t.runes=rune(8000,8100,[8010,9111,9103,8014,8139,8135],[5005,5008,5001]);}
  if(champion.id==='Yasuo'||champion.id==='Yone')t.runes=rune(8000,8400,[8008,9111,9104,8299,8444,8451],[5005,5008,5001]);
- if(config){t.items=[...config.items];t.boots=config.boots;t.late=(loadoutId===config.id||automaticOptional)?config.late.filter(availableLoadoutItem):[...config.late];t.name=config.name;t.tips=configurationText(config,config.why);t.runes=cloneRunePage(runePlans[config.runes[0]].page);}
+ if(config){t.items=[...config.items];t.boots=config.boots;t.late=(loadoutId===config.id||automaticOptional)?config.late.filter(availableLoadoutItem):[...config.late];t.name=config.name;t.tips=configurationText(config,config.why);t.runes=structuredClone(runePlans[config.runes[0]].page);}
  t.runes=mechanismRunePage(t.runes);
  const support=role==='support'&&mode==='rift';
  bottomQuestPlan=bottomQuestPlan===true&&role==='bottom'&&mode==='rift';
@@ -393,7 +283,7 @@ export function getBuild(champion,role,data,{mode='rift',variant='default',condi
  let unavailableCore=[],conflictingCore=[];
  if(ref){
   const core=ref.core[Math.max(0,Math.min(ref.core.length-1,coreIndex))];
-  t.items=[...core.items];if(ref.runePage)t.runes=cloneRunePage(ref.runePage);t.late=[];
+  t.items=[...core.items];if(ref.runePage)t.runes=structuredClone(ref.runePage);t.late=[];
   if(mode==='rift'||hexSourceOnly){const checked=checkCore(core);t.items=checked.items;unavailableCore=checked.unavailable;conflictingCore=checked.conflicting;}
   t.boots=ref.boots[0]?.items?.[0]||null;
   if(ref.start[0]?.items?.length)t.start=[...ref.start[0].items];
@@ -441,7 +331,7 @@ export function getBuild(champion,role,data,{mode='rift',variant='default',condi
  const seen=new Set();const equipment=sequence.map(resolve).filter(i=>{if(!i||seen.has(i.id))return false;seen.add(i.id);return true;});
  const sourceCoreChanged=!!ref&&(unavailableCore.length>0||conflictingCore.length>0||ref.core[coreIndex].items.some(id=>!equipment.some(item=>Number(item.id)===id)));
  const runeOptions=[],runeSeen=new Set();
- const addRune=(option)=>{const page=option.source==='OP.GG'?cloneRunePage(option.page):mechanismRunePage(option.page);
+ const addRune=(option)=>{const page=option.source==='OP.GG'?structuredClone(option.page):mechanismRunePage(option.page);
   if(!validateRunePage(page,data.runes)||runeMechanicIssue(champion.id,page))return;const identity=page.selectedPerkIds.join('-');if(runeSeen.has(identity))return;runeSeen.add(identity);runeOptions.push({...option,page});};
  const addMechanisms=()=>{if(!p.reviewed&&!config)return;const plans=config?.runes?[...config.runes]:champion.id==='DrMundo'&&key==='tank'?(role==='jungle'?['fleet','phase','grasp']:['grasp','phase']):mechanismRuneKeys(key,champion,role);if(config&&champion.id==='DrMundo'&&key==='tank')plans.push('phase');for(const id of plans){
   if(['aftershock','glacial'].includes(id)&&['DrMundo'].includes(champion.id))continue;
@@ -451,18 +341,18 @@ export function getBuild(champion,role,data,{mode='rift',variant='default',condi
   if(!standardRef)return;
   const options=standardRef.runeOptions||[{id:`source-${standardRef.runePage.selectedPerkIds.join('-')}`,samples:standardRef.runeSamples||0,page:standardRef.runePage}];
   if(!options.length)return;
-  const rIdx=runeIndex(data.runes),plans=runePlans===RUNE_PLANS?defaultRunePlanList():Object.values(runePlans);
+  const keystones=data.runes.flatMap(tree=>tree.slots[0].runes),plans=Object.values(runePlans);
   const descriptions=new Map(),label=referenceLabel(standardRef);
   for(const option of options){
    const id=option.page.selectedPerkIds[0];
    let description=descriptions.get(id);
    if(!description){
-    const name=rIdx.keystones.get(id)?.name||'来源符文';
+    const name=keystones.find(r=>r.id===id)?.name||'来源符文';
     const explanation=plans.find(plan=>plan.page.selectedPerkIds[0]===id)?.when;
     description={name,when:(explanation?runeText(explanation)+' ':'')+(config?`${label}同英雄同位置参考，未验证适合这套娱乐组合。`:`${label}完整方案；按对线与打法选择。`)};
     descriptions.set(id,description);
    }
-   const secondary=rIdx.treesById.get(option.page.subStyleId);
+   const secondary=data.runes.find(tree=>tree.id===option.page.subStyleId);
    addRune({...option,patch:standardRef.patch,name:`${description.name} · ${secondary?.name||''}`,when:description.when,source:'OP.GG'});
   }
  };
@@ -539,11 +429,11 @@ export function getBuild(champion,role,data,{mode='rift',variant='default',condi
  };
 }
 export function buildAsText(build, champion, data) {
- const runeNames=runeNameMap(data.runes);
+ const runeNames=new Map(data.runes.flatMap(t=>t.slots.flatMap(s=>s.runes.map(r=>[r.id,r.name]))));
  return [
   `${champion.name} · ${build.title} · 资料 ${data.version}`,
   build.combo?`组合：${build.combo.title}；${build.combo.plan}`:'',
-  build.combo?.origin==='creative'?`原分工：${build.combo.creativePlan.ordered.map(m=>(championById(data.champions,m.champion)?.name||m.champion)+' '+m.job).join('；')}\n顺序：${build.combo.steps.join(' → ')}\n行动窗口：${build.combo.window}\n保存资料 ${build.combo.dataVersion}；规则 ${build.combo.rulesVersion}；${build.combo.creativePlan.archetype==='curated'?'原保存的整理套路':'创意机制说明'}，未经对局验证。`:'',
+  build.combo?.origin==='creative'?`原分工：${build.combo.creativePlan.ordered.map(m=>(data.champions.find(c=>c.id===m.champion)?.name||m.champion)+' '+m.job).join('；')}\n顺序：${build.combo.steps.join(' → ')}\n行动窗口：${build.combo.window}\n保存资料 ${build.combo.dataVersion}；规则 ${build.combo.rulesVersion}；${build.combo.creativePlan.archetype==='curated'?'原保存的整理套路':'创意机制说明'}，未经对局验证。`:'',
   build.combo?.play?duoPlayText(build.combo.play):'',
   `出门购买：${build.start.map(i=>i.name).join('、')}`,
   build.granted?.length?`位置任务：${build.granted.map(i=>i.name).join('、')}由峡谷辅助任务自动给予，以客户端正式位置为准。`:'',

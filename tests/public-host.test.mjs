@@ -14,6 +14,7 @@ function dnsRequest(route,hits=[]){
   req.end=()=>queueMicrotask(()=>{
    const selected=route(url.searchParams.get('name'),url);
    if(!selected)return;
+   if(selected instanceof Error){req.emit('error',selected);return;}
    const res=new EventEmitter();res.statusCode=selected.status||200;res.destroy=()=>{res.destroyed=true;};
    callback(res);if(req.destroyed)return;
    res.emit('data',Buffer.from(selected.raw??JSON.stringify(selected.body??selected)));res.emit('end');
@@ -42,11 +43,80 @@ test('DNS fallback rejects private, unrelated, truncated and mismatched response
  for(const body of bad){
   const hits=[],resolve=createPublicResolver({lookup:fakeLookup,dohRequest:dnsRequest(()=>body,hits)});
   await assert.rejects(resolve('gitee.com'),/未能解析有效公网/);
-  assert.equal(hits.length,2);assert.deepEqual(hits.map(hit=>hit.url.hostname),['cloudflare-dns.com','dns.google']);
-  assert.equal(hits[1].url.searchParams.get('edns_client_subnet'),'0.0.0.0/0');
+  assert.deepEqual(hits.map(hit=>hit.url.hostname),['cloudflare-dns.com','dns.google','dns.alidns.com','doh.pub']);
+  assert.deepEqual(hits.map(hit=>hit.url.searchParams.get('edns_client_subnet')),[null,'0.0.0.0/0',null,null]);
  }
  const mixed=answer('gitee.com');mixed.Answer.push({name:'gitee.com',type:1,data:'192.168.1.1',TTL:30});
  await assert.rejects(createPublicResolver({lookup:fakeLookup,dohRequest:dnsRequest(()=>mixed)})('gitee.com'),/未能解析有效公网/);
+});
+
+test('DNS fallback uses the AliDNS object question after Cloudflare and Google transport failures',async()=>{
+ const hits=[],reset=Object.assign(Error('Connection reset'),{code:'ECONNRESET'});
+ const resolve=createPublicResolver({lookup:fakeLookup,dohRequest:dnsRequest((host,url)=>{
+  if(url.hostname!=='dns.alidns.com')return reset;
+  return {Status:0,Question:{name:host+'.',type:1},Answer:[
+   {name:host+'.',type:5,data:'cdn.example.',TTL:20},
+   {name:'cdn.example.',type:1,data:'8.8.8.8',TTL:30},
+  ]};
+ },hits)});
+ assert.deepEqual(await resolve('github.com'),[{address:'8.8.8.8',family:4}]);
+ assert.deepEqual(hits.map(({url})=>url.origin+url.pathname),[
+  'https://cloudflare-dns.com/dns-query','https://dns.google/resolve','https://dns.alidns.com/resolve',
+ ]);
+});
+
+test('DNS fallback uses doh.pub after the first three providers fail',async()=>{
+ const hits=[],reset=Object.assign(Error('Connection reset'),{code:'ECONNRESET'});
+ const resolve=createPublicResolver({lookup:fakeLookup,dohRequest:dnsRequest((host,url)=>
+  url.hostname==='doh.pub'?answer(host,'1.1.1.1'):reset,hits)});
+ assert.deepEqual(await resolve('github.com'),[{address:'1.1.1.1',family:4}]);
+ assert.deepEqual(hits.map(({url})=>url.origin+url.pathname),[
+  'https://cloudflare-dns.com/dns-query','https://dns.google/resolve','https://dns.alidns.com/resolve','https://doh.pub/resolve',
+ ]);
+});
+
+test('DNS fallback rejects malformed and mismatched question shapes',async()=>{
+ const host='github.com',question={name:host+'.',type:1};
+ const invalidQuestions=[null,host,[],[question,question],[[question]],{...question,name:'other.example.'},{...question,type:28}];
+ for(const Question of invalidQuestions){
+  const resolve=createPublicResolver({lookup:fakeLookup,dohRequest:dnsRequest(()=>({...answer(host),Question}))});
+  await assert.rejects(resolve(host),error=>{
+   assert.match(error.message,/未能解析有效公网/);
+   assert.equal(error.cause?.code,'EBADRESP');
+   return true;
+  },`Question: ${JSON.stringify(Question)}`);
+ }
+});
+
+test('publicAddress enforces exact IANA IPv4/IPv6 CIDR bounds and rejects non-boolean TC and >8-hop CNAME chains regardless of order',async()=>{
+ assert.equal(publicAddress('192.88.99.2'),false);
+ assert.equal(publicAddress('192.88.98.2'),true);
+ assert.equal(publicAddress('198.51.100.1'),false);
+ assert.equal(publicAddress('198.51.99.1'),true);
+ assert.equal(publicAddress('203.0.113.1'),false);
+ assert.equal(publicAddress('203.0.112.1'),true);
+ assert.equal(publicAddress('2001:db8::1'),false);
+ assert.equal(publicAddress('2001::1'),false);
+ assert.equal(publicAddress('2606:4700::1111'),true);
+ const host='github.com';
+ for(const TC of ['true',1,'false',null]){
+  const resolve=createPublicResolver({lookup:fakeLookup,dohRequest:dnsRequest(()=>({Status:0,TC,Question:{name:host+'.',type:1},Answer:[{name:host+'.',type:1,data:'8.8.8.8',TTL:30}]}))});
+  await assert.rejects(resolve(host),/未能解析有效公网/,`TC=${JSON.stringify(TC)}`);
+ }
+ const nineHops=[];
+ let prev=host;
+ for(let i=1;i<=9;i++){const next=`c${i}.example`;nineHops.push({name:prev+'.',type:5,data:next+'.',TTL:20});prev=next;}
+ const leaf={name:prev+'.',type:1,data:'8.8.8.8',TTL:30};
+ for(const Answer of [[...nineHops,leaf],[...[...nineHops].reverse(),leaf]]){
+  const resolve=createPublicResolver({lookup:fakeLookup,dohRequest:dnsRequest(()=>({...answer(host),Answer}))});
+  await assert.rejects(resolve(host),/未能解析有效公网/);
+ }
+ const eightHops=nineHops.slice(0,8);
+ const leaf8={name:'c8.example.',type:1,data:'8.8.8.8',TTL:30};
+ for(const Answer of [[...eightHops,leaf8],[...[...eightHops].reverse(),leaf8]]){
+  const resolve=createPublicResolver({lookup:fakeLookup,dohRequest:dnsRequest(()=>({...answer(host),Answer}))});
+  assert.deepEqual(await resolve(host),[{address:'8.8.8.8',family:4}]);
+ }
 });
 
 test('CNAME answers, TTL expiry and bounded cache preserve fresh address checks',async()=>{

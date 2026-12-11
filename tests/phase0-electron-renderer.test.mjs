@@ -1853,7 +1853,7 @@ function appTestPrivateBoard() {
     ),
   });
   vm.runInContext(
-    appRendererSlice('const bpPrivateSlotKey=', 'function bpSubstituteContext(') +
+    appRendererSlice('const bpPrivateSlotKey=', 'function renderDraft(') +
     appRendererSlice('function roomSharePayload(){', 'async function confirmRoomAdoption(') +
     appRendererSlice('function setCompanionRole(role){', 'function changeConfigurationRole(') +
     appRendererSlice('function finishDrag(){', 'function configurationEventSelection(') +
