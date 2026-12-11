@@ -24,8 +24,7 @@ function ReadManifest([string]$File){
  return $Value
 }
 function VerifyFile([string]$File,$Row){
- $Info=[IO.FileInfo]::new($File)
- if(!$Info.Exists -or ($Info.Attributes -band ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint)) -or $Info.Length -ne $Row.bytes -or (FileSha $File) -ine $Row.sha256){throw 'Payload integrity check failed'}
+ if(!(Test-Path -LiteralPath $File -PathType Leaf) -or (Get-Item -LiteralPath $File).Length -ne $Row.bytes -or (FileSha $File) -ine $Row.sha256){throw 'Payload integrity check failed'}
 }
 function CopyExact([string]$From,[string]$To){$Parent=Split-Path -Parent $To;if(!(Test-Path -LiteralPath $Parent)){New-Item -ItemType Directory -Path $Parent -Force|Out-Null};Copy-Item -LiteralPath $From -Destination $To -Force}
 function RestoreBlocks([string]$Descriptor,$Base,$Next,[string]$OriginalRoot,[string]$StageRoot){
@@ -51,7 +50,7 @@ function RestoreBlocks([string]$Descriptor,$Base,$Next,[string]$OriginalRoot,[st
    foreach($Operation in $Entry.operations){
     $Count=[long]$Operation.bytes
     if($Count -le 0 -or $Count -ne $Operation.bytes -or $Count -gt $After.bytes-$Written){throw 'Invalid block patch length'}
-    $Copy=$null -ne $Operation.PSObject.Properties['copy'];$Literal=$null -ne $Operation.PSObject.Properties['data']
+    $Copy=$Operation.PSObject.Properties.Name -contains 'copy';$Literal=$Operation.PSObject.Properties.Name -contains 'data'
     if($Copy -eq $Literal){throw 'Ambiguous block patch operation'}
     if($Copy){
      $Offset=[long]$Operation.copy
@@ -69,44 +68,11 @@ function RestoreBlocks([string]$Descriptor,$Base,$Next,[string]$OriginalRoot,[st
   VerifyFile $Destination $After
  }
 }
-function IsAllowedProcessPath([string]$Candidate,[string[]]$Allowed){
- if(!$Candidate -or $Candidate -notmatch '^[A-Za-z]:\\'){return $false}
- try{return $Allowed -contains [IO.Path]::GetFullPath($Candidate)}catch{return $false}
-}
 function StopInstalled([string]$Root){
- $Allowed=@('开黑搭子.exe','resources/window-observer.exe','resources/hex-ocr-worker.exe','resources/connection/node.exe','resources/connection/connection-launcher.exe')|ForEach-Object {[IO.Path]::GetFullPath((ChildPath $Root $_))}
- $Processes=@(Get-CimInstance Win32_Process|Where-Object {IsAllowedProcessPath $_.ExecutablePath $Allowed})
- foreach($Entry in $Processes){
-  $Proc=$null
-  try{
-   $Proc=Get-Process -Id $Entry.ProcessId -ErrorAction SilentlyContinue
-   if(!$Proc){continue}
-   $null=$Proc.Handle
-   if($Proc.HasExited){continue}
-   $Current=Get-CimInstance Win32_Process -Filter ('ProcessId='+$Entry.ProcessId) -ErrorAction SilentlyContinue
-   if(!$Current -or !(IsAllowedProcessPath $Current.ExecutablePath $Allowed) -or $Current.CreationDate -ne $Entry.CreationDate){continue}
-   if($Proc.MainWindowHandle -ne 0){$null=$Proc.CloseMainWindow();$null=$Proc.WaitForExit(2000)}
-  }catch{}finally{if($Proc){$Proc.Dispose()}}
- }
- for($Round=0;$Round -lt 10;$Round++){
-  $Remaining=@(Get-CimInstance Win32_Process|Where-Object {IsAllowedProcessPath $_.ExecutablePath $Allowed})
-  if(!$Remaining.Count){break}
-  $Handles=@()
-  foreach($Entry in $Remaining){
-   $Proc=$null
-   try{
-    $Proc=Get-Process -Id $Entry.ProcessId -ErrorAction SilentlyContinue
-    if(!$Proc){continue}
-    $null=$Proc.Handle
-    if($Proc.HasExited){continue}
-    $Current=Get-CimInstance Win32_Process -Filter ('ProcessId='+$Entry.ProcessId) -ErrorAction SilentlyContinue
-    if(!$Current -or !(IsAllowedProcessPath $Current.ExecutablePath $Allowed) -or $Current.CreationDate -ne $Entry.CreationDate){continue}
-    $Proc.Kill();$Handles+=$Proc;$Proc=$null
-   }catch{}finally{if($Proc){$Proc.Dispose()}}
-  }
-  foreach($Handle in $Handles){try{if(!$Handle.HasExited){$null=$Handle.WaitForExit(3000)}}catch{}finally{$Handle.Dispose()}}
-  Start-Sleep -Milliseconds 100
- }
+ $Allowed=@('开黑搭子.exe','resources/window-observer.exe','resources/hex-ocr-worker.exe','resources/connection/node.exe','resources/connection/connection-launcher.exe')|ForEach-Object {ChildPath $Root $_}
+ $Processes=@(Get-CimInstance Win32_Process|Where-Object {$_.ExecutablePath -and $Allowed -contains $_.ExecutablePath})
+ foreach($Entry in $Processes){$Proc=Get-Process -Id $Entry.ProcessId -ErrorAction SilentlyContinue;if($Proc -and $Proc.MainWindowHandle -ne 0){$null=$Proc.CloseMainWindow();$null=$Proc.WaitForExit(2000)}}
+ foreach($Entry in $Processes){$Current=Get-CimInstance Win32_Process -Filter ('ProcessId='+$Entry.ProcessId);if($Current -and $Current.ExecutablePath -eq $Entry.ExecutablePath){Stop-Process -Id $Entry.ProcessId -Force}}
 }
 function ClearBackup([string]$Root){
  if(!(Test-Path -LiteralPath $Root)){return}

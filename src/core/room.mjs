@@ -6,7 +6,6 @@
 
 import {validateCreativePlan} from './creative-plan.mjs';
 import {fingerprint} from './catalog-review.mjs';
-import {reuseUnchangedJSON} from './content-fingerprint.mjs';
 import {packRoomState,unpackRoomState,roomStateWithinBudget} from './room-frame.mjs';
 import {CHAMPION_USAGE_VERSION,cleanSharedChampionUsage} from './room-champion-usage.mjs';
 export const ROOM_PROTOCOL=1;
@@ -142,23 +141,12 @@ export function decodeRoomInvitation(text){
 }
 
 // --- NDJSON framing -------------------------------------------------------
+const UTF8_ENCODER=new TextEncoder();
 export function utf8BytesExceed(text,limit){
  const len=text.length;
  if(len*3<=limit)return false;
  if(len>limit)return true;
- let bytes=0;
- for(let i=0;i<len;i++){
-  const code=text.charCodeAt(i);
-  if(code<=0x7f)bytes+=1;
-  else if(code<=0x7ff)bytes+=2;
-  else if(code>=0xd800&&code<=0xdbff&&i+1<len){
-   const next=text.charCodeAt(i+1);
-   if(next>=0xdc00&&next<=0xdfff){bytes+=4;i++;}
-   else bytes+=3;
-  }else bytes+=3;
-  if(bytes>limit)return true;
- }
- return false;
+ return UTF8_ENCODER.encode(text).length>limit;
 }
 export function encodeFrame(value){
  let line;
@@ -205,32 +193,24 @@ export function validateWelcome(value){
  const room=String(value.room||'');
  if(!validRoomCode(room))return null;
  const rawMembers=Array.isArray(value.members)?value.members.slice(0,12):[];
- const members=[],packedMembers=[],memberIds=Object.create(null);
- let hasMemberIds=false;
+ const members=rawMembers.map(m=>nick(m?.nick)).filter(Boolean);
+ const packedMembers=rawMembers.filter(m=>m?.packedStates===PACKED_STATES_VERSION&&members.includes(nick(m.nick))).map(m=>nick(m.nick));
+ const memberIds=Object.create(null);
  for(const m of rawMembers){
-  const n=nick(m?.nick);
-  if(!n)continue;
-  members.push(n);
-  if(m?.packedStates===PACKED_STATES_VERSION)packedMembers.push(n);
-  const id=sanitizeMemberId(m?.memberId);
-  if(id){memberIds[n]=id;hasMemberIds=true;}
+  const n=nick(m?.nick),id=sanitizeMemberId(m?.memberId);
+  if(n&&id)memberIds[n]=id;
  }
- return {kind:'welcome',v:ROOM_PROTOCOL,room,members,...(hasMemberIds?{memberIds}:{}),...(value.ballots===1?{ballots:1}:{}),...(value.multiVotes===1?{multiVotes:1}:{}),...(value.adoptions===1?{adoptions:1}:{}),...(value.championUsage===CHAMPION_USAGE_VERSION?{championUsage:CHAMPION_USAGE_VERSION}:{}),...(value.packedStates===PACKED_STATES_VERSION?{packedStates:PACKED_STATES_VERSION,packedMembers}:{})};
+ return {kind:'welcome',v:ROOM_PROTOCOL,room,members,...(Object.keys(memberIds).length?{memberIds}:{}),...(value.ballots===1?{ballots:1}:{}),...(value.multiVotes===1?{multiVotes:1}:{}),...(value.adoptions===1?{adoptions:1}:{}),...(value.championUsage===CHAMPION_USAGE_VERSION?{championUsage:CHAMPION_USAGE_VERSION}:{}),...(value.packedStates===PACKED_STATES_VERSION?{packedStates:PACKED_STATES_VERSION,packedMembers}:{})};
 }
 // Votes identify the full sanitized proposal, including each member's setup.
 // The same champions with another route must remain a different choice.
-const proposalKeyCache=new WeakMap();
-function computeProposalKey(proposal){
+export function proposalKey(value){
+ const proposal=Array.isArray(value)?{lineup:value,mode:'rift'}:value;
  const clean=sanitizeRoomBallot({version:1,vote:null,proposal})?.proposal;
  if(!clean)return '';
  const ordered={...clean,lineup:ROLES.map(role=>({role,champion:clean.lineup.find(s=>s.role===role)?.champion||null})),
   ...(clean.configurations?{configurations:[...clean.configurations].sort((a,b)=>ROLES.indexOf(a.role)-ROLES.indexOf(b.role))}:{})};
  return fingerprint(ordered);
-}
-export function proposalKey(value){
- if(Array.isArray(value))return computeProposalKey({lineup:value,mode:'rift'});
- if(!value||typeof value!=='object')return '';
- return reuseUnchangedJSON(proposalKeyCache,value,value,()=>computeProposalKey(value));
 }
 export function ballotVotes(value){return [...new Set(Array.isArray(value?.votes)?value.votes:value?.vote?[value.vote]:[])];}
 export function sanitizeRoomBallot(value){

@@ -1,67 +1,13 @@
 export const SHARD_ROWS=[[5008,5005,5007],[5008,5010,5001],[5011,5013,5001]];
-const SHARD_SETS=SHARD_ROWS.map(row=>new Set(row));
-const treeIndexes=new WeakMap();
-
-function getTreeIndex(trees){
- if(!Array.isArray(trees))return null;
- let cached=treeIndexes.get(trees);
- if(cached&&cached.length===trees.length){
-  let same=true,runeCursor=0;
-  for(let i=0;i<trees.length&&same;i++){
-   const t=trees[i];
-   if(t!==cached.refs[i]||t?.id!==cached.treeIds[i]||t?.slots!==cached.slotRefs[i]){same=false;break;}
-   const slots=Array.isArray(t?.slots)?t.slots:[];
-   if(slots.length!==cached.slotLens[i]){same=false;break;}
-   for(let s=0;s<slots.length;s++){
-    const rawRunes=slots[s]?.runes;
-    const runes=Array.isArray(rawRunes)?rawRunes:[];
-    if(rawRunes!==cached.runeArrayRefs[cached.slotOffset[i]+s]||runes.length!==cached.runeArrayLens[cached.slotOffset[i]+s]){same=false;break;}
-    for(let r=0;r<runes.length;r++){
-     if(runes[r]?.id!==cached.runeIds[runeCursor]){same=false;break;}
-     runeCursor++;
-    }
-    if(!same)break;
-   }
-  }
-  if(same&&runeCursor===cached.runeIds.length)return cached.map;
- }
- const map=new Map();
- const refs=[],treeIds=[],slotRefs=[],slotLens=[],slotOffset=[],runeArrayRefs=[],runeArrayLens=[],runeIds=[];
- for(let i=0;i<trees.length;i++){
-  const tree=trees[i];
-  refs.push(tree);treeIds.push(tree?.id);slotRefs.push(tree?.slots);slotOffset.push(runeArrayRefs.length);
-  if(!tree||!Array.isArray(tree.slots)){slotLens.push(0);continue;}
-  slotLens.push(tree.slots.length);
-  const slotSets=[];
-  for(let s=0;s<tree.slots.length;s++){
-   const rawRunes=tree.slots[s]?.runes;
-   const runes=Array.isArray(rawRunes)?rawRunes:[];
-   runeArrayRefs.push(rawRunes);runeArrayLens.push(runes.length);
-   const set=new Set();
-   for(let r=0;r<runes.length;r++){
-    const id=runes[r]?.id;
-    runeIds.push(id);
-    set.add(id);
-   }
-   slotSets.push(set);
-  }
-  const firstSlotOf=new Map();
-  for(let s=0;s<slotSets.length;s++)for(const id of slotSets[s])if(!firstSlotOf.has(id))firstSlotOf.set(id,s);
-  if(!map.has(tree.id))map.set(tree.id,{slotSets,firstSlotOf});
- }
- treeIndexes.set(trees,{length:trees.length,refs,treeIds,slotRefs,slotLens,slotOffset,runeArrayRefs,runeArrayLens,runeIds,map});
- return map;
-}
 
 export function validateRunePage(page,trees){
  if(!page||!Array.isArray(page.selectedPerkIds)||page.selectedPerkIds.length!==9)return false;
- const index=getTreeIndex(trees);if(!index)return false;
- const primary=index.get(page.primaryStyleId),secondary=index.get(page.subStyleId);
- if(!primary||!secondary||page.primaryStyleId===page.subStyleId)return false;
- const ids=page.selectedPerkIds,pSlots=primary.slotSets;
- for(let i=0;i<pSlots.length;i++)if(!pSlots[i].has(ids[i]))return false;
- const a=secondary.firstSlotOf.get(ids[4])??-1,b=secondary.firstSlotOf.get(ids[5])??-1;
- return a>0&&b>0&&a!==b&&SHARD_SETS[0].has(ids[6])&&SHARD_SETS[1].has(ids[7])&&SHARD_SETS[2].has(ids[8]);
+ const primary=trees.find(t=>t.id===page.primaryStyleId),secondary=trees.find(t=>t.id===page.subStyleId);
+ if(!primary||!secondary||primary.id===secondary.id)return false;
+ const ids=page.selectedPerkIds;
+ if(!primary.slots.every((s,i)=>s.runes.some(r=>r.id===ids[i])))return false;
+ const a=secondary.slots.findIndex(s=>s.runes.some(r=>r.id===ids[4])),b=secondary.slots.findIndex(s=>s.runes.some(r=>r.id===ids[5]));
+ return a>0&&b>0&&a!==b&&SHARD_ROWS.every((allowed,i)=>allowed.includes(ids[i+6]));
 }
 
 // Storage validates bounded structure without silently replacing a future or

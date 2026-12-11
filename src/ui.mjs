@@ -1,13 +1,6 @@
 import {championIcon} from './core/client-dictionary.mjs';
 export const escape = v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const descriptionCache=new Map();
-export const gameDescription=v=>{
- const raw=String(v??'');
- if(raw.length<=8000){const hit=descriptionCache.get(raw);if(hit!==undefined)return hit;}
- const cleaned=raw.replace(/<br\s*\/?>/gi,'\n').replace(/<\/?[a-zA-Z][\w:-]*(?:\s+[^<>]*)?>/g,'').replace(/@[^@]+@/g,'〔动态数值〕');
- if(raw.length<=8000){if(descriptionCache.size>=512)descriptionCache.delete(descriptionCache.keys().next().value);descriptionCache.set(raw,cleaned);}
- return cleaned;
-};
+export const gameDescription=v=>String(v??'').replace(/<br\s*\/?>/gi,'\n').replace(/<\/?[a-zA-Z][\w:-]*(?:\s+[^<>]*)?>/g,'').replace(/@[^@]+@/g,'〔动态数值〕');
 const icons={
  user:'<circle cx="12" cy="8" r="3.5"/><path d="M5 21v-2a7 7 0 0 1 14 0v2"/>',
  folder:'<path d="M3 5h6l2 3h10v12H3V5Z"/>',
@@ -64,8 +57,7 @@ export const portrait=(c,cls='')=>{
  return `<img class="portrait ${cls}" src="${escape(localAssets[`champion/${cid}`]||(c.clientOnly&&fallback?fallback:`../data/images/champion/${cid}.png`))}" ${fallback?`data-fallback="${escape(fallback)}"`:''} alt="${escape(c.name||cid)}" decoding="async" loading="lazy" />`;
 };
 export const rosterPortrait=(c,cls='')=>c?portrait(c,cls).replace('<img ','<img draggable="false" '):`<span class="empty-portrait roster-empty" aria-hidden="true">${icon('user')}</span>`;
-let fallbackAssets=new Map(),localAssets={},remoteAssets=new Map(),assetGeneration=0;
-export const getAssetGeneration=()=>assetGeneration;
+let fallbackAssets=new Map(),localAssets={},remoteAssets=new Map();
 export function prepareAssets(data){
  const dd='https://ddragon.leagueoflegends.com';
  const fallback=new Map([
@@ -77,7 +69,7 @@ export function prepareAssets(data){
   ...data.runes.flatMap(t=>t.slots.flatMap(s=>s.runes.map(r=>[`rune/${r.id}`,`${dd}/cdn/img/${r.icon}`]))),
  ]);return {local:data.imageOverrides||{},fallback,remote:new Map((data.clientDictionary?.items||[]).filter(item=>item.icon&&!data.items[item.id]).map(item=>[`item/${item.id}`,item.icon]))};
 }
-export function installAssets(prepared){localAssets=prepared.local;fallbackAssets=prepared.fallback;remoteAssets=prepared.remote||new Map();assetGeneration++;}
+export function installAssets(prepared){localAssets=prepared.local;fallbackAssets=prepared.fallback;remoteAssets=prepared.remote||new Map();}
 export function configureAssets(data){installAssets(prepareAssets(data));}
 const defaultAssetFallback=(kind,id)=>kind==='champion'?championIcon(id):'';
 export const asset=(kind,id,alt='',cls='',tooltip=true)=>{const fallback=fallbackAssets.get(`${kind}/${id}`)||defaultAssetFallback(kind,id);return `<img class="${cls}" ${tooltip&&['item','rune','spell'].includes(kind)?`data-game-tooltip-kind="${kind}" data-game-tooltip-id="${escape(id)}"`:''} src="${escape(localAssets[`${kind}/${id}`]||remoteAssets.get(`${kind}/${id}`)||`../data/images/${kind}/${id}.png`)}" ${fallback?`data-fallback="${escape(fallback)}"`:''} alt="${escape(alt)}" decoding="async" loading="lazy" />`;};
@@ -86,20 +78,4 @@ export const button=(action,label,ico='',cls='',extra='')=>`<button type="button
 // format thousands of values per render; reuse one formatter per precision.
 const numberFormats=new Map();
 export const formatNumber=(value,digits=3)=>{let format=numberFormats.get(digits);if(!format)numberFormats.set(digits,format=new Intl.NumberFormat('zh-CN',{maximumFractionDigits:digits}));return format.format(value);};
-const dateFormatter=new Intl.DateTimeFormat('zh-CN',{year:'numeric',month:'2-digit',day:'2-digit'});
-export const dateLabel=v=>{if(!v)return '未知';const d=v instanceof Date?v:new Date(v);return Number.isFinite(d.getTime())?dateFormatter.format(d):'未知';};
-const shortDateTimeFormatter=new Intl.DateTimeFormat('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'});
-const shortDateTimeCache=new Map();
-export const shortDateTimeLabel=(v,missing='时间未读取')=>{
- if(typeof v==='number'){
-  if(!Number.isFinite(v))return missing;
-  const hit=shortDateTimeCache.get(v);if(hit!==undefined)return hit;
-  const d=new Date(v);if(Number.isNaN(d.getTime()))return missing;
-  const out=shortDateTimeFormatter.format(d);
-  if(shortDateTimeCache.size>=1024)shortDateTimeCache.delete(shortDateTimeCache.keys().next().value);
-  shortDateTimeCache.set(v,out);return out;
- }
- if(!v)return missing;
- const d=v instanceof Date?v:new Date(v);
- return Number.isFinite(d.getTime())?shortDateTimeFormatter.format(d):missing;
-};
+export const dateLabel=v=>v?new Date(v).toLocaleDateString('zh-CN',{year:'numeric',month:'2-digit',day:'2-digit'}):'未知';

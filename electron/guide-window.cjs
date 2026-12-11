@@ -111,8 +111,7 @@ const micro=createHexMicroWindows({root,getState,setState,getPayload:payload,get
   win.setAlwaysOnTop(true,'screen-saver');win.setOpacity(getState()?.opacity||1);inputMode();
   fit();
   win.webContents.setWindowOpenHandler(()=>({action:'deny'}));
-  let guidePageUrl=null;
-  win.webContents.on('will-navigate',(event,url)=>{guidePageUrl??=pathToFileURL(path.join(root,'src/guide.html')).href;if(url!==guidePageUrl)event.preventDefault();});
+  win.webContents.on('will-navigate',(event,url)=>{if(url!==pathToFileURL(path.join(root,'src/guide.html')).href)event.preventDefault();});
   win.webContents.on('render-process-gone',(_e,detail)=>diagnostic(`guide renderer gone ${detail.reason}`));
   win.webContents.on('did-fail-load',(_e,code)=>diagnostic(`guide load failed ${code}`));
   const created=win;win.once('ready-to-show',()=>{if(created!==win||created.isDestroyed())return;if(visibilityRequested&&equipmentRequested&&!usesHexMicro()&&getPreferences().guideEquipment!==false){created.showInactive();syncHoverPoll();}diagnostic(`guide-ready visible=${created.isVisible()}`);});
@@ -184,9 +183,9 @@ const micro=createHexMicroWindows({root,getState,setState,getPayload:payload,get
   if(action==='layout'){if(value!=='compact')throw Error('详情窗口已移除');await save({...current,compact:true,ball:false,strip:false,collapsed:false});applyMode();return payload();}
   if(action==='jungle-widget'){await save({...current,jungleWidget:{...current.jungleWidget,enabled:current.jungleWidget?.enabled===false}});if(getState()?.jungleWidget?.enabled===false)jungle.hide();else jungle.show();return payload();}
   if(action==='skill-widget'){await save({...current,skillWidget:{...current.skillWidget,enabled:current.skillWidget?.enabled===false}});if(getState()?.skillWidget?.enabled===false)skill.hide();else skill.show();return payload();}
-  if(action==='focus-skill')return current.selection.mode==='rift'&&current.skillWidget?.enabled!==false&&win&&!win.isDestroyed()&&win.isVisible()&&!passiveDisplay&&!mousePassThrough()&&skill.activate()?payload():false;
+  if(action==='focus-skill')return current.selection.mode==='rift'&&current.skillWidget?.enabled!==false&&win.isVisible()&&!passiveDisplay&&!mousePassThrough()&&skill.activate()?payload():false;
   if(['collapse','ball','strip'].includes(action))throw Error('详情窗口已移除');
-  if(action==='opacity'){if(![0.65,0.85,1].includes(value))throw Error('透明度格式不正确');const result=await save({...current,opacity:value});if(win&&!win.isDestroyed())win.setOpacity(value);return result;}
+  if(action==='opacity'){if(![0.65,0.85,1].includes(value))throw Error('透明度格式不正确');const result=await save({...current,opacity:value});win.setOpacity(value);return result;}
   if(action==='interaction'){await interact();return payload();}
   if(action==='live-advice')return save({...current,liveAdvice:current.liveAdvice===false});
   if(action==='jungle'){

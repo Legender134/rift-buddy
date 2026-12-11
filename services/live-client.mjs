@@ -10,36 +10,22 @@ const championByLower=new WeakMap();
 const liveInFlight=new WeakMap();
 const gameContextFields=['gameId','queueId','mapId','mapNumber','gameMode','modeConflict'];
 const POSITIONS={TOP:'top',JUNGLE:'jungle',MIDDLE:'mid',BOTTOM:'bottom',UTILITY:'support'};
-
+const RAW_CHAMPION_PREFIX='game_character_displayname_';
 export function liveRequest(route){
  if(!routes.has(route))throw Error('不支持此局内读取');
  return new Promise((resolve,reject)=>{
-  let settled=false;
-  const finish=(err,val)=>{if(settled)return;settled=true;if(err)reject(err);else resolve(val);};
   const request=https.get({hostname:'127.0.0.1',port:2999,path:route,agent:liveAgent,rejectUnauthorized:false,timeout:1800,headers:{Accept:'application/json'}},response=>{
-   const chunks=[];let size=0;
-   response.on('error',()=>finish(Error('局内读取已中断')));
-   response.on('aborted',()=>finish(Error('局内读取已中断')));
-   response.on('data',chunk=>{if(settled)return;size+=chunk.length;if(size>1_000_000)request.destroy(new Error('局内数据过大'));else chunks.push(chunk);});
-   response.on('end',()=>{if(settled)return;if(response.statusCode!==200)return finish(Error('局内接口暂不可用'));const raw=Buffer.concat(chunks).toString('utf8');try{finish(null,JSON.parse(raw));}catch{finish(Error('局内数据格式异常'));}});
-   response.on('close',()=>finish(Error('局内读取已中断')));
-  });request.on('timeout',()=>request.destroy(Error('局内读取超时')));request.on('error',()=>finish(Error('局内接口暂不可用')));
+   const chunks=[];let size=0;response.on('error',()=>reject(Error('局内读取已中断')));response.on('data',chunk=>{size+=chunk.length;if(size>1_000_000)request.destroy(new Error('局内数据过大'));else chunks.push(chunk);});
+   response.on('end',()=>{if(response.statusCode!==200)return reject(Error('局内接口暂不可用'));const raw=Buffer.concat(chunks).toString('utf8');try{resolve(JSON.parse(raw));}catch{reject(Error('局内数据格式异常'));}});
+  });request.on('timeout',()=>request.destroy(Error('局内读取超时')));request.on('error',()=>reject(Error('局内接口暂不可用')));
  });
 }
 const score=n=>Number.isInteger(n)&&n>=0&&n<=10000?n:null;
 function scores(p){
  const s=p?.scores;
- return {
-  kills:score(s?.kills),
-  deaths:score(s?.deaths),
-  assists:score(s?.assists),
-  creepScore:score(s?.creepScore),
- };
+ return {kills:score(s?.kills),deaths:score(s?.deaths),assists:score(s?.assists),creepScore:score(s?.creepScore)};
 }
-const skillLevel=ability=>{
- const level=ability?.abilityLevel;
- return Number.isInteger(level)&&level>=0&&level<=10?level:null;
-};
+const skillLevel=ability=>{const level=ability?.abilityLevel;return Number.isInteger(level)&&level>=0&&level<=10?level:null;};
 function inventoryOf(p){
  const raw=p?.items;
  if(!Array.isArray(raw))return [];
@@ -57,7 +43,6 @@ function inventoryOf(p){
 // for display, but never use a partial bag for component credit or shopping.
 const ownInventoryKnown=items=>Array.isArray(items)&&items.length<=12&&items.every(i=>Number.isInteger(i?.itemID)&&i.itemID>=0&&(i.itemID===0?i.count===undefined||Number.isInteger(i.count)&&i.count>=0:Number.isInteger(i.count)&&i.count>=0));
 const publicInventoryKnown=items=>Array.isArray(items)&&items.length<=12&&items.every(i=>Number.isInteger(i?.itemID)&&i.itemID>=0&&(i.count===undefined||Number.isInteger(i.count)&&i.count>=0));
-const RAW_CHAMPION_PREFIX='game_character_displayname_';
 function championOf(player,champions){
  let index=championByLower.get(champions);
  if(!index||index.length!==champions.length){
@@ -75,18 +60,18 @@ function championOf(player,champions){
 }
 const positionOf=p=>POSITIONS[p?.position]||null;
 export function enemiesFromPlayers(own,players,champions){
- if(!Array.isArray(players)||!own)return[];
+ if(!Array.isArray(players)||!own)return [];
  const ownTeam=own.team||own.teamId||own.teamType;
- if(!ownTeam)return[];
+ if(!ownTeam)return [];
  const out=[];
- for(let i=0;i<players.length&&out.length<5;i++){
+ for(let i=0;i<players.length;i++){
   const p=players[i];
   if(!p||p===own)continue;
   const pTeam=p.team||p.teamId||p.teamType;
   if(!pTeam||pTeam===ownTeam||!String(p.rawChampionName||'').length)continue;
   const enemy=championOf(p,champions);
   if(!enemy)continue;
-  out.push({id:enemy.id,name:enemy.name,level:Number.isInteger(p.level)&&p.level>=1&&p.level<=30?p.level:null,items:filterEnemyItems(p.items),itemsKnown:publicInventoryKnown(p.items)});
+  if(out.length<5)out.push({id:enemy.id,name:enemy.name,level:Number.isInteger(p.level)&&p.level>=1&&p.level<=30?p.level:null,items:filterEnemyItems(p.items),itemsKnown:publicInventoryKnown(p.items)});
  }
  return out;
 }
@@ -95,16 +80,16 @@ export function enemiesFromPlayers(own,players,champions){
 // own team tag is unknown we cannot tell allies apart, so report none
 // rather than guessing.
 export function alliesFromPlayers(own,players,champions){
- if(!Array.isArray(players)||!own)return[];
+ if(!Array.isArray(players)||!own)return [];
  const ownTeam=own.team||own.teamId||own.teamType;
- if(!ownTeam)return[];
+ if(!ownTeam)return [];
  const out=[];
- for(let i=0;i<players.length&&out.length<5;i++){
+ for(let i=0;i<players.length;i++){
   const p=players[i];
   if(!p||p===own||(p.team||p.teamId||p.teamType)!==ownTeam||!String(p.rawChampionName||'').length)continue;
   const ally=championOf(p,champions);
   if(!ally)continue;
-  out.push({id:ally.id,name:ally.name,level:Number.isInteger(p.level)&&p.level>=1&&p.level<=30?p.level:null,items:filterEnemyItems(p.items),itemsKnown:publicInventoryKnown(p.items)});
+  if(out.length<5)out.push({id:ally.id,name:ally.name,level:Number.isInteger(p.level)&&p.level>=1&&p.level<=30?p.level:null,items:filterEnemyItems(p.items),itemsKnown:publicInventoryKnown(p.items)});
  }
  return out;
 }
@@ -165,16 +150,7 @@ export function sanitizeLive(active,players,stats,champions,game={},events=null)
    if(!p||(p.team!=='ORDER'&&p.team!=='CHAOS'))continue;
    const c=championOf(p,champions);
    if(!c)continue;
-   roster.push({
-    champion:c.id,
-    side:p.team===own.team?'ally':'enemy',
-    self:p===own,
-    level:Number.isInteger(p.level)&&p.level>=1&&p.level<=30?p.level:null,
-    position:positionOf(p),
-    inventory:filterEnemyItems(p.items),
-    itemsKnown:publicInventoryKnown(p.items),
-    scores:scores(p),
-   });
+   roster.push({champion:c.id,side:p.team===own.team?'ally':'enemy',self:p===own,level:Number.isInteger(p.level)&&p.level>=1&&p.level<=30?p.level:null,position:positionOf(p),inventory:filterEnemyItems(p.items),itemsKnown:publicInventoryKnown(p.items),scores:scores(p)});
   }
  }
  const liveMap=Number(stats?.mapNumber),lobbyMap=Number(game?.mapId);
@@ -182,23 +158,14 @@ export function sanitizeLive(active,players,stats,champions,game={},events=null)
  const gameMode=String(game?.gameMode||'').trim()||String(stats?.gameMode||'');
  const mode=identifyMode({...stats,...game,...(mapId===null?{}:{mapId}),gameMode}).id;
  const ab=active.abilities;
- return {
-  available:true,champion:champion.id,inventory,inventoryKnown,
-  gold:Number.isFinite(active.currentGold)?Math.max(0,Math.floor(active.currentGold)):null,
+ return {available:true,champion:champion.id,inventory,inventoryKnown,gold:Number.isFinite(active.currentGold)?Math.max(0,Math.floor(active.currentGold)):null,
   level:Number.isInteger(active.level)&&active.level>=1&&active.level<=30?active.level:null,
   skills:{Q:skillLevel(ab?.Q),W:skillLevel(ab?.W),E:skillLevel(ab?.E),R:skillLevel(ab?.R)},
   attackType:championAttackType(champion,active.level,ab?.Q?.id),
-  scores:scores(own),roster,teamKnown,
-  teamSide:own.team==='ORDER'?'blue':own.team==='CHAOS'?'red':null,
-  position:positionOf(own),
-  queueId:Number.isInteger(game?.queueId)?game.queueId:null,
-  gameTime:Number.isFinite(stats?.gameTime)&&stats.gameTime>=0?stats.gameTime:null,
-  mapId,mode,at:Date.now(),
-  stats:panelStats(active.championStats),
+  scores:scores(own),roster,teamKnown,teamSide:own.team==='ORDER'?'blue':own.team==='CHAOS'?'red':null,position:positionOf(own),queueId:Number.isInteger(game?.queueId)?game.queueId:null,
+  gameTime:Number.isFinite(stats?.gameTime)&&stats.gameTime>=0?stats.gameTime:null,mapId,mode,at:Date.now(),stats:panelStats(active.championStats),
   objectives:sanitizePublicEvents(events,players,own,stats?.gameTime),
-  enemies:enemiesFromPlayers(own,players,champions),
-  allies:alliesFromPlayers(own,players,champions),
- };
+  enemies:enemiesFromPlayers(own,players,champions),allies:alliesFromPlayers(own,players,champions)};
 }
 async function readLiveSnapshot(champions,game,request){
  try{const [active,players,stats,events]=await Promise.all([...['/liveclientdata/activeplayer','/liveclientdata/playerlist','/liveclientdata/gamestats'].map(route=>request(route)),Promise.resolve().then(()=>request('/liveclientdata/eventdata')).catch(()=>null)]);return sanitizeLive(active,players,stats,champions,game,events);}
@@ -209,10 +176,8 @@ function captureGameContext(game){
  if(typeof game!=='object'||types.isProxy(game))return null;
  const prototype=Object.getPrototypeOf(game);
  if(prototype!==null&&prototype!==Object.prototype)return null;
- const snapshot=Object.create(null);
- let key='';
- for(let i=0;i<gameContextFields.length;i++){
-  const field=gameContextFields[i];
+ const snapshot=Object.create(null),entries=[];
+ for(const field of gameContextFields){
   const descriptor=Object.getOwnPropertyDescriptor(game,field);
   if(!descriptor){
    if(field in game)return null;
@@ -222,10 +187,9 @@ function captureGameContext(game){
   const value=descriptor.value,type=typeof value;
   if(value!=null&&type!=='string'&&type!=='boolean'&&!Number.isFinite(value))return null;
   snapshot[field]=value;
-  const serialized=type==='string'?JSON.stringify(value):Object.is(value,-0)?'-0':String(value);
-  key+=`${field}:${type}:${serialized}|`;
+  entries.push([field,type,Object.is(value,-0)?'-0':value]);
  }
- return {key,game:snapshot};
+ return {key:JSON.stringify(entries),game:snapshot};
 }
 export function liveSnapshot(champions,game={},request=liveRequest){
  if(request!==liveRequest||!Array.isArray(champions))return readLiveSnapshot(champions,game,request);

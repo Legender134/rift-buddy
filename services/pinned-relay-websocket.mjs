@@ -32,7 +32,6 @@ function validUpgrade(response, expectedAccept) {
   && !headers.has('sec-websocket-protocol');
 }
 
-const IS_LITTLE_ENDIAN = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
 const MASK_POOL = Buffer.allocUnsafe(512);
 let maskPoolOffset = MASK_POOL.length;
 
@@ -55,30 +54,11 @@ function maskedFrame(opcode, payload) {
  if (offset === 4) frame.writeUInt16BE(size, 2);
  if (offset === 10) frame.writeBigUInt64BE(BigInt(size), 2);
  const mAt = nextMaskOffset();
- const m0 = MASK_POOL[mAt], m1 = MASK_POOL[mAt + 1], m2 = MASK_POOL[mAt + 2], m3 = MASK_POOL[mAt + 3];
- frame[offset] = m0;
- frame[offset + 1] = m1;
- frame[offset + 2] = m2;
- frame[offset + 3] = m3;
- const base = offset + 4;
- let i = 0;
- if (IS_LITTLE_ENDIAN && size >= 64 && ((frame.byteOffset + base) & 3) === 0 && (payload.byteOffset & 3) === 0) {
-  const words = size >>> 2;
-  const maskWord = m0 | (m1 << 8) | (m2 << 16) | (m3 << 24);
-  const src32 = new Int32Array(payload.buffer, payload.byteOffset, words);
-  const dst32 = new Int32Array(frame.buffer, frame.byteOffset + base, words);
-  for (let w = 0; w < words; w++) dst32[w] = src32[w] ^ maskWord;
-  i = words << 2;
- } else {
-  const end4 = size - 3;
-  for (; i < end4; i += 4) {
-   frame[base + i] = payload[i] ^ m0;
-   frame[base + i + 1] = payload[i + 1] ^ m1;
-   frame[base + i + 2] = payload[i + 2] ^ m2;
-   frame[base + i + 3] = payload[i + 3] ^ m3;
-  }
- }
- for (; i < size; i++) frame[base + i] = payload[i] ^ frame[offset + (i & 3)];
+ frame[offset] = MASK_POOL[mAt];
+ frame[offset + 1] = MASK_POOL[mAt + 1];
+ frame[offset + 2] = MASK_POOL[mAt + 2];
+ frame[offset + 3] = MASK_POOL[mAt + 3];
+ for (let i = 0; i < size; i++) frame[offset + 4 + i] = payload[i] ^ frame[offset + (i & 3)];
  return frame;
 }
 
@@ -162,10 +142,8 @@ export class PinnedRelayWebSocket {
 
  send(text) {
   if (this.#state !== OPEN) throw new Error('Relay WebSocket is not open');
-  if (typeof text !== 'string' || text.length > MAX_PAYLOAD) throw new RangeError('Invalid relay WebSocket text length');
-  const payload = Buffer.from(text);
-  if (payload.length > MAX_PAYLOAD) throw new RangeError('Invalid relay WebSocket text length');
-  const frame = maskedFrame(1, payload);
+  if (typeof text !== 'string' || Buffer.byteLength(text) > MAX_PAYLOAD) throw new RangeError('Invalid relay WebSocket text length');
+  const frame = maskedFrame(1, Buffer.from(text));
   if (!this.#writeFrame(frame)) throw new Error('Relay WebSocket write queue is full');
  }
 

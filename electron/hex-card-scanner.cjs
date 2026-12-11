@@ -21,9 +21,7 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getL
  const {BrowserWindow,ipcMain,screen,desktopCapturer,nativeImage}=require('electron');
  let win=null,ready=false,hudWin=null,hudReady=false;
  let overlayWanted=false,overlayManual=false,overlayDiagnostic=false;
- let scanPageUrl=null,hudPageUrl=null;
- const preferIdsCache=new WeakMap();
- let templates=null,templateVersion=null,lastResult=null,lastHud=null,lastHudKey='null',lastGeometry=null,scanning=false;
+ let templates=null,templateVersion=null,lastResult=null,lastHud=null,lastGeometry=null,scanning=false;
  let offerRevision=0,scanLayoutVersion=0,scanMeasurement=null,lastScanPresentation=null;
  let hudLayoutVersion=0;
  let hudAdjusting=false,hudExpectedBounds=null,hudMoveTimer=null,hudOffsetSave=null,hudResetting=0;
@@ -67,8 +65,8 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getL
   if(!screen?.getDisplayMatching)return;
   const game=getGameBounds();
   const display=screen.getDisplayMatching(game||screen.getPrimaryDisplay().bounds);
-  const rectKey=r=>r?`${r.x},${r.y},${r.width},${r.height}`:'null';
-  const key=`${rectKey(game)}|${display.id}|${display.scaleFactor}|${rectKey(display.bounds)}|${rectKey(display.workArea)}`;
+  const rectKey=rect=>rect&&[rect.x,rect.y,rect.width,rect.height];
+  const key=JSON.stringify([rectKey(game),display.id,display.scaleFactor,rectKey(display.bounds),rectKey(display.workArea)]);
   if(windowGeometryKey===key)return;
   windowGeometryKey=key;
   lastProbeSig=null;probeFrames=MAX_PROBE_FRAMES;
@@ -262,8 +260,8 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getL
    win.setAlwaysOnTop(true,'screen-saver');
    trackPointer(win);
    win.webContents.setWindowOpenHandler(()=>({action:'deny'}));
-   scanPageUrl??=pathToFileURL(path.join(root,'src/hex-scan.html')).href;
-   win.webContents.on('will-navigate',(event,next)=>{if(next!==scanPageUrl)event.preventDefault();});
+   const url=pathToFileURL(path.join(root,'src/hex-scan.html')).href;
+   win.webContents.on('will-navigate',(event,next)=>{if(next!==url)event.preventDefault();});
    const created=win;
    created.once('ready-to-show',()=>{
     if(created!==win||created.isDestroyed())return;
@@ -288,7 +286,7 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getL
   overlayWanted=false;overlayManual=false;lastResult=null;lastGeometry=null;
   if(win&&!win.isDestroyed())win.hide();
  }
- function hideHud(){lastHud=null;lastHudKey='null';if(hudWin&&!hudWin.isDestroyed())hudWin.hide();}
+ function hideHud(){lastHud=null;if(hudWin&&!hudWin.isDestroyed())hudWin.hide();}
  function hide(){hideOverlay();hideHud();}
 
  function ownedHudBounds(plan,offset=getHudOffset()){
@@ -359,9 +357,7 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getL
    const plan=tiers.buildHexOwnedEquipmentPlan({data,hero,owned,...inventory});
    if(!plan.ownedAugments.length){hideHud();return;}
    const nextHud={...plan,images:data.imageOverrides||{}};
-   const nextHudKey=JSON.stringify(nextHud);
-   const changed=nextHudKey!==lastHudKey;
-   lastHudKey=nextHudKey;
+   const changed=JSON.stringify(nextHud)!==JSON.stringify(lastHud);
    lastHud=nextHud;
    const previous=hudWin&&!hudWin.isDestroyed()?hudWin.getBounds():null;
    // Keep the native drag position while the debounced save catches up.
@@ -380,8 +376,8 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getL
     hudWin.setAlwaysOnTop(true,'screen-saver');
     trackPointer(hudWin);
     hudWin.webContents.setWindowOpenHandler(()=>({action:'deny'}));
-    hudPageUrl??=pathToFileURL(path.join(root,'src/hex-hud.html')).href;
-    hudWin.webContents.on('will-navigate',(event,next)=>{if(next!==hudPageUrl)event.preventDefault();});
+    const url=pathToFileURL(path.join(root,'src/hex-hud.html')).href;
+    hudWin.webContents.on('will-navigate',(event,next)=>{if(next!==url)event.preventDefault();});
     hudWin.once('ready-to-show',()=>{
      if(created!==hudWin||created.isDestroyed())return;
      hudReady=true;
@@ -485,20 +481,7 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getL
   const size=img.getSize();
   const W=size.width,H=size.height;
   const ref=hero?data.hexBuilds?.[hero]:null;
-  let preferIds;
-  if(ref&&typeof ref==='object'){
-   const rows=ref.augmentStats?.rows||ref.poolEvidence?.rows||null;
-   const cached=preferIdsCache.get(ref);
-   if(cached&&cached.augmentIds===ref.augmentIds&&cached.augLen===(ref.augmentIds?.length||0)&&cached.rows===rows&&cached.rowsLen===(rows?.length||0)){
-    preferIds=cached.set;
-   }else{
-    preferIds=new Set(ref.augmentIds||[]);
-    if(Array.isArray(rows))for(let i=0;i<rows.length;i++)if(rows[i]?.games>0)preferIds.add(rows[i].id);
-    preferIdsCache.set(ref,{augmentIds:ref.augmentIds,augLen:ref.augmentIds?.length||0,rows,rowsLen:rows?.length||0,set:preferIds});
-   }
-  }else{
-   preferIds=new Set();
-  }
+  const preferIds=new Set([...(ref?.augmentIds||[]),...((ref?.augmentStats?.rows||ref?.poolEvidence?.rows||[]).filter(r=>r.games>0).map(r=>r.id))]);
 
   // 1. Primary path: persistent Windows WinRT OCR on the title band.
   // Resolution-, DPI-, aspect-ratio- and HUD-scale-independent; returns exact card pixel geometry.
@@ -512,24 +495,12 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getL
    const sx=cropW/Math.max(1,rSize.width),sy=cropH/Math.max(1,rSize.height);
    let rawLines=[];
    try{
-    let usedGray8=false;
-    if(ocrWorker.supportsGray8?.()&&ocrWorker.recognizeGray8&&ocr?.bgraToGray8&&typeof resized.toBitmap==='function'){
-     const gray=ocr.bgraToGray8(resized.toBitmap(),rSize.width,rSize.height);
-     if(gray){
-      const frame=await ocrWorker.recognizeGray8(gray,rSize.width,rSize.height);
-      if(frame.status!=='unavailable'&&frame.status!=='decode_error'){
-       rawLines=frame.rows;ocrStatus=frame.status;usedGray8=true;
-      }
-     }
-    }
-    if(!usedGray8){
-     if(ocrWorker.recognizeFrame){
-      const frame=await ocrWorker.recognizeFrame(resized.toPNG());
-      rawLines=frame.rows;ocrStatus=frame.status;
-     }else{
-      rawLines=await ocrWorker.recognizeLines(resized.toPNG());
-      ocrStatus=rawLines.length?'ok':'empty';
-     }
+    if(ocrWorker.recognizeFrame){
+     const frame=await ocrWorker.recognizeFrame(resized.toPNG());
+     rawLines=frame.rows;ocrStatus=frame.status;
+    }else{
+     rawLines=await ocrWorker.recognizeLines(resized.toPNG());
+     ocrStatus=rawLines.length?'ok':'empty';
     }
    }catch{ocrStatus='unavailable';}
    const mappedLines=rawLines.map(l=>({

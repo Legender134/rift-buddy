@@ -1158,17 +1158,17 @@ test('only the default resolver verifies pure TUN Fake-IP answers through DoH', 
   verified = '10.0.0.1';
   const refusal = {message: '中继地址必须解析为公网 IP', final: true};
   await assert.rejects(service.relay(relayTarget), refusal);
-  assert.equal(doh.mock.callCount(), 3);
+  assert.equal(doh.mock.callCount(), 5);
   records = [...fakeRecords, {address: '10.0.0.1', family: 4}];
   await assert.rejects(service.relay(relayTarget), refusal);
   records = fakeRecords;
   await assert.rejects(service.relay({...relayTarget, url: 'wss://8.8.8.8'}), refusal);
-  assert.equal(doh.mock.callCount(), 3);
+  assert.equal(doh.mock.callCount(), 5);
 
   const custom = createRoomService({tlsConnect: tlsMock.connect, resolveHost: async () => fakeRecords});
   t.after(() => custom.dispose());
   await assert.rejects(custom.relay(relayTarget), refusal);
-  assert.equal(doh.mock.callCount(), 3);
+  assert.equal(doh.mock.callCount(), 5);
   assert.equal(osLookup.mock.callCount(), 4);
   assert.equal(tlsMock.sockets.length, 1);
 });
@@ -1189,7 +1189,7 @@ test('relay DNS marks invalid DoH data as a refusal and network failures as tran
   await assert.rejects(service.relay(relayTarget), {message: '无法解析中继地址', transport: true});
   osError = Object.assign(Error('Resolver unavailable'), {code: 'EAI_AGAIN'});
   await assert.rejects(service.relay(relayTarget), {message: '无法解析中继地址', transport: true});
-  assert.equal(doh.mock.callCount(), 4);
+  assert.equal(doh.mock.callCount(), 8);
   assert.equal(tlsMock.sockets.length, 0);
 });
 

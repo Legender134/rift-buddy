@@ -18,8 +18,6 @@ for(let y=0;y<FEATURE_SIZE;y++){
 }
 export const FEATURE_LENGTH=maskLength;
 const templateMatrices=new WeakMap();
-const augmentTextIndexes=new WeakMap();
-const EMPTY_BIGRAMS=new Uint32Array(0);
 const PROJECTION_DIMENSIONS=8;
 const GRID_STEPS=[-0.032,-0.024,-0.016,-0.008,0,0.008,0.016,0.024,0.032];
 const GRID_ORDER=[0,1,2,3,4,5,6,7,8];
@@ -159,25 +157,18 @@ export function cosineSimilarity(a,b){
 }
 
 export async function loadAugmentTemplates({imageDir,augments=[],includeDisabled=false}){
- const unique=[];
+ const templates=[];
  const seen=new Set();
  for(const aug of augments){
   if(!aug?.id||seen.has(aug.id)||!includeDisabled&&aug.catalogEnabled===false)continue;
   seen.add(aug.id);
-  unique.push(aug);
- }
- const templates=[];
- const batchSize=32;
- for(let offset=0;offset<unique.length;offset+=batchSize){
-  const batch=unique.slice(offset,offset+batchSize);
-  const loaded=await Promise.all(batch.map(async aug=>{
-   try{
-    const bytes=await fs.readFile(path.join(imageDir,`${aug.id}.png`));
-    const feature=extractIconFeature(decodePng(bytes));
-    return feature?{id:aug.id,name:aug.name,rarity:aug.rarity||null,feature}:null;
-   }catch{return null;}
-  }));
-  for(const item of loaded)if(item)templates.push(item);
+  const file=path.join(imageDir,`${aug.id}.png`);
+  try{
+   const bytes=await fs.readFile(file);
+   const img=decodePng(bytes);
+   const feature=extractIconFeature(img);
+   if(feature)templates.push({id:aug.id,name:aug.name,rarity:aug.rarity||null,feature});
+  }catch{}
  }
  getTemplateMatrix(templates);
  return templates;
@@ -666,89 +657,39 @@ export function matchHexCardsFromImage(image,templates,{slots=null,searchGrid=tr
 }
 
 const normalizeName=text=>String(text||'').toLowerCase().replace(/[\s·•:：\-—_'"“”‘’()（）\[\]【】,.，。!?！？]/g,'');
-let levenshteinScratch=new Uint16Array(64);
 function levenshteinSimilarity(a,b){
- const bLen=b.length;
- if(levenshteinScratch.length<=bLen)levenshteinScratch=new Uint16Array(bLen+16);
- const row=levenshteinScratch;
+ const aLen=a.length,bLen=b.length;
+ const row=new Uint16Array(bLen+1);
  for(let j=0;j<=bLen;j++)row[j]=j;
- for(let i=1;i<=a.length;i++){
+ for(let i=1;i<=aLen;i++){
+  const ca=a.charCodeAt(i-1);
   let diagonal=row[0];
   row[0]=i;
-  const ca=a.charCodeAt(i-1);
   for(let j=1;j<=bLen;j++){
    const above=row[j];
-   row[j]=Math.min(above+1,row[j-1]+1,diagonal+(ca!==b.charCodeAt(j-1)?1:0));
+   const sub=diagonal+(ca!==b.charCodeAt(j-1)?1:0);
+   let best=above+1;
+   if(row[j-1]+1<best)best=row[j-1]+1;
+   if(sub<best)best=sub;
+   row[j]=best;
    diagonal=above;
   }
  }
- return 1-row[bLen]/Math.max(a.length,bLen);
+ return 1-row[bLen]/Math.max(aLen,bLen);
 }
 
-function encodeBigrams(str){
- const n=str.length-1;
- if(n<=0)return EMPTY_BIGRAMS;
- const arr=new Uint32Array(n);
- for(let i=0;i<n;i++)arr[i]=((str.charCodeAt(i)<<16)|str.charCodeAt(i+1))>>>0;
- if(n>1)arr.sort();
- return arr;
-}
-
-function getAugmentTextIndex(augments){
- if(!Array.isArray(augments)||!augments.length){
-  if(!augments)return {entries:[],byId:new Map(),targetLengths:new Map()};
-  const entries=[],byId=new Map(),targetLengths=new Map();
-  for(const aug of augments){
-   if(aug?.id!==undefined&&aug?.id!==null&&!byId.has(aug.id))byId.set(aug.id,aug);
-   if(!aug?.name)continue;
-   const clean=normalizeName(aug.name);
-   if(!clean)continue;
-   targetLengths.set(aug.name,clean.length);
-   entries.push({id:aug.id,name:aug.name,clean,len:clean.length,bigrams:encodeBigrams(clean)});
-  }
-  return {entries,byId,targetLengths};
- }
- let cached=augmentTextIndexes.get(augments);
- if(cached&&cached.length===augments.length){
-  let valid=true;
-  for(let i=0;i<augments.length;i++){
-   const aug=augments[i];
-   if(cached.refs[i]!==aug||cached.rawIds[i]!==aug?.id||cached.rawNames[i]!==aug?.name){valid=false;break;}
-  }
-  if(valid)return cached;
- }
- const entries=[],byId=new Map(),targetLengths=new Map(),refs=new Array(augments.length),rawIds=new Array(augments.length),rawNames=new Array(augments.length);
- for(let i=0;i<augments.length;i++){
-  const aug=augments[i];
-  refs[i]=aug;rawIds[i]=aug?.id;rawNames[i]=aug?.name;
-  if(aug?.id!==undefined&&aug?.id!==null&&!byId.has(aug.id))byId.set(aug.id,aug);
-  if(!aug?.name)continue;
-  const clean=normalizeName(aug.name);
-  if(!clean)continue;
-  targetLengths.set(aug.name,clean.length);
-  entries.push({id:aug.id,name:aug.name,clean,len:clean.length,bigrams:encodeBigrams(clean)});
- }
- cached={length:augments.length,refs,rawIds,rawNames,entries,byId,targetLengths};
- augmentTextIndexes.set(augments,cached);
- return cached;
-}
-
-function diceSimilarityIndexed(a,aGrams,b,bGrams){
+function diceSimilarity(a,b){
  if(a===b)return 1;
- const lenA=a.length,lenB=b.length;
- const minLen=lenA<lenB?lenA:lenB,maxLen=lenA<lenB?lenB:lenA;
+ const aLen=a.length,bLen=b.length;
+ const minLen=aLen<bLen?aLen:bLen,maxLen=aLen<bLen?bLen:aLen;
  if(minLen<2)return 0;
  const ratio=minLen/maxLen;
  if(ratio>=0.65&&(a.includes(b)||b.includes(a)))return Math.min(0.96,ratio+0.25);
- let ia=0,ib=0,overlap=0;
- const na=aGrams.length,nb=bGrams.length;
- while(ia<na&&ib<nb){
-  const ga=aGrams[ia],gb=bGrams[ib];
-  if(ga===gb){overlap++;ia++;ib++;}
-  else if(ga<gb)ia++;
-  else ib++;
- }
- const dice=(2*overlap)/(lenA+lenB-2);
+ const grams=new Map();
+ for(let i=0;i<aLen-1;i++){const g=(a.charCodeAt(i)<<16)|a.charCodeAt(i+1);grams.set(g,(grams.get(g)||0)+1);}
+ let overlap=0;
+ for(let i=0;i<bLen-1;i++){const g=(b.charCodeAt(i)<<16)|b.charCodeAt(i+1);const c=grams.get(g)||0;if(c>0){overlap++;grams.set(g,c-1);}}
+ const dice=(2*overlap)/(aLen+bLen-2);
  return minLen>=3&&maxLen-minLen<=2?Math.max(dice,levenshteinSimilarity(a,b)*0.94):dice;
 }
 
@@ -769,43 +710,34 @@ export function bandSignatureChanged(prev,next,threshold=2.5){
  return diff>threshold*next.length;
 }
 
-function matchCleanAugmentText(clean,index,topK){
- const lenA=clean.length;
- if(lenA<2)return [];
- const qGrams=encodeBigrams(clean);
+export function matchAugmentByText(text,augments,topK=3){
+ const clean=normalizeName(text);
+ const cleanLen=clean.length;
+ if(cleanLen<2)return [];
  const scored=[];
- const {entries}=index;
- for(let i=0;i<entries.length;i++){
-  const entry=entries[i];
-  const lenB=entry.len;
-  if(lenB<2)continue;
-  const minLen=lenA<lenB?lenA:lenB,maxLen=lenA<lenB?lenB:lenA;
-  // Exact mathematical upper bound: if maxLen >= 7*minLen - 6 (with minLen >= 2),
-  // ratio < 0.65, maxLen - minLen > 2, and 2*(minLen-1)/(minLen+maxLen-2) <= 0.25.
+ for(const aug of augments||[]){
+  if(!aug?.name)continue;
+  const target=normalizeName(aug.name);
+  const targetLen=target.length;
+  if(targetLen<2)continue;
+  const minLen=cleanLen<targetLen?cleanLen:targetLen;
+  const maxLen=cleanLen<targetLen?targetLen:cleanLen;
   if(maxLen>=7*minLen-6)continue;
-  const score=diceSimilarityIndexed(clean,qGrams,entry.clean,entry.bigrams);
-  if(score>0.25)scored.push({id:entry.id,name:entry.name,score:Math.round(score*10000)/10000});
+  const score=diceSimilarity(clean,target);
+  if(score>0.25)scored.push({id:aug.id,name:aug.name,score:Math.round(score*10000)/10000});
  }
  scored.sort((a,b)=>b.score-a.score);
  return scored.slice(0,topK);
 }
 
-export function matchAugmentByText(text,augments,topK=3){
- const clean=normalizeName(text);
- if(clean.length<2)return [];
- return matchCleanAugmentText(clean,getAugmentTextIndex(augments),topK);
-}
-
 export function fuseCardRecognition(iconResult,ocrText,augments,{preferIds=null}={}){
- const index=getAugmentTextIndex(augments);
  const iconCandidates=iconResult?.candidates||[];
  const iconBest=iconResult?.best||iconCandidates[0]||null;
  const iconScore=iconBest?.score??-1;
  const tiedIcon=iconBest?iconCandidates.filter(c=>iconBest.score-c.score<=0.005):[];
  const distinctSecond=iconCandidates.find(c=>iconBest&&iconBest.score-c.score>0.005);
  const distinctMargin=iconBest?(distinctSecond?iconBest.score-distinctSecond.score:iconBest.score):0;
- const cleanOcr=normalizeName(ocrText);
- const ocrCandidates=cleanOcr.length>=2?matchCleanAugmentText(cleanOcr,index,4):[];
+ const ocrCandidates=matchAugmentByText(ocrText,augments,4);
  const ocrBest=ocrCandidates[0]||null;
  const ocrScore=ocrBest?.score??0;
 
@@ -833,11 +765,10 @@ export function fuseCardRecognition(iconResult,ocrText,augments,{preferIds=null}
 
  const mergedCandidates=[];
  const seen=new Set();
- const byId=index.byId;
- for(const c of [...(id?[{id,name:byId.get(id)?.name||'',score:iconScore}]:[]),...tiedIcon,...iconCandidates,...ocrCandidates]){
+ for(const c of [...(id?[{id,name:augments.find(a=>a.id===id)?.name||'',score:iconScore}]:[]),...tiedIcon,...iconCandidates,...ocrCandidates]){
   if(!c?.id||seen.has(c.id))continue;
   seen.add(c.id);
-  mergedCandidates.push({id:c.id,name:c.name||byId.get(c.id)?.name||`#${c.id}`,score:c.score??0});
+  mergedCandidates.push({id:c.id,name:c.name||augments.find(a=>a.id===c.id)?.name||`#${c.id}`,score:c.score??0});
   if(mergedCandidates.length>=4)break;
  }
 
@@ -851,35 +782,23 @@ export function fuseCardRecognition(iconResult,ocrText,augments,{preferIds=null}
  };
 }
 
-function matchOcrCandidateTextIndexed(text,index,{preferIds=null,memo=null}={}){
- const rawText=String(text||'').trim();
- const clean=normalizeName(rawText);
+function matchOcrCandidateText(text,augments,{preferIds=null}={}){
+ const clean=normalizeName(text);
  if(clean.length<2||clean.length>16)return null;
- let base=memo?.get(clean);
- if(base===undefined){
-  const matches=matchCleanAugmentText(clean,index,4);
-  if(!matches.length){
-   base=null;
-  }else{
-   // For 2-char names, require an exact normalized match so random 2-char UI labels never false-positive.
-   // Longer titles tolerate progressively more OCR noise.
-   const viable=matches.filter(m=>{
-    const targetLen=index.targetLengths.get(m.name)??normalizeName(m.name).length;
-    const req=Math.min(clean.length,targetLen)<=2?0.99:targetLen===3?0.66:0.64;
-    return m.score>=req;
-   });
-   if(!viable.length){
-    base=null;
-   }else{
-    const topScore=viable[0].score;
-    const tied=viable.filter(m=>topScore-m.score<=0.02);
-    const chosen=(preferIds&&tied.find(m=>preferIds.has(m.id)))||tied[0];
-    base={id:chosen.id,name:chosen.name,score:chosen.score,candidates:viable.slice(0,4)};
-   }
-  }
-  memo?.set(clean,base);
- }
- return base?{...base,text:rawText}:null;
+ const matches=matchAugmentByText(clean,augments,4);
+ if(!matches.length)return null;
+ // For 2-char names, require an exact normalized match so random 2-char UI labels never false-positive.
+ // Longer titles tolerate progressively more OCR noise.
+ const viable=matches.filter(m=>{
+  const targetLen=normalizeName(m.name).length;
+  const req=Math.min(clean.length,targetLen)<=2?0.99:targetLen===3?0.66:0.64;
+  return m.score>=req;
+ });
+ if(!viable.length)return null;
+ const topScore=viable[0].score;
+ const tied=viable.filter(m=>topScore-m.score<=0.02);
+ const chosen=(preferIds&&tied.find(m=>preferIds.has(m.id)))||tied[0];
+ return {id:chosen.id,name:chosen.name,score:chosen.score,candidates:viable.slice(0,4),text:String(text||'').trim()};
 }
 
 function buildOcrSlot(slotIdx,hit){
@@ -918,14 +837,11 @@ export function detectAugmentOffersFromOcrLines(lines,augments,{imageWidth=1920,
   });
  if(!validLines.length)return empty;
 
- const index=getAugmentTextIndex(augments);
- const memo=new Map();
-
  // Build candidate title hits from single lines AND vertically-wrapped 2-line titles.
  const rawHits=[];
  for(let i=0;i<validLines.length;i++){
   const a=validLines[i];
-  const m=matchOcrCandidateTextIndexed(a.text,index,{preferIds,memo});
+  const m=matchOcrCandidateText(a.text,augments,{preferIds});
   if(m){
    rawHits.push({...m,cx:a.x+a.width/2,cy:a.y+a.height/2,x:a.x,y:a.y,width:a.width,height:a.height,span:1});
   }
@@ -936,7 +852,7 @@ export function detectAugmentOffersFromOcrLines(lines,augments,{imageWidth=1920,
    if(dy<-a.height*0.35||dy>a.height*1.45)continue;
    const cxA=a.x+a.width/2,cxB=b.x+b.width/2;
    if(Math.abs(cxA-cxB)>H*0.14)continue;
-   const merged=matchOcrCandidateTextIndexed(`${a.text}${b.text}`,index,{preferIds,memo});
+   const merged=matchOcrCandidateText(`${a.text}${b.text}`,augments,{preferIds});
    if(merged&&(!m||merged.score>m.score+0.05)){
     const x=Math.min(a.x,b.x),y=Math.min(a.y,b.y);
     const right=Math.max(a.x+a.width,b.x+b.width),bottom=Math.max(a.y+a.height,b.y+b.height);

@@ -1,5 +1,4 @@
 import {createFeedbackUI} from './feedback-view.mjs';
-import {championById} from './core/client-dictionary.mjs';
 import {hexAugmentDetail} from './core/hex-augment-detail.mjs';
 import {renderHexRankingsTabs,renderHexChampionsRanking,renderHexAugmentsRanking} from './hex-rankings-view.mjs';
 import {renderHexRadar} from './hex-radar-view.mjs';
@@ -110,8 +109,6 @@ import {ROLES,STYLES,DUOS,TRIOS,CROSS_SYNERGIES,COMBINATION_SOURCE,profile,RULES
 import {createSlots,recommend,analyzeTeam,mergeClientSession,validateSlots,clearClientPicks,currentCombo,comboContextKnown,automaticCreativePlan} from './core/recommend.mjs';
 import {DRAFT_SCOPES,CLIENT_POSITION_ROLES,draftTargets,scopeSlots,effectiveDraftScope,moveChampion,moveDisplayedChampion,selectManualChampion,assignClientChampion,clientDraftStatus,clearDraftPicks,manualPlayerSlot,restorePlayerPosition,clearManualPlayerPosition,publicClientGameId,reconcileClientDraft,publicDraftPicks,unassignedPublicPicks} from './core/draft.mjs';
 import {combinationDialog,combinationRows} from './draft-library-view.mjs';
-import {findRoleSubstitutes} from './core/bp-substitutes.mjs';
-import {renderRoleSubstitutesView} from './cooperation-view.mjs';
 import {getBuild,buildAsText,SHARDS,isFreshBuildReference,buildRoleEvidence,validReferenceForUse} from './core/builds.mjs';
 import {attributeReference} from './core/skill-summary.mjs';
 import {preparationSummary,runeApplicationKey} from './preparation-view.mjs';
@@ -144,7 +141,7 @@ import {ongoingGameView} from './ongoing-game-view.mjs';
 import {captureScroll,restoreScroll} from './scroll-state.mjs';
 import {ongoingGameAnalysisView} from './ongoing-game-analysis-view.mjs';
 import {analyzeAkariHistory,analyzeAkariTeam,compactAkariTimeline,inferHistoricalGroups} from './core/akari/bridge.mjs';
-import {matchHistoryToolsView,privateHistoryState,privateHistoryTab,privateHistoryGame,privateHistoryFilterTab} from './match-history-tools-view.mjs';
+import {matchHistoryToolsView,privateHistoryState,privateHistoryFilterTab} from './match-history-tools-view.mjs';
 import {parseHistoryFilterTree} from './core/match-history/filters.mjs';
 import {historyNavigationView} from './match-history-navigation-view.mjs';
 import {bindHistoryTooltips} from './match-history-hover.mjs';
@@ -231,15 +228,13 @@ async function changeWindowBuildSource(source){
 }
 const historyRequest=(operation,payload)=>api.matchHistory?api.matchHistory(operation,payload):Promise.reject(Error('请在桌面版连接客户端后查询战绩'));
 function currentHistoryCards(){
- const tab=privateHistoryTab(history.state);
- if(tab?.page)return historyCardsView({current:history.state.current,tabs:[{...tab,page:{...tab.page,fullAnalysis:tab.analysis}}]},data);
- const shown=privateHistoryState(history.state);
- return historyCardsView(shown,data);
+ const shown=privateHistoryState(history.state),tab=shown.tabs.find(t=>t.id===shown.current);
+ return historyCardsView({...shown,tabs:tab?.page?[{...tab,page:{...tab.page,fullAnalysis:tab.analysis}}]:shown.tabs},data);
 }
 function refreshHistoryAnalysis(){
- const tab=privateHistoryTab(history.state);if(!tab?.page)return;
+ const tab=privateHistoryState(history.state).tabs.find(t=>t.id===history.state.current);if(!tab?.page)return;
  const focus=disclosureState.captureFocus(app);disclosureState.capture(renderedDisclosureScope,app);
- const summary=app.querySelector('.history-summary');if(summary){const holder=document.createElement('template');const byId=new Map(tab.page.games.map(row=>[row.id,row]));const visible=history.visible().map(game=>byId.get(game.id)||game);holder.innerHTML=historySummaryView(data,visible,{...tab.page,fullAnalysis:tab.analysis});summary.replaceWith(holder.content);}
+ const summary=app.querySelector('.history-summary');if(summary){const holder=document.createElement('template');const visible=history.visible().map(game=>tab.page.games.find(row=>row.id===game.id)||game);holder.innerHTML=historySummaryView(data,visible,{...tab.page,fullAnalysis:tab.analysis});summary.replaceWith(holder.content);}
  const analysis=app.querySelector('.history-full-analysis');if(analysis){const body=analysis.querySelector('[data-history-analysis-body]');if(body)body.innerHTML=ongoingGameAnalysisView(tab.analysis,data,{streamer:history.state.streamer});}
  disclosureState.restore(renderedDisclosureScope,app);disclosureState.restoreFocus(focus,app);
 }
@@ -277,8 +272,8 @@ function acceptChampionUsage(value){
  if(route==='history'&&data){if(!patchChampionUsage(app,value,data,{mass:saved.preferences.familiarityMass}))render();history.autoLoadOwn(client,value).catch(error=>toast(error.message,true));}
 }
 const historyTooltips=bindHistoryTooltips({document,getData:()=>data,getGame:element=>{
- const id=Number(element.dataset.tipGame??element.closest('[data-history-match]')?.dataset.historyMatch);
- return privateHistoryGame(history.state,id);
+ const tab=privateHistoryState(history.state).tabs.find(value=>value.id===history.state.current),id=Number(element.dataset.tipGame??element.closest('[data-history-match]')?.dataset.historyMatch);
+ return tab?.details[id]?.game||tab?.page?.games.find(game=>game.id===id);
 }});
 // Loading ten players emits a change per page, rank and sample batch, and each
 // one repaints the whole page. Paint at most every 150 ms; the last change still paints.
@@ -661,7 +656,7 @@ const captureChampionReferenceFocus=()=>referenceFocus.captureChampionReferenceF
 const restoreChampionReferenceFocus=focus=>referenceFocus.restoreChampionReferenceFocus(focus);
 const captureRuneReferenceFocus=()=>referenceFocus.captureRuneReferenceFocus();
 const restoreRuneReferenceFocus=focus=>referenceFocus.restoreRuneReferenceFocus(focus);
-const champ=id=>championById(data.champions,id);
+const champ=id=>data.champions.find(c=>c.id===id);
 const roleName=id=>ROLES.find(r=>r.id===id)?.name||id;
 const assignedPlayerRole=()=>CLIENT_POSITION_ROLES[String(client.session?.myTeam?.find(p=>p.cellId===client.session.localPlayerCellId)?.assignedPosition||'').toUpperCase()];
 const rarityName={kSilver:'白银',kGold:'黄金',kPrismatic:'棱彩'};
@@ -735,14 +730,13 @@ function acceptSavedState(accepted,revision,base=savedBase){
  if(globalThis.localStorage)migrateBpPrivateSlots(savedBase?.draft?.slots,accepted.draft?.slots,true);
  const recommendationBefore=recommendationKey(recommendationInput());
  const previousPlanId=activeCreativePlan?.id;
- const prevChoice=saved.draft?.catalogChoice||null;
- const previous=JSON.stringify(saved),draftBefore=saved.draft,prevSource=saved.preferences.buildSource,prevGuide=saved.guide?.selection;
+ const previousChoice=JSON.stringify(saved.draft?.catalogChoice||null);
+ const previous=JSON.stringify(saved),draftBefore=saved.draft,sourceBefore=JSON.stringify(saved.preferences.buildSource),guideBefore=JSON.stringify(saved.guide?.selection);
  saved=rebaseWindowState(base,saved,accepted);savedBase=structuredClone(accepted);stateRevision=Math.max(stateRevision,revision);
  preparations.restore(saved.preparations);slots=saved.draft?.slots||initialSlots();scope=saved.draft?.scope||'party';soloRole=saved.draft?.soloRole||'';style=saved.draft?.style||saved.preferences.style||'fun';activeCreativePlan=saved.draft?.creativePlan||null;
  if(draftBefore?.clientGameId&&draftBefore.clientGameId!==saved.draft?.clientGameId||validPartyCount(draftBefore?.partyCount)&&!validPartyCount(saved.draft?.partyCount))clearSelectionUi();
  if(previousPlanId!==activeCreativePlan?.id&&(activeCreativePlan||lastTaskSelection?.comboId===previousPlanId))lastTaskSelection=null;
- const nextChoice=saved.draft?.catalogChoice||null;
- if(prevChoice!==nextChoice&&JSON.stringify(prevChoice)!==JSON.stringify(nextChoice)){
+ if(previousChoice!==JSON.stringify(saved.draft?.catalogChoice||null)){
   lastTaskSelection=null;pendingIntentPreparation=null;pendingIntentPlanId='';
   // An open drawer belongs to the old explicit choice. Do not let a later
   // render or click apply it after another window selects a different group.
@@ -751,14 +745,14 @@ function acceptSavedState(accepted,revision,base=savedBase){
  // Configuration edits are already included in saved.preparations. Hydrate
  // open views before rendering; rendering an old drawer must not save its
  // stale defaults over a change accepted from the other window.
- if(viewed&&buildView&&!buildView.snapshotPreview){const currentGuide=saved.guide?.selection,guideChanged=!guideSyncPending&&prevGuide!==currentGuide&&JSON.stringify(prevGuide)!==JSON.stringify(currentGuide)&&['id','role','mode'].every(field=>currentGuide?.[field]===viewed[field]);const next=guideChanged?currentGuide:saved.preparations.find(value=>preparationIdentity(value)===preparationIdentity(viewed));for(const field of [...CONFIGURATION_FIELDS,'augmentIds','compareIds','ownedAugmentIds'])delete buildView[field];Object.assign(buildView,{conditions:[],coreIndex:0},next||{id:viewed.id,role:viewed.role,mode:viewed.mode,...(viewed.comboId?{comboId:viewed.comboId,creativePlan:viewed.creativePlan}:{})});}
+ if(viewed&&buildView&&!buildView.snapshotPreview){const currentGuide=saved.guide?.selection,guideChanged=!guideSyncPending&&guideBefore!==JSON.stringify(currentGuide)&&['id','role','mode'].every(field=>currentGuide?.[field]===viewed[field]);const next=guideChanged?currentGuide:saved.preparations.find(value=>preparationIdentity(value)===preparationIdentity(viewed));for(const field of [...CONFIGURATION_FIELDS,'augmentIds','compareIds','ownedAugmentIds'])delete buildView[field];Object.assign(buildView,{conditions:[],coreIndex:0},next||{id:viewed.id,role:viewed.role,mode:viewed.mode,...(viewed.comboId?{comboId:viewed.comboId,creativePlan:viewed.creativePlan}:{})});}
  if(companionPreview&&!companionPreview.readOnly&&!companionPreview.localReference){
   const next=saved.preparations.find(value=>preparationIdentity(value)===preparationIdentity(companionPreview));
   if(next)companionPreview={...structuredClone(next),readOnly:false};
  }
  if(pendingIntentPreparation){if(pendingIntentPlanId!==(activeCreativePlan?.id||'')){pendingIntentPreparation=null;pendingIntentPlanId='';}else pendingIntentPreparation=preparations.recall(pendingIntentPreparation);}
  if(!guideSyncPending){guideSelection=saved.guide?.selection||null;guideSyncBase=guideSelection;lastGuideSyncKey=guideSelection?buildChoiceKey(guideSelection):'';}
- if(prevSource!==saved.preferences.buildSource&&JSON.stringify(prevSource)!==JSON.stringify(saved.preferences.buildSource))dataState.selectSource();
+ if(sourceBefore!==JSON.stringify(saved.preferences.buildSource))dataState.selectSource();
  if(draftBefore?.clientGameId!==saved.draft?.clientGameId||recommendationBefore!==recommendationKey(recommendationInput())){markResultStale();cancelRecommendation();results=[];offset=0;queueCompanionRecommendation();}
  if(previousStreamer!==(saved.preferences.ongoing?.streamer===true))syncStreamerPreference();
  if(previous!==JSON.stringify(saved)){render();if(buildView)renderBuild();}
@@ -973,14 +967,6 @@ function render(){
   if(plan)maybeRefreshBuild(plan.selection.id,plan.selection.role,plan.selection.mode);
   lastRenderedClient=clientRenderIdentity(client);replacingApp=true;try{app.innerHTML=companionView({data,client,reconnectDraft,partyRangeMode:partyRangeMode(saved.draft?.partyRangeMode),displayedRoster:companionDisplayRoster(),hexRound:hexRoundForHero(hexRoundSnapshot,companionPreview?.id)||hexRoundSnapshot.live||hexRoundSnapshot.manual,enemyRoles:saved.draft?.enemyRoles,connectionBusy:manualSyncing,slots,unassigned,enemy,bans:clientBans,scope,soloRole,playerPosition:saved.draft?.playerPosition,preselection:displayedPreselection(),style,tab:companionTab,results,ballotKeys:room?.mode!=='idle'&&room?.ballots?results.map(r=>proposalKey(roomResultProposal(r))):[],generating,error:recommendationError,preparation,plan,favorites:saved.favorites,preferences:saved.preferences,room,roomContent:companionTab==='room'?roomPanelHTML():'',rankings:companionTab==='rankings'?rankingContent(true):'',activePlan:activeCreativePlan,adoptedShare:lastAdoptedRoomShare,draftNotice:creativePlanNotice,preparationStatus:clientPreparing?{message:'正在预选并配置…'}:ownPrepared&&clientPreparationStatuses.get(clientPreparationKey(client,ownPrepared)),configurationStatus:{heroStatistics:plan?championStatisticsView(client,data,plan.selection):'',rankedAdvice:plan?rankedConfigurationAdvice(client,data,plan.selection,plan.build,saved.draft?.enemyRoles):null,pending:clientPreparing||runeApplying||!!itemSetPending,itemSetStatuses,clientControls:clientControls(plan,'companion'),refreshing:refreshingBuilds.has(configurationKey),error:buildErrors.get(configurationKey),enemyIds:publicMatchupIds(),publicContext:matchupPreparationContext(),opponentId:plan?chosenMatchupOpponent(plan.selection)?.id||'':'',matchupStatus:plan?matchupFocusStatus(plan.selection):'',opponentRefresh:plan?opponentRefreshStatus(plan.selection):{}},applied:!!preparation&&runeAppliedKeys.has(runeApplicationKey(own,preparation.build.role,preparation.build.runePage)),guideAutoShow:saved.preferences.guideAutoShow!==false,appVersion:boot.version,pairRefresh:pairRefreshStatus(),overlap:windowLayout.overlap,recovery:stateRecovery,taskControls:taskControls(prepared.task),taskPlan:prepared.task,taskComparing:draftComparing,claimingPosition:claiming,showAllCandidates}).replaceAll('loading="lazy"','loading="eager"');}finally{replacingApp=false;}
   const content=document.querySelector('.companion-content');content.dataset.view=view;content.dataset.disclosureScope=disclosureScope;content.dataset.focusScope=focusScope;
-  if(client.mode?.id!=='hex'&&companionTab==='recommend'){
-   const bp=bpSubstituteContext();
-   for(const tile of app.querySelectorAll('.companion-team-now [data-drop-role]')){
-    const slot=slots.find(s=>s.role===tile.dataset.dropRole);
-    if(slot)tile.insertAdjacentHTML('beforeend',bpSlotControls(slot,bp));
-   }
-   content.insertAdjacentHTML('afterbegin',bpSubstitutePanels(bp));
-  }
   renderedDisclosureScope='companion:'+disclosureScope;disclosureState.restore(renderedDisclosureScope,app);markNewRoomProposals(previousProposals);
   if(poolSelection){const input=[...app.querySelectorAll('.hex-config-pool-tabs input')].find(node=>node.name===poolSelection.name&&node.value===poolSelection.value);if(input)input.checked=true;}
   if(disclosureFocus.scope===renderedDisclosureScope&&old?.dataset.focusScope===focusScope)disclosureState.restoreFocus(disclosureFocus.key,app);
@@ -996,7 +982,6 @@ function render(){
  if(itemReference&&renderedItemReference&&itemReference.every((value,index)=>value===renderedItemReference[index]))return;
  const keptScroll=captureScroll(app);
  const sidebarPosition=captureSidebarPosition();
- if(route!=='ongoing'&&typeof ongoingPaint!=='undefined'&&ongoingPaint){clearTimeout(ongoingPaint);ongoingPaint=null;}
  const content=route==='ongoing'?ongoingGameView(ongoing.state,data):route==='history'?matchHistoryView(history.state,data):route==='draft'?renderDraft():route==='room'?renderRoom():route==='builds'?renderLibrary():route==='reference'?renderReference():route==='rankings'?rankingContent():route==='patches'?'<div data-vue-route="patches"></div>':route==='hex'?renderHex():route==='favorites'?renderFavorites():renderSettings();
  historyTooltips.close();ongoingTooltips.close();replacingApp=true;let routeRender;
  try{routeRender=vueRoutes.render(app,shell+content+'</main></div></div>',{route,props:route==='favorites'?{data,favorites:saved.favorites}:route==='history'?currentHistoryCards():route==='builds'?{data,query:libraryQuery,role:libraryRole}:route==='patches'?{data,patch:patchVersion,query:patchQuery}:undefined});}finally{replacingApp=false;}
@@ -1634,8 +1619,6 @@ function currentPreparationHTML(){
 }
 function draftTargetLabel(){const targets=draftTargets(slots,scope,soloRole);return targets.length?(scope==='solo'?'推荐我的英雄':'推荐'+targets.map(roleName).join(' / ')):'分析这套阵容';}
 function restrictionSummary(){const p=saved.preferences,labels=[];if(p.poolMode!=='off')labels.push((p.poolMode==='only'?'仅用':'优先')+'全局英雄池 '+p.pool.length+' 位');for(const r of ROLES){const pool=p.rolePools[r.id];if(pool.mode!=='off')labels.push(r.name+(pool.mode==='only'?'仅用':'优先')+' '+pool.heroes.length+' 位');}if(p.play.difficulty==='easy')labels.push('操作轻松');if(p.play.unusual===false)labels.push('仅常规位置');if(p.play.meleeBottom===false)labels.push('下路不推荐近战');if(clientBans.length)labels.push('公开禁选 '+clientBans.length+' 位');if(unassigned.length)labels.push('待安排已选 '+unassigned.length+' 位');if(client.session?.allowDuplicatePicks===false&&enemy.length)labels.push('不可镜像 '+enemy.length+' 位');if(saved.excluded.length)labels.push('排除 '+saved.excluded.length+' 位');return labels.join(' · ')||'全部英雄 · 允许娱乐搭配';}
-let bpSubstituteRequest=null;
-const bpBoundAlternatives=new Map();
 const bpPrivateSlotKey=(role,champion)=>'rift-buddy-bp-private-'+role+'-'+champion;
 function migrateBpPrivateSlots(previous,next,removeMissing=false){
  const storage=globalThis.localStorage;
@@ -1649,126 +1632,18 @@ function migrateBpPrivateSlots(previous,next,removeMissing=false){
  }
 }
 
-function bpSubstituteContext(){
- const session=client.connected&&client.phase==='ChampSelect'?client.session:null;
- const ownRole=taskOwnRole(),key=selectionRequestContext();
- const visible=clientRecommendationDraft(slots,session,data.champions,{includePreselected:true,ownRole}).slots;
- const preferred=new Map(),alternatives=new Map(),partyMembers=[];
- const publicPicks=new Set(publicDraftPicks(session,data.champions).map(p=>p.champion));
- for(const slot of slots){
-  const shown=visible.find(s=>s.role===slot.role);
-  const member=slot.champion&&slot.champion!==shown?.champion?slot:shown;
-  const mine=slot.party||scope==='solo'&&slot.role===ownRole;
-  if(mine&&member?.champion)partyMembers.push(member);
-  if(slot.champion)publicPicks.add(slot.champion);
-  if(shown?.champion)publicPicks.add(shown.champion);
-  const staged=saved.draft?.preselection;
-  const pool=saved.preferences.rolePools?.[slot.role];
-  const id=member?.champion||(slot.role===(ownRole||staged?.role)?staged?.champion:null)||
-   (pool?.mode!=='off'?pool?.heroes?.[0]:null);
-  const alternate=bpBoundAlternatives.get(slot.role);
-  if(alternate&&alternate.context===key&&alternate.cellId===slot.clientCellId&&alternate.original===id){
-   alternatives.set(slot.role,alternate.champion);
-   publicPicks.add(alternate.champion);
-  }
-  preferred.set(slot.role,alternatives.get(slot.role)||id);
- }
- return {key,ownRole,preferred,alternatives,partyMembers,publicPicks:[...publicPicks],
-  publicBans:session?clientBans:[],enemies:publicMatchupIds()};
-}
-
-function bpSubstituteOffer(slot,context){
- if(!slot||client.mode?.id==='hex')return null;
- const preferred=context.preferred.get(slot.role);
- const request=bpRequestFor(slot.role,context);
- if(!request&&!bpSlotBlocked(slot,context))return null;
- const unavailableChampion=preferred||request?.champion;
- const comfortPool=[...(saved.preferences.rolePools?.[slot.role]?.heroes||[]),...(saved.preferences.pool||[])];
- const rows=unavailableChampion?findRoleSubstitutes({data,role:slot.role,unavailableChampion,
-  partyMembers:context.partyMembers,enemies:context.enemies,comfortPool,publicBans:context.publicBans,publicPicks:context.publicPicks,limit:3}):[];
- return {unavailableChampion,rows,requested:!!request};
-}
-
-function bpSubstitutePanels(context){
- return slots.map(slot=>{
-  const offer=bpSubstituteOffer(slot,context);
-  if(!offer)return '';
-  const name=roleName(slot.role);
-  const reference=context.preferred.get(slot.role)?'':`<label class="callout role-substitutes">${e(name)} · 选择参考英雄
-   <select class="select" data-bp-reference="${e(slot.role)}"><option value="" disabled ${offer.unavailableChampion?'':'selected'}>请选择英雄</option>${data.champions.map(c=>`<option value="${e(c.id)}" ${offer.unavailableChampion===c.id?'selected':''}>${e(c.name)}</option>`).join('')}</select></label>`;
-  const cards=offer.unavailableChampion?(renderRoleSubstitutesView(offer.rows,{role:slot.role,unavailableName:champ(offer.unavailableChampion)?.name,interactive:true})||
-   `<p class="callout role-substitutes" role="status">${e(name)} · 当前没有可用的同位置替补。</p>`):'';
-  return `<div data-bp-offer="${e(slot.role)}">${reference}${cards}</div>`;
- }).join('');
-}
-
-function bpSlotBlocked(slot,context){
- const id=context.preferred.get(slot.role);
- return (slot.party||scope==='solo'&&slot.role===context.ownRole)&&(context.publicBans.includes(id)||context.enemies.includes(id));
-}
-
-function bpRequestFor(role,context){
- const request=bpSubstituteRequest;
- return request?.context===context.key&&request.role===role&&request.preferred===context.preferred.get(role)?request:null;
-}
-
-function bpSlotControls(slot,context){
- const alternative=context.alternatives.get(slot.role);
- const label=alternative?`<small class="bp-slot-alternative">${!slot.champion?`<span class="bp-local-portrait">${rosterPortrait(champ(alternative))}${roleIcon(slot.role,'roster-role-mark')}</span>`:''}本地替补 · ${e(champ(alternative)?.name)}</small>`:'';
- if(bpSlotBlocked(slot,context))return label;
- const open=!!bpRequestFor(slot.role,context);
- return label+button('find-bp-substitutes',open?'收起替补':'找替补','','quiet small',`data-role="${e(slot.role)}" aria-expanded="${open}" aria-label="${e(roleName(slot.role))}${open?'收起替补':'找替补'}"`);
-}
-
-function requestBpSubstitutes(role,champion=null){
- if(client.mode?.id==='hex'||!slots.some(s=>s.role===role)||champion&&!champ(champion))return;
- const context=bpSubstituteContext(),preferred=context.preferred.get(role);
- if(!champion&&bpRequestFor(role,context))bpSubstituteRequest=null;
- else{
-  if(!preferred&&!champion)champion=roleRepresentatives(role,data.champions,data).find(id=>data.champions.some(c=>c.id===id));
-  bpSubstituteRequest={role,champion,preferred,context:context.key};
- }
- render();
- if(bpSubstituteRequest)app.querySelector(`[data-bp-offer="${role}"]`)?.scrollIntoView({block:'nearest'});
-}
-
-function applyBpSubstitute(role,champion){
- const slot=slots.find(s=>s.role===role),context=bpSubstituteContext();
- if(!bpSubstituteOffer(slot,context)?.rows.some(row=>row.champion===champion))throw Error('选人已变化，请重新查看替补。');
- bpSubstituteRequest=null;
- if(Number.isInteger(slot.clientCellId)){
-  // A public pick or a manually reserved player cell must survive every client poll.
-  const previous=bpBoundAlternatives.get(role);
-  const original=context.alternatives.has(role)?previous.original:context.preferred.get(role);
-  bpBoundAlternatives.set(role,{context:context.key,cellId:slot.clientCellId,original,champion});
-  render();
- }else{
-  const next=selectManualChampion(slots,role,champion);
-  localStorage.setItem(bpPrivateSlotKey(role,champion),'1');
-  slots=next;
-  invalidate({publishRoom:false});
- }
- toast(roleName(role)+'本地替补已选用'+champ(champion).name);
-}
-
-document.addEventListener('change',event=>{
- const role=event.target.dataset.bpReference;
- if(role&&event.target.value)requestBpSubstitutes(role,event.target.value);
-});
-
 function renderDraft(){
  if(client.mode?.id==='hex')return `<section class="hex-main-workspace recommendation-ui"><div class="draft-result-actions">${ownTaskPreparation()?.selection.mode==='hex'?button('task-configuration','我的配置','','small'):''}</div>${hexDraftView({data,client,slots,clickPrepare:saved.preferences.clickPrepare!==false})}</section>`;
- const bp=bpSubstituteContext(),substitutes=bpSubstitutePanels(bp);
- const roster=`<div class="task-roster slots" data-ranked="${rankedDraftPolicy(client).ranked}">${slots.map(s=>slotHTML(s,bp)).join('')}</div>`;
+ const roster=`<div class="task-roster slots" data-ranked="${rankedDraftPolicy(client).ranked}">${slots.map(slotHTML).join('')}</div>`;
  const eligibility=localPickEligibility(client,slots,data.champions,{scope,soloRole,playerPosition:saved.draft?.playerPosition});
  const incoming=rankedCurveView(client,data,{slots,enemyRoles:saved.draft?.enemyRoles})+(rankedCurveReplacesProposals(client,data,{slots})?'':roomBallotView(room,publicDraftContext(),data.champions,{scope,soloRole:taskOwnRole(),clientSession:client.connected?client.session:null,party:currentParty(),includePreselected:includePublicPreselection(),patch:data.patch,catalogStatus:data.catalogInfo?.status,streamer:!!history.state.streamer}));
  const notice=creativePlanNotice?`<p class="callout warning" data-creative-plan-notice role="status">${e(creativePlanNotice)}</p>`:'';
- if(rankedCurveReady(client,data,{slots}))return `<section class="draft-compare-workspace draft-curves-workspace"><header class="draft-compare-header"><h1>阵容走势</h1>${button('task-configuration','我的配置','','small')}</header>${notice}${incoming}<details class="curve-roster-details"><summary>阵容信息</summary>${roster}${rankedEnemyRoster(client,data,saved.draft?.enemyRoles)}</details>${substitutes}</section>`;
+ if(rankedCurveReady(client,data,{slots}))return `<section class="draft-compare-workspace draft-curves-workspace"><header class="draft-compare-header"><h1>阵容走势</h1>${button('task-configuration','我的配置','','small')}</header>${notice}${incoming}<details class="curve-roster-details"><summary>阵容信息</summary>${roster}${rankedEnemyRoster(client,data,saved.draft?.enemyRoles)}</details></section>`;
  const plan=ownTaskPreparation(),ready=!!activeCreativePlan||!activeRoleClaim(positionClaim,client)&&(!!myPreparation()||!!currentPickIntent()||!!lastTaskSelection&&!!plan||!client.connected&&!!plan&&displayedPreselection()?.champion===plan.selection.id);
  if(ready&&!draftComparing&&!rankedCurveReady(client,data,{slots})){
   const selected=(client.session?.actions||[]).flat().some(a=>a.type==='pick'&&a.actorCellId===client.session?.localPlayerCellId&&a.completed===true),ownRole=taskOwnRole();
   const claim=ownRole?'':`<section class="claim-own-role"><b>你玩哪位？</b>${(activeCreativePlan?.members||slots.filter(s=>s.champion).map(s=>({role:s.role,champion:s.champion}))).map(m=>button('solo-role',e(champ(m.champion)?.name)+' · '+roleName(m.role),'','small',`data-role="${m.role}"`)).join('')}</section>`;
-  return '<div class="draft-task-workspace" data-eligibility="'+e(eligibility.status)+'">'+notice+incoming+pregameControls({scope,style,partyRangeMode:partyRangeMode(saved.draft?.partyRangeMode),ranked:rankedDraftPolicy(client).ranked,busy:clientPreparing||runeApplying||!!itemSetPending,includePreselected:includePublicPreselection(),ownRole,slots,room,party:currentParty(),preselection:displayedPreselection(),preselectionHero:displayedPreselection()?.champion?portrait(champ(displayedPreselection().champion),'sm'):''})+adoptedTaskView({data,plan,activePlan:activeCreativePlan,controls:claim,ownRole,selected,roster:roster+substitutes+rankedEnemyRoster(client,data,saved.draft?.enemyRoles),details:results.length?button('result-detail','完整玩法','','quiet small','data-index="0"'):''})+'</div>';
+  return '<div class="draft-task-workspace" data-eligibility="'+e(eligibility.status)+'">'+notice+incoming+pregameControls({scope,style,partyRangeMode:partyRangeMode(saved.draft?.partyRangeMode),ranked:rankedDraftPolicy(client).ranked,busy:clientPreparing||runeApplying||!!itemSetPending,includePreselected:includePublicPreselection(),ownRole,slots,room,party:currentParty(),preselection:displayedPreselection(),preselectionHero:displayedPreselection()?.champion?portrait(champ(displayedPreselection().champion),'sm'):''})+adoptedTaskView({data,plan,activePlan:activeCreativePlan,controls:claim,ownRole,selected,roster:roster+rankedEnemyRoster(client,data,saved.draft?.enemyRoles),details:results.length?button('result-detail','完整玩法','','quiet small','data-index="0"'):''})+'</div>';
  }
  const availableResults=results.map((result,index)=>({result,index})),noRange=['party','context'].includes(scope)&&!slots.some(slot=>slot.party);
  const live=clientDraftStatus(client,slots,data.champions);
@@ -1778,16 +1653,16 @@ function renderDraft(){
  ${pregameControls({scope,style,partyRangeMode:partyRangeMode(saved.draft?.partyRangeMode),ranked:rankedDraftPolicy(client).ranked,busy:clientPreparing||runeApplying||!!itemSetPending,includePreselected:includePublicPreselection(),ownRole:taskOwnRole(),slots,room,party:currentParty(),preselection:displayedPreselection(),preselectionHero:displayedPreselection()?.champion?portrait(champ(displayedPreselection().champion),'sm'):''})}
  ${eligibility.status==='checked'||eligibility.status==='manual'?'':pickEligibilityView(eligibility)}${recommendationError?`<section class="callout warning recommendation-error"><p>${e(recommendationError)}</p>${button('role-pools','调整位置英雄池','','small')}${button('exclusions','调整排除英雄','','small')}</section>`:''}
 
- <div class="task-candidate-list" aria-busy="${!!generating}">${substitutes}${incoming}${heroSelectionHint(client,saved.preferences,results.some(result=>result.slots.some(slot=>slot.champion&&memberHeroAction(slot.champion,slot.role).prepare)))}${rankedCurveReady(client,data,{slots})?'':`<div class="draft-list-heading recommend-heading"><div class="draft-result-actions"><h2>${scope==='solo'?'推荐英雄':'推荐阵容'}</h2>${button(results.length?'reroll':'recommend',generating?'正在搭配…':results.length?'换一批':scope==='solo'?'推荐英雄':'推荐阵容','refresh',results.length?'small recommendation-refresh':'primary small',generating||noRange?'disabled':'')}${button('task-rankings','本路排行','','quiet small')}</div></div>${availableResults.length?availableResults.map(({result,index})=>resultCard(result,index)).join(''):results.length?'':generating?recommendationLoading(scope==='solo'?1:slots.filter(s=>s.party).length):'<div class="empty-state draft-empty">'+(noRange?'勾选要参与推荐的位置':scope==='solo'&&!taskOwnRole()?'选择本人位置，自动推荐英雄。':'按当前队伍推荐，可调整上方位置与风格。')+'</div>'}`}</div><footer class="draft-compare-status">${e(client.connected?phaseLabel(client.phase)+' · '+(client.mode?.label||'模式待确认'):'手动搭配 · 连接客户端后可预选配置')}<span data-client-countdown>${live.remaining!==null?' · 约剩 '+live.remaining+' 秒':''}</span>${creativePlanNotice?`<span data-creative-plan-notice role="status"> · ${e(creativePlanNotice)}</span>`:''}</footer></section>`;
+ <div class="task-candidate-list" aria-busy="${!!generating}">${incoming}${heroSelectionHint(client,saved.preferences,results.some(result=>result.slots.some(slot=>slot.champion&&memberHeroAction(slot.champion,slot.role).prepare)))}${rankedCurveReady(client,data,{slots})?'':`<div class="draft-list-heading recommend-heading"><div class="draft-result-actions"><h2>${scope==='solo'?'推荐英雄':'推荐阵容'}</h2>${button(results.length?'reroll':'recommend',generating?'正在搭配…':results.length?'换一批':scope==='solo'?'推荐英雄':'推荐阵容','refresh',results.length?'small recommendation-refresh':'primary small',generating||noRange?'disabled':'')}${button('task-rankings','本路排行','','quiet small')}</div></div>${availableResults.length?availableResults.map(({result,index})=>resultCard(result,index)).join(''):results.length?'':generating?recommendationLoading(scope==='solo'?1:slots.filter(s=>s.party).length):'<div class="empty-state draft-empty">'+(noRange?'勾选要参与推荐的位置':scope==='solo'&&!taskOwnRole()?'选择本人位置，自动推荐英雄。':'按当前队伍推荐，可调整上方位置与风格。')+'</div>'}`}</div><footer class="draft-compare-status">${e(client.connected?phaseLabel(client.phase)+' · '+(client.mode?.label||'模式待确认'):'手动搭配 · 连接客户端后可预选配置')}<span data-client-countdown>${live.remaining!==null?' · 约剩 '+live.remaining+' 秒':''}</span>${creativePlanNotice?`<span data-creative-plan-notice role="status"> · ${e(creativePlanNotice)}</span>`:''}</footer></section>`;
 }
-function slotHTML(s,context){
+function slotHTML(s){
  const c=champ(s.champion),mine=scope==='solo'?s.role===soloRole:s.party,pick=client.session?.myTeam?.find(p=>p.cellId===s.clientCellId);
  const selected=!!c&&selectedInClient(s),local=Number.isInteger(s.clientCellId)&&s.clientCellId===client.session?.localPlayerCellId;
  const publicPlayer=c&&(client.session?.myTeam||[]).find(player=>Number(player.championId)===Number(c.key)),confirmedLock=publicPlayer&&(publicPlayer.pickState==='locked'||(client.session.actions||[]).flat().some(action=>action.type==='pick'&&action.actorCellId===publicPlayer.cellId&&action.completed===true));
  return `<article data-drop-role="${s.role}" data-local="${local}" class="slot ${mine?'party':''}">
  <div class="slot-heading"><div class="slot-role">${local?'<em class="slot-self">你</em>':''}</div><button class="slot-toggle ${mine?'on':''}" data-action="${scope==='solo'?'solo-role':'toggle-party'}" data-role="${s.role}" aria-pressed="${!!mine}" title="${scope==='solo'?'选择我的位置':'切换是否参与我们的推荐'}"><span class="scope-check" aria-hidden="true"></span></button></div>
  <div class="champ-pick roster-display" draggable="${!!c}" data-drag-role="${s.role}" data-drag-owner="${Number.isInteger(s.clientCellId)?s.clientCellId:''}" ${c?`data-id="${c.id}"`:""} data-role="${s.role}" role="img" aria-label="${roleName(s.role)} · ${c?e(c.name):"尚未选定英雄"}${confirmedLock?" · 已锁定":""}"><span class="roster-portrait">${rosterPortrait(c)}${roleIcon(s.role,"roster-role-mark")}${confirmedLock?`<span class="roster-lock" title="英雄已锁定，可换位" aria-label="英雄已锁定">${icon("lock")}</span>`:""}</span><span class="champ-name">${c?e(c.name):"尚未选定"}</span></div>
- ${c?`<div class="slot-bottom"><span class="slot-meta">${selected?pick?.pickState==='locked'?'已锁定':'已预选':''}</span><button class="slot-move" data-action="move-slot" data-role="${s.role}" aria-label="移动${e(c.name)}的位置" title="也可拖动头像交换位置">换位</button>${!selected?`<button class="slot-clear" data-action="clear-slot" data-role="${s.role}" aria-label="清空${roleName(s.role)}">×</button>`:''}<button class="slot-lock ${s.locked?'on':''}" data-action="toggle-lock" data-role="${s.role}" aria-pressed="${!!s.locked}" ${selected?'disabled title="客户端已选英雄保留，可调整位置"':''} aria-label="${s.locked?'允许推荐替换':'推荐时保留'}${roleName(s.role)}">${icon(s.locked?'pin':'refresh')}</button></div>`:''}${bpSlotControls(s,context)}</article>`;
+ ${c?`<div class="slot-bottom"><span class="slot-meta">${selected?pick?.pickState==='locked'?'已锁定':'已预选':''}</span><button class="slot-move" data-action="move-slot" data-role="${s.role}" aria-label="移动${e(c.name)}的位置" title="也可拖动头像交换位置">换位</button>${!selected?`<button class="slot-clear" data-action="clear-slot" data-role="${s.role}" aria-label="清空${roleName(s.role)}">×</button>`:''}<button class="slot-lock ${s.locked?'on':''}" data-action="toggle-lock" data-role="${s.role}" aria-pressed="${!!s.locked}" ${selected?'disabled title="客户端已选英雄保留，可调整位置"':''} aria-label="${s.locked?'允许推荐替换':'推荐时保留'}${roleName(s.role)}">${icon(s.locked?'pin':'refresh')}</button></div>`:''}</article>`;
 }
 function resultCard(r,i=0){return renderResultCard(r,i,data,saved,style,room,publicDraftContext(),client.connected?client.session:null,room?.ballots?proposalKey(roomResultProposal(r)):'',taskOwnRole(),currentParty(),memberHeroAction,{displayScope:scope,visibleRoster:recommendationDraft(slots,client.connected?client.session:null,data.champions,{ownRole:taskOwnRole(),party:currentParty()}),includePreselected:includePublicPreselection()});}
 function renderLibrary(){return '<div data-vue-route="builds"></div>';}
@@ -2253,18 +2128,16 @@ async function applyPreparedRunes(page,ticket,notice=null){
  return confirmed;
 }
 async function checkAppUpdate(silent=false){
- if(checkAppUpdate.busy||['checking','downloading','verifying','installing','pausing','cancelling'].includes(appUpdate.phase))return;
- checkAppUpdate.busy=true;
- const prev=appUpdate;
- if(!silent){appUpdate={phase:'checking',release:null,received:0,total:null,error:'',via:null};render();}
+ if(['checking','downloading','verifying','installing'].includes(appUpdate.phase))return;
+ appUpdate={phase:'checking',release:null,received:0,total:null,error:'',via:null};if(!silent)render();
  const cleanError=message=>String(message||'请稍后重试').replace(/^Error invoking remote method '[^']+':(?: Error:)?\s*/,'');
  try{
   const snapshot=await api.checkAppUpdate(silent);
-  if(appUpdate.phase==='checking'||(silent&&appUpdate===prev))appUpdate={incrementalFailed:Boolean(snapshot.incrementalFailed),phase:snapshot.phase,release:snapshot.release||null,received:snapshot.received||0,total:snapshot.total??null,kind:snapshot.kind||snapshot.record?.kind||'full',via:snapshot.via||null,fallbackNotice:Boolean(snapshot.fallbackNotice),error:snapshot.error||'',...(snapshot.record?{record:snapshot.record}:{}),...(snapshot.dismissed?{dismissed:true}:{})};
+  if(appUpdate.phase==='checking')appUpdate={incrementalFailed:Boolean(snapshot.incrementalFailed),phase:snapshot.phase,release:snapshot.release||null,received:snapshot.received||0,total:snapshot.total??null,kind:snapshot.kind||snapshot.record?.kind||'full',via:snapshot.via||null,error:snapshot.error||'',...(snapshot.record?{record:snapshot.record}:{}),...(snapshot.dismissed?{dismissed:true}:{})};
   if(['available','current','ready','paused'].includes(snapshot.phase)){saved.preferences.lastAppUpdateCheck=new Date().toISOString();persist();}
   if(!silent){if(snapshot.phase==='available')toast(`发现新版 v${snapshot.release.version}，可下载安装`);else if(snapshot.phase==='ready')toast(snapshot.record?.kind==='incremental'?'增量更新已就绪，可安装更新':'新版安装包已就绪，可退出并安装');else if(snapshot.phase==='paused')toast('已找到上次下载，可继续下载');else if(snapshot.phase==='current')toast('软件已是最新版本');else toast('软件更新检查未完成：'+cleanError(snapshot.error),true);}
- }catch(err){if(!silent){appUpdate={phase:'error',release:null,received:0,total:null,error:cleanError(err.message),via:null};toast('软件更新检查未完成：'+appUpdate.error,true);}else if(appUpdate.phase==='checking')appUpdate=prev;}
- finally{checkAppUpdate.busy=false;if(route==='settings'||!silent)render();}
+ }catch(err){appUpdate={phase:'error',release:null,received:0,total:null,error:cleanError(err.message),via:null};if(!silent)toast('软件更新检查未完成：'+appUpdate.error,true);}
+ finally{if(route==='settings'||!silent)render();}
 }
 let updateMirrorSave=null,updateMirrorError=null,appUpdateStart=null;
 function saveUpdateMirror(value){
@@ -2275,8 +2148,7 @@ function saveUpdateMirror(value){
 }
 async function downloadAppUpdate(options = {}){
  if(appUpdateStart)return;
- const keepPaused=appUpdate.phase==='paused'&&!options?.forceFull;
- const request={previous:{...appUpdate},waitingSource:true};appUpdateStart=request;appUpdate={...appUpdate,phase:'downloading',incrementalFailed:false,fallbackNotice:false,error:'',...(keepPaused?{}:{received:0,total:null,via:null}),kind:options?.forceFull?'full':appUpdate.kind};render();
+ const request={previous:{...appUpdate},waitingSource:true};appUpdateStart=request;appUpdate={...appUpdate,phase:'downloading',incrementalFailed:false,error:''};render();
  try{
   while(updateMirrorSave){await updateMirrorSave;if(appUpdateStart!==request)return;}
   if(appUpdateStart!==request)return;
@@ -2292,7 +2164,7 @@ async function downloadAppUpdate(options = {}){
 }
 async function stopAppUpdateDownload(pause=false){
  const request=appUpdateStart?.waitingSource?appUpdateStart:null;
- if(request){appUpdateStart=null;appUpdate={...request.previous,phase:pause?(request.previous.phase==='paused'?'paused':'available'):'cancelling',error:''};render();if(pause)return;}
+ if(request){appUpdateStart=null;appUpdate={...request.previous,phase:pause?'paused':'cancelling',error:''};render();if(pause)return;}
  try{
   await (pause?api.pauseAppUpdate():api.cancelAppUpdate());
   if(request&&!appUpdateStart&&appUpdate.phase==='cancelling'){appUpdate={...request.previous,phase:'available',error:''};render();}
@@ -2493,8 +2365,6 @@ document.addEventListener('click',async event=>{
  const el=event.target.closest('[data-action]');if(!el){if(gesture?.released&&event.target===gesture.backdrop&&overlay.firstElementChild===gesture.backdrop)closeOverlay();return;}
  if(Date.now()-draggedAt<250)return;
  const action=el.dataset.action;try{
- if(action==='find-bp-substitutes'){requestBpSubstitutes(el.dataset.role);return;}
- if(action==='apply-bp-substitute'){applyBpSubstitute(el.dataset.role,el.dataset.champion);return;}
  if(action.startsWith('feedback-')){feedbackUI||=createFeedbackUI({overlay,api});await feedbackUI.action(action,el);return;}
  if(action.startsWith('history-')||action==='champion-usage-refresh'||action==='champion-usage-import'){await historyAction(action,el,event.ctrlKey||event.metaKey);return;}
  if(action.startsWith('ongoing-')){await ongoingAction(action,el);return;}
@@ -2774,7 +2644,7 @@ document.addEventListener('click',async event=>{
  else if(action==='app-update-pause')await stopAppUpdateDownload(true);
  else if(action==='app-update-install')await installAppUpdate();
  else if(action==='app-update-open-folder'){if(!api.openAppUpdateFolder)throw Error('请在桌面版打开更新文件夹');try{await api.openAppUpdateFolder();}catch(error){toast(String(error.message||'无法打开更新文件夹').replace(/^Error invoking remote method '[^']+':(?: Error:)?\s*/,''),true);}}
- else if(action==='app-update-delete'){try{await api.deleteAppUpdate();appUpdate={phase:'idle',release:null,received:0,total:null,error:'',via:null,kind:'full',fallbackNotice:false,incrementalFailed:false};render();}catch(err){toast(String(err.message||'清理未完成').replace(/^Error invoking remote method '[^']+':(?: Error:)?\s*/,''),true);}}
+ else if(action==='app-update-delete'){try{await api.deleteAppUpdate();appUpdate={phase:'idle',release:null,received:0,total:null,error:'',via:null};render();}catch(err){toast(err.message,true);}}
  else if(action==='app-update-dismiss'){saved.preferences.dismissedAppVersion=appUpdate.release?.tag;await persist();appUpdate={phase:'current',dismissed:true,release:appUpdate.release,received:0,total:null,error:'',via:null};render();}
 else if(action==='app-update-mirror-preset'){await saveUpdateMirror(String(el.dataset.url||''));render();}
 else if(action==='app-update-mirror-clear'){await saveUpdateMirror('');render();}
@@ -2840,9 +2710,9 @@ document.addEventListener('change',event=>{
   else{const next=changeCompanionPlan(data,buildSelection(),field,el.value);Object.assign(buildView,next);renderBuild();}
  }catch(error){toast(error.message,true);if(el.dataset.runeSurface==='companion')render();else renderBuild();}
 },true);
-function positionFitTooltip(event){const number=event.target.closest?.('.lineup-fit-number'),tip=number?.querySelector('.lineup-fit-hover');if(!tip||dismissedFitTooltip===number)return;dismissedFitTooltip=null;for(const open of document.querySelectorAll('.lineup-fit-hover:popover-open'))if(open!==tip)open.hidePopover();if(tip.matches(':popover-open'))return;tip.showPopover();const bounds=number.getBoundingClientRect(),width=tip.offsetWidth||230,height=tip.offsetHeight||230;tip.style.left=Math.max(8,Math.min(innerWidth-width-8,bounds.right-width))+'px';tip.style.top=Math.max(8,Math.min(innerHeight-height-8,bounds.bottom+6))+'px';}
+function positionFitTooltip(event){const number=event.target.closest?.('.lineup-fit-number'),tip=number?.querySelector('.lineup-fit-hover');if(!tip||dismissedFitTooltip===number)return;dismissedFitTooltip=null;for(const open of document.querySelectorAll('.lineup-fit-hover:popover-open'))if(open!==tip)open.hidePopover();if(!tip.matches(':popover-open'))tip.showPopover();const bounds=number.getBoundingClientRect(),width=tip.offsetWidth||230,height=tip.offsetHeight||230;tip.style.left=Math.max(8,Math.min(innerWidth-width-8,bounds.right-width))+'px';tip.style.top=Math.max(8,Math.min(innerHeight-height-8,bounds.bottom+6))+'px';}
 let dismissedFitTooltip=null;
-document.addEventListener('pointerover',positionFitTooltip);document.addEventListener('focusin',positionFitTooltip);
+document.addEventListener('pointerover',positionFitTooltip);document.addEventListener('pointermove',positionFitTooltip);document.addEventListener('focusin',positionFitTooltip);
 function hideFitTooltip(event){const number=event.target.closest?.('.lineup-fit-number');if(number&&!number.contains(event.relatedTarget)){if(dismissedFitTooltip===number)dismissedFitTooltip=null;number.querySelector('.lineup-fit-hover')?.hidePopover();}}
 document.addEventListener('pointerout',hideFitTooltip);document.addEventListener('focusout',hideFitTooltip);
 document.addEventListener('keydown',event=>{
@@ -2856,8 +2726,7 @@ document.addEventListener('input',event=>{referenceActions.handleReferenceInput(
 document.addEventListener('error',event=>{const img=event.target;if(img.tagName!=='IMG')return;if(img.dataset.fallback){const url=img.dataset.fallback;delete img.dataset.fallback;img.src=url;}else{img.style.visibility='hidden';}},true);
 window.addEventListener('unhandledrejection',event=>{toast(event.reason?.message||'操作失败，请重试',true);event.preventDefault();});
 let stopDataUpdates;
-function clearAppTimers(){for(const timer of [ongoingPaint,autoRecommendTimer,toastTimer,externalStateTimer,roomShareTimer,roomQuietTimer])clearTimeout(timer);ongoingPaint=null;}
-window.addEventListener('pagehide',()=>{if(appUpdateStart?.waitingSource)appUpdateStart=null;if(typeof clearAppTimers==='function')clearAppTimers();stopDataUpdates?.();dataState.dispose();});
+window.addEventListener('pagehide',()=>{if(appUpdateStart?.waitingSource)appUpdateStart=null;stopDataUpdates?.();dataState.dispose();});
 try{api.onHexRound?.(acceptHexRound);api.onHexScanResult?.(res=>{if(res?.slots?.length)render();});stopDataUpdates=api.onData?.(acceptSharedData);boot=await api.bootstrap();if(boot.appUpdate)appUpdate={...boot.appUpdate,incrementalFailed:Boolean(boot.appUpdate.incrementalFailed)};saved=boot.state;try{dataState.bootstrap({data:boot.data,revision:boot.dataRevision||0});}finally{boot.data=null;}savedBase=structuredClone(saved);stateRevision=boot.stateRevision||0;stateRecovery=saved.recovery||null;
  history.state.streamer=saved.preferences.ongoing?.streamer===true;
  ongoing.configure(saved.preferences.ongoing||{}).catch(()=>{});

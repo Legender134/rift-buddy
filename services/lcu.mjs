@@ -52,13 +52,11 @@ export function parseLockfile(content) {
  return {port,password:parts[3]};
 }
 export function parseCommandLine(cmd) {
- const text=String(cmd);
- const portStr=text.match(/--app-port=(\d+)/)?.[1];
- const password=text.match(/--remoting-auth-token=([^\s"]+)/)?.[1];
- const port=Number(portStr);
- if(!portStr||!password||port>65535||port<1)return null;
- const region=text.match(/--region=([\w-]+)/i)?.[1],rsoPlatformId=text.match(/--rso[_-]platform[_-]id=([\w-]+)/i)?.[1],riotClientPort=Number(text.match(/--riotclient-app-port=(\d+)/)?.[1]),riotClientAuthToken=text.match(/--riotclient-auth-token=([^\s"]+)/)?.[1];
- return {port,password,...(region?{region}:{}),...(rsoPlatformId?{rsoPlatformId}:{}),...(riotClientPort>0&&riotClientPort<=65535&&riotClientAuthToken?{riotClientPort,riotClientAuthToken}:{})};
+ const port=String(cmd).match(/--app-port=(\d+)/)?.[1];
+ const password=String(cmd).match(/--remoting-auth-token=([^\s"]+)/)?.[1];
+ if(!port||!password||Number(port)>65535||Number(port)<1)return null;
+ const region=String(cmd).match(/--region=([\w-]+)/i)?.[1],rsoPlatformId=String(cmd).match(/--rso[_-]platform[_-]id=([\w-]+)/i)?.[1],riotClientPort=Number(String(cmd).match(/--riotclient-app-port=(\d+)/)?.[1]),riotClientAuthToken=String(cmd).match(/--riotclient-auth-token=([^\s"]+)/)?.[1];
+ return {port:Number(port),password,...(region?{region}:{}),...(rsoPlatformId?{rsoPlatformId}:{}),...(riotClientPort>0&&riotClientPort<=65535&&riotClientAuthToken?{riotClientPort,riotClientAuthToken}:{})};
 }
 export async function discoverClient(installPath='',{includeRegion=false,reuseSnapshot=false}={}) {
  // A recent successful status read already verified this loopback connection.
@@ -99,24 +97,20 @@ export function lcuRequest(auth,route,method='GET',body,{signal}={}) {
    else if(transport&&route==='/lol-gameflow/v1/gameflow-phase'&&!(responseStatus>=400))error.transport=true;
    return error;
   };
-  let settled=false;
-  const finish=(err,val)=>{if(settled)return;settled=true;if(err)reject(err);else resolve(val);};
   const request=https.request({hostname:'127.0.0.1',port:auth.port,path:route,method,agent:lcuAgent,...(signal?{signal}:{}),
    // The League client exposes a self-signed loopback certificate. This exception is scoped to this socket only.
    rejectUnauthorized:false,auth:`riot:${auth.password}`,timeout:4500,
    headers:{Accept:'application/json',...(payload?{'Content-Type':'application/json','Content-Length':Buffer.byteLength(payload)}:{})}},res=>{
     const chunks=[];let size=0;responseStatus=res.statusCode;
-    res.on('error',()=>finish(cancelled()?signal.reason:readError('客户端读取已中断',true)));
-    res.on('aborted',()=>finish(cancelled()?signal.reason:readError('客户端读取已中断',true)));
-    res.on('data',chunk=>{if(settled)return;if(cancelled()){finish(signal.reason);return;}size+=chunk.length;if(size>2_000_000){finish(readError('客户端响应过大'));res.destroy?.();request.destroy();return;}chunks.push(chunk);});
-    res.on('end',()=>{if(settled)return;if(cancelled()){finish(signal.reason);return;}const raw=Buffer.concat(chunks).toString('utf8');let value;try{value=raw?JSON.parse(raw):null;}catch{return finish(readError('客户端返回格式异常'));}
-     if(res.statusCode>=400){const error=new Error(res.statusCode===404?'当前没有可读取的选人信息':res.statusCode===401?'客户端连接已变化，请重新连接':`客户端暂未接受操作（${res.statusCode}）`);error.status=res.statusCode;return finish(error);}
-     finish(null,value);
+    res.on('error',()=>reject(cancelled()?signal.reason:readError('客户端读取已中断',true)));
+    res.on('data',chunk=>{if(cancelled()){reject(signal.reason);return;}size+=chunk.length;if(size>2_000_000){reject(readError('客户端响应过大'));request.destroy();return;}chunks.push(chunk);});
+    res.on('end',()=>{if(cancelled()){reject(signal.reason);return;}const raw=Buffer.concat(chunks).toString('utf8');let value;try{value=raw?JSON.parse(raw):null;}catch{return reject(readError('客户端返回格式异常'));}
+     if(res.statusCode>=400){const error=new Error(res.statusCode===404?'当前没有可读取的选人信息':res.statusCode===401?'客户端连接已变化，请重新连接':`客户端暂未接受操作（${res.statusCode}）`);error.status=res.statusCode;return reject(error);}
+     resolve(value);
     });
-    res.on('close',()=>finish(cancelled()?signal.reason:readError('客户端读取已中断',true)));
    });
   request.on('timeout',()=>request.destroy(new Error('客户端连接超时')));
-  request.on('error',()=>finish(cancelled()?signal.reason:readError('未能连接客户端，请确认游戏已登录到大厅',true)));
+  request.on('error',()=>reject(cancelled()?signal.reason:readError('未能连接客户端，请确认游戏已登录到大厅',true)));
   if(payload)request.write(payload);request.end();
  }).catch(error=>{
   if(cancelled()&&error===signal.reason)throw error;

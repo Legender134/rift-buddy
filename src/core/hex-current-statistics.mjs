@@ -10,79 +10,57 @@ const metadata={
 const matchesCurrent=data=>data?.patch===snapshot.patch&&isReadableHexData(data);
 
 function liveMayhemHeroStats(data){
- const hexBuilds=data?.hexBuilds;
- if(!isReadableHexData(data)||!Array.isArray(data.champions)||!hexBuilds||typeof hexBuilds!=='object')return null;
+ if(!isReadableHexData(data)||!Array.isArray(data.champions)||!data.hexBuilds)return null;
  const rows=[];
  let latestDate='';
- for(let i=0;i<data.champions.length;i++){
-  const hero=data.champions[i];
-  const stats=validHexAugmentStats(hexBuilds[hero.id]?.augmentStats,hero.id,data.patch);
+ for(const hero of data.champions){
+  const stats=validHexAugmentStats(data.hexBuilds[hero.id]?.augmentStats,hero.id,data.patch);
   if(!stats)continue;
-  let weightSum=0,weightedWins=0;
-  for(let j=0;j<stats.rows.length;j++){
-   const r=stats.rows[j];
-   if(r.games>0&&typeof r.baselineWinRate==='number'){
-    weightSum+=r.games;
-    weightedWins+=r.baselineWinRate*r.games;
-   }
-  }
+  const active=stats.rows.filter(r=>r.games>0&&typeof r.baselineWinRate==='number');
+  if(!active.length)continue;
+  const weightSum=active.reduce((sum,r)=>sum+r.games,0);
   if(!weightSum)continue;
-  const winRate=weightedWins/weightSum/100;
+  const winRate=active.reduce((sum,r)=>sum+r.baselineWinRate*r.games,0)/weightSum/100;
   const date=stats.fetchedAt.slice(0,10);
   if(date>latestDate)latestDate=date;
   rows.push({hero:hero.id,winRate:Math.round(winRate*10000)/10000,samples:null,date});
  }
- return rows.length?{
+ if(!rows.length)return null;
+ return {
   patch:data.patch,source:'Mayhem:Meta',sourceUrl:'https://mayhemmeta.com',licenseUrl:'https://mayhemmeta.com',
   regionScope:'全球统计',windowStart:latestDate,windowEndExclusive:latestDate,validMatches:null,
   attribution:'海克斯大乱斗统计：Mayhem:Meta（全球当前版本英雄基准胜率）。',rows,
- }:null;
+ };
 }
 
 function liveMayhemAugmentStats(data){
- const hexBuilds=data?.hexBuilds;
- if(!isReadableHexData(data)||!Array.isArray(data.champions)||!Array.isArray(data.augments)||!hexBuilds||typeof hexBuilds!=='object')return null;
- const catalog=new Map();
- for(let i=0;i<data.augments.length;i++){
-  const a=data.augments[i];
-  if(a)catalog.set(a.id,a);
- }
+ if(!isReadableHexData(data)||!Array.isArray(data.champions)||!Array.isArray(data.augments)||!data.hexBuilds)return null;
+ const catalog=new Map(data.augments.map(a=>[a.id,a]));
  const totals=new Map();
  const coveredHeroes=new Set();
  let latestFetched='',totalPicks=0;
- for(let i=0;i<data.champions.length;i++){
-  const hero=data.champions[i];
-  const stats=validHexAugmentStats(hexBuilds[hero.id]?.augmentStats,hero.id,data.patch);
+ for(const hero of data.champions){
+  const stats=validHexAugmentStats(data.hexBuilds[hero.id]?.augmentStats,hero.id,data.patch);
   if(!stats)continue;
-  let heroHasRow=false;
-  for(let j=0;j<stats.rows.length;j++){
-   const row=stats.rows[j];
+  for(const row of stats.rows){
    if(row.withheld||row.games<=0||typeof row.winRate!=='number')continue;
    const aug=catalog.get(row.id);
    if(!aug||aug.catalogEnabled===false)continue;
-   heroHasRow=true;
+   coveredHeroes.add(hero.id);
+   if(stats.fetchedAt>latestFetched)latestFetched=stats.fetchedAt;
    totalPicks+=row.games;
-   let prev=totals.get(row.id);
-   if(!prev){
-    prev={id:row.id,name:aug.name,rarity:row.rarity.toLowerCase(),games:0,wins:0,heroCount:0};
-    totals.set(row.id,prev);
-   }
+   const prev=totals.get(row.id)||{id:row.id,name:aug.name,rarity:row.rarity.toLowerCase(),games:0,wins:0,heroCount:0};
    prev.games+=row.games;
    prev.wins+=row.games*(row.winRate/100);
    prev.heroCount+=1;
-  }
-  if(heroHasRow){
-   coveredHeroes.add(hero.id);
-   if(stats.fetchedAt>latestFetched)latestFetched=stats.fetchedAt;
+   totals.set(row.id,prev);
   }
  }
  if(!totals.size||!totalPicks)return null;
- const rows=[];
- for(const r of totals.values()){
-  if(r.games<40)continue;
-  rows.push({...r,wins:Math.round(r.wins),winRate:Math.round((r.wins/r.games)*10000)/10000,holdingShare:Math.round((r.games/totalPicks)*100000)/100000});
- }
- rows.sort((a,b)=>b.winRate-a.winRate||b.games-a.games||a.id-b.id);
+ const rows=[...totals.values()]
+  .filter(r=>r.games>=40)
+  .map(r=>({...r,wins:Math.round(r.wins),winRate:Math.round((r.wins/r.games)*10000)/10000,holdingShare:Math.round((r.games/totalPicks)*100000)/100000}))
+  .sort((a,b)=>b.winRate-a.winRate||b.games-a.games||a.id-b.id);
  if(!rows.length)return null;
  return {
   patch:data.patch,source:'Mayhem:Meta',sourceUrl:'https://mayhemmeta.com',licenseUrl:'https://mayhemmeta.com',

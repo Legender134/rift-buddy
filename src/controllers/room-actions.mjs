@@ -129,8 +129,8 @@ export function createRoomActionHandler(ctx) {
         s.roomError = roomErrorMessage(error);
       } finally {
         s.roomBusy = false;
-        ctx.render();
       }
+      ctx.render();
       return true;
     }
     if (action === 'room-scan') {
@@ -183,25 +183,19 @@ export function createRoomActionHandler(ctx) {
         s.roomError = roomErrorMessage(error);
       } finally {
         s.roomBusy = false;
-        ctx.render();
       }
+      ctx.render();
       return true;
     }
     if (action === 'room-leave') {
       if (!api.roomLeave) throw Error('局域网房间请在桌面版使用');
-      try {
-        ctx.applyRoomSnapshot(await api.roomLeave());
-        s.roomScanResults = null;
-        s.roomError = '';
-        s.roomShareSig = '';
-        s.roomShareWarned = false;
-        ctx.toast('已离开房间');
-      } catch (error) {
-        s.roomError = roomErrorMessage(error);
-        ctx.toast(s.roomError, true);
-      } finally {
-        ctx.render();
-      }
+      ctx.applyRoomSnapshot(await api.roomLeave());
+      s.roomScanResults = null;
+      s.roomError = '';
+      s.roomShareSig = '';
+      s.roomShareWarned = false;
+      ctx.render();
+      ctx.toast('已离开房间');
       return true;
     }
     if (action === 'room-transport') {
@@ -235,8 +229,8 @@ export function createRoomActionHandler(ctx) {
         s.roomError = roomErrorMessage(error);
       } finally {
         s.roomBusy = false;
-        ctx.render();
       }
+      ctx.render();
       return true;
     }
     if (action === 'propose-result') {
