@@ -9,12 +9,19 @@ const complete=()=>({complete:true,steps:Object.fromEntries(['hover','runes','sp
 function ready(options){const ledger=createPreparationLedger(options);ledger.observe(client());return ledger;}
 
 test('lane-claim intent reaches both windows before the hover, remains replayable and clears on a full preparation',()=>{
- const ledger=ready(),value={...selection(),preselectOnly:true};
+ const ledger=ready(),value={...selection(),preselectOnly:true,claimPosition:true};
  const started=ledger.begin('selection',{value,selection:{id:'Ashe',role:'bottom',mode:'rift'},context:value.context});
  assert.deepEqual(started.event.positionClaim,{...context(),championId:22,role:'bottom',pending:true});
  const done=ledger.finish(started.token,{result:{complete:true,preselectOnly:true,steps:{hover:{status:'done'},runes:{status:'skipped'},spells:{status:'skipped'},items:{status:'skipped'}}}});
  assert.equal(done.value.preselectOnly,true);assert.equal(ledger.snapshot().events.at(-1).value.preselectOnly,true);
  const full=ledger.begin('selection',{value:{...value,preselectOnly:false},context:value.context});assert.equal(full.event.positionClaim,null);
+});
+
+test('ordinary hero preselection never generates a lane-claim state',()=>{
+ const ledger=ready(),value={...selection(),preselectOnly:true};
+ const started=ledger.begin('selection',{value,context:value.context});
+ assert.equal(started.event.positionClaim,null);
+ assert.deepEqual(started.event.affects,['hover']);
 });
 
 test('snapshot starts unknown, retains only a known current game and cell, and never stores client credentials',()=>{

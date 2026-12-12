@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import {recommendationDraft,comparisonDraft,companionRosterDraft,clientRecommendationDraft} from '../src/core/draft-intents.mjs';
 import {createSlots,recommend,mergeClientSession} from '../src/core/recommend.mjs';
-import {draftTargets} from '../src/core/draft.mjs';
+import {assignClientChampion,draftTargets,restorePlayerPosition,unassignedPublicPicks} from '../src/core/draft.mjs';
 import {recommendationKey} from '../src/core/preparation.mjs';
 
 const data=JSON.parse(await fs.readFile(new URL('../data/game.json',import.meta.url),'utf8'));
@@ -19,6 +19,40 @@ test('the sidebar display binds a public hover for dragging without admitting it
  assert.deepEqual(canonical,before);
  const duplicate=companionRosterDraft(canonical,{...client,myTeam:[...client.myTeam,{...client.myTeam[0]}]},data.champions);
  assert(!Number.isInteger(duplicate.find(s=>s.role==='bottom').clientCellId),'Ambiguous public ownership cannot authorize a position change');
+});
+
+test('client sync, the sidebar and search agree on incomplete picks when eligibility changes',()=>{
+ const canonical=slots(),current=session();
+ current.myTeam[0]={...current.myTeam[0],championId:key('Ashe')};
+ current.myTeam[1]={...current.myTeam[1],championId:key('Ahri')};
+ current.actions=[[{type:'pick',actorCellId:0,championId:key('Ashe'),completed:true},
+  {type:'pick',actorCellId:1,championId:key('Ahri'),completed:false}]];
+ const merged=mergeClientSession(canonical,current,data.champions).slots;
+ const available=companionRosterDraft(merged,current,data.champions);
+ assert.equal(available.find(s=>s.role==='mid').champion,'Ahri');
+ assert.equal(available.find(s=>s.role==='mid').locked,false);
+ assert.equal(available.find(s=>s.role==='bottom').locked,true);
+ const banned={...current,actions:[...current.actions,[{type:'ban',actorCellId:5,championId:key('Ahri'),completed:true}]]};
+ const resynced=mergeClientSession(merged,banned,data.champions).slots;
+ for(const board of [resynced,companionRosterDraft(merged,banned,data.champions),companionRosterDraft(resynced,banned,data.champions),
+  clientRecommendationDraft(resynced,banned,data.champions,{includePreselected:true}).slots]){
+  assert.equal(board.find(s=>s.role==='mid').champion,null);
+  assert.equal(board.find(s=>s.role==='mid').locked,false);
+  assert.equal(board.find(s=>s.role==='bottom').champion,'Ashe');
+  assert.equal(board.find(s=>s.role==='bottom').locked,true);
+ }
+ assert.deepEqual(unassignedPublicPicks(resynced,banned,data.champions),[]);
+ const position={role:'mid',cellId:1},selectingLocal={...current,localPlayerCellId:1};
+ const restored=restorePlayerPosition(canonical,selectingLocal,data.champions,position);
+ assert.equal(restored.find(s=>s.role==='mid').champion,'Ahri');
+ assert.equal(restored.find(s=>s.role==='mid').locked,false);
+ assert.equal(restorePlayerPosition(canonical,{...banned,localPlayerCellId:1},data.champions,position),canonical);
+ const pending=unassignedPublicPicks(canonical,selectingLocal,data.champions).find(p=>p.local);
+ assert.equal(assignClientChampion(canonical,pending,position.role).find(s=>s.role==='mid').locked,false);
+ const eligibleByRole={mid:[]};
+ const ineligible=mergeClientSession(merged,selectingLocal,data.champions,{eligibleByRole}).slots;
+ assert.equal(ineligible.find(s=>s.role==='mid').champion,null);
+ assert.equal(companionRosterDraft(merged,selectingLocal,data.champions,{eligibleByRole}).find(s=>s.role==='mid').champion,null);
 });
 const input=temporary=>({slots:temporary,champions:data.champions,scope:'party',style:'fun',limit:3,poolMode:'only',pool:['Vi','JarvanIV','Amumu','Sejuani']});
 
@@ -159,13 +193,38 @@ test('duplicate, banned, unavailable and opposing public intents cannot enter th
   [session(),{disabled:[key('Ashe')]}],
   [session(),{eligibleByRole:{bottom:['Jinx']}}],
   [session(),{eligibleByRole:{bottom:[]}}],
-  [{...session(),theirTeam:[{cellId:5,championId:key('Ashe')}]},{}],
+  [{...session(),theirTeam:[{cellId:5,championId:key('Ashe'),pickState:'locked'}]},{}],
   [{...session(),myTeam:[...session().myTeam,{cellId:2,championId:key('Ashe')}]},{}],
  ])assert.equal(recommendationDraft(canonical,current,data.champions,options).find(s=>s.role==='bottom').champion,null);
+ for(const [allowDuplicatePicks,pickState] of [[false,'selecting'],[true,'locked']]){
+  const current={...session(),allowDuplicatePicks,theirTeam:[{cellId:5,championId:key('Ashe'),pickState}]};
+  assert.equal(recommendationDraft(canonical,current,data.champions).find(s=>s.role==='bottom').champion,'Ashe');
+ }
  const enemyOnly={...session(),myTeam:[],theirTeam:[player(5,'Ashe','BOTTOM')]};
  assert.deepEqual(recommendationDraft(canonical,enemyOnly,data.champions),canonical);
  const ambiguous={...session(),myTeam:[player(0,'Ashe','MIDDLE'),player(1,'Ahri','MIDDLE')]};
  assert.deepEqual(recommendationDraft(canonical,ambiguous,data.champions),canonical);
+});
+
+test('an invalid preselection is removed from both the search board and its normalized public context',()=>{
+ const canonical=slots(),live=session(),options={includePreselected:true};
+ const accepted=clientRecommendationDraft(canonical,live,data.champions,options);
+ assert.equal(accepted.slots.find(s=>s.role==='bottom').champion,'Ashe');
+ for(const [blocked,extra] of [
+  [{...live,actions:[{actorCellId:5,type:'ban',championId:key('Ashe'),completed:true}]},{}],
+  [{...live,theirTeam:[{cellId:5,championId:key('Ashe'),pickState:'locked'}]},{}],
+  [live,{eligibleByRole:{bottom:['Jinx'],mid:[]}}],
+ ]){
+  const released=clientRecommendationDraft(accepted.slots,blocked,data.champions,{...options,...extra});
+  assert.equal(released.slots.find(s=>s.role==='bottom').champion,null);
+  assert.equal(released.slots.find(s=>s.role==='bottom').clientCellId,undefined);
+  assert.ok(draftTargets(released.slots,'party').includes('bottom'));
+  assert.equal(released.session.myTeam.find(s=>s.cellId===0).championId,0);
+  assert.equal(released.slots.find(s=>s.role==='mid').champion,'Ahri','Local eligibility does not affect a teammate hover');
+  const reread=clientRecommendationDraft(released.slots,released.session,data.champions,{...options,...extra});
+  assert.deepEqual(reread.slots,released.slots);
+ }
+ assert.deepEqual(clientRecommendationDraft(accepted.slots,null,data.champions,options).slots,canonical);
 });
 
 test('cleared, changed or newly invalid hovers expire without mutating canonical slots or becoming locks',()=>{

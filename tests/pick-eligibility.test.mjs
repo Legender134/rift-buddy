@@ -3,7 +3,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import {clientSnapshot,sanitizeSession} from '../services/lcu.mjs';
 import {normalizeChampionIds,pickEligibilityContext,localPickEligibility} from '../src/core/pick-eligibility.mjs';
-import {createSlots,recommend} from '../src/core/recommend.mjs';
+import {createSlots,mergeClientSession,recommend} from '../src/core/recommend.mjs';
+import {recommendationConditionsKey} from '../src/core/recommendation-input.mjs';
+import {confirmedDraftBans} from '../src/core/ranked-draft.mjs';
+import {localChampionFamiliarity} from '../src/core/recommendation-familiarity.mjs';
 import {recommendationKey} from '../src/core/preparation.mjs';
 import {restoreTeamFavorite} from '../src/core/team-favorites.mjs';
 import {restorePlayerPosition,reconcileClientDraft} from '../src/core/draft.mjs';
@@ -72,7 +75,7 @@ test('locked local picks survive pickable lists that omit already selected heroe
  const slots=board();Object.assign(slots[2],{champion:'Lux',locked:true});
  const rows=recommend(input({slots,eligibleByRole:{mid:[]},confirmedPick:{role:'mid',champion:'Lux'}}));assert.ok(rows.length);assert.ok(rows.every(r=>r.slots[2].champion==='Lux'));
  assert.throws(()=>recommend(input({slots,eligibleByRole:{mid:[]}})),/不在本机当前可选范围/,'A hypothetical locked pick cannot bypass the known local list');
- const session=sanitizeSession({...raw,myTeam:raw.myTeam.map(p=>p.cellId===1?{...p,championId:key('Lux')}:p)}),state=localPickEligibility(available(session),slots,champions,{now:time});assert.deepEqual(state.confirmedPick,{role:'mid',champion:'Lux'});
+ const session=sanitizeSession({...raw,myTeam:raw.myTeam.map(p=>p.cellId===1?{...p,championId:key('Lux'),pickState:'locked'}:p)}),state=localPickEligibility(available(session),slots,champions,{now:time});assert.deepEqual(state.confirmedPick,{role:'mid',champion:'Lux'});
  const favorite={scope:'party',slots,configurations:[]};assert.equal(restoreTeamFavorite(favorite,slots,champions,session,{eligibleByRole:{mid:[]},confirmedPick:state.confirmedPick}).loadedMembers,1);
 });
 test('manual local cell binding wins over declared lane without restricting friends',()=>{
@@ -97,6 +100,33 @@ test('unknown-position party does not guess account ownership; unknown-position 
  const solo=localPickEligibility(client,board(),champions,{scope:'solo',now:time});assert.equal(Object.keys(solo.eligibleByRole).length,5);
  const rows=recommend(input({scope:'solo',eligibleByRole:solo.eligibleByRole}));assert.ok(rows.length);assert.ok(rows.every(r=>r.slots.find(s=>s.role===r.soloRole).champion==='Ahri'));
 });
+test('an explicit mid declaration never gives the local hero pool or preferences to the teammate who actually occupies mid',()=>{
+ const playerPosition={role:'mid',cellId:1},settings={playerPosition,now:time};
+ const planned=board().map(s=>s.role==='mid'?{...s,champion:'Lux',automaticPosition:true}:s);
+ const open=sanitizeSession({...raw,myTeam:[{cellId:1,championId:0,assignedPosition:''}]});
+ assert.deepEqual(localPickEligibility(available(open),planned,champions,settings).eligibleByRole,{mid:['Ahri']});
+ const session=sanitizeSession({...raw,myTeam:[
+  {cellId:1,championId:key('Ezreal'),assignedPosition:'BOTTOM',pickState:'locked'},
+  {cellId:2,championId:key('Ahri'),assignedPosition:'MIDDLE',pickState:'locked'},
+ ]});
+ const {slots,positionConflict}=mergeClientSession(planned,session,champions,{playerPosition});
+ assert.equal(positionConflict,'mid');
+ assert.deepEqual(slots.filter(s=>Number.isInteger(s.clientCellId)).map(s=>[s.role,s.champion,s.clientCellId]),[['mid','Ahri',2],['bottom','Ezreal',1]]);
+ const client=available(session,{pickable:[key('Jinx')]}),eligibility=localPickEligibility(client,slots,champions,settings);
+ assert.deepEqual(eligibility.eligibleByRole,{bottom:['Jinx']});
+ assert.deepEqual(eligibility.confirmedPick,{role:'bottom',champion:'Ezreal'});
+ assert.match(eligibility.message,/重新确认分路/);
+ for(const scope of ['party','solo']){
+  const familiarity=localChampionFamiliarity({client,slots,scope,ownRole:playerPosition.role,playerPosition,summary:{session:'local-test',status:'ready',usage:{sampled:1,counts:{Jinx:1}}}});
+  assert.deepEqual(Object.keys(familiarity),['bottom']);
+ }
+ assert.doesNotThrow(()=>recommend(input({slots,clientSession:session,eligibleByRole:eligibility.eligibleByRole,confirmedPick:eligibility.confirmedPick,playerPosition})));
+ const accepted=mergeClientSession(planned,{...session,myTeam:session.myTeam.slice(0,1)},champions,{playerPosition}).slots;
+ assert.equal(accepted.find(s=>s.role==='mid').clientCellId,1);
+ const traded=mergeClientSession(accepted,{...session,myTeam:[{...session.myTeam[0],championId:key('Jinx')}]},champions,{playerPosition});
+ assert.equal(traded.slots.find(s=>s.role==='mid').champion,'Jinx');
+ assert.equal(traded.slots.find(s=>s.role==='mid').manualPosition,true);
+});
 test('stale, disconnected, other-cell and other-draft lists become explicit manual fallback',()=>{
  for(const client of [{...available(),connected:false},available(undefined,{receivedAt:new Date(time-16000).toISOString()}),available(undefined,{localPlayerCellId:2}),available(undefined,{context:'another draft'})]){
   const state=localPickEligibility(client,board(),champions,{now:time});assert.deepEqual(state.eligibleByRole,{});assert.notEqual(state.status,'checked');
@@ -108,6 +138,24 @@ test('eligibility changes invalidate accepted results while refresh timestamps a
  assert.equal(recommendationKey(first),recommendationKey(refreshed));assert.notEqual(recommendationKey(first),recommendationKey(changed));
  assert.notEqual(recommendationKey(first),recommendationKey({...first,publicBans:['Ahri']}));
 });
+test('valid completed bans union with both public lists, while pending bans and timers retain all search identities',()=>{
+ const ban=(championId,completed,actorCellId=1)=>({type:'ban',championId,completed,actorCellId});
+ const session={...raw,bans:{myTeamBans:[key('Lux'),0],theirTeamBans:[String(key('Vi')),key('Lux'),true]},actions:[[ban(key('Ahri'),true),ban(key('Ashe'),false),ban(key('Jinx'),true,-1),ban(1.5,true)]]};
+ const expected=[key('Ahri'),key('Lux'),key('Vi')].sort((a,b)=>a-b);
+ assert.deepEqual(confirmedDraftBans(session),expected);
+ assert.deepEqual(confirmedDraftBans(sanitizeSession(session)),expected);
+ assert.deepEqual(confirmedDraftBans({...session,bans:expected}),expected);
+ const pending={...raw,timer:{remainingMs:40},actions:[ban(key('Ahri'),false)]};
+ for(const signature of [pickEligibilityContext,s=>recommendationConditionsKey(input({clientSession:s,includePreselected:true})),s=>recommendationKey(input({clientSession:s}))]){
+  assert.equal(signature(raw),signature(pending));
+  assert.notEqual(signature(pending),signature({...pending,actions:[ban(key('Ahri'),true)]}));
+  const selecting={...raw,allowDuplicatePicks:false,theirTeam:[{cellId:6,championId:key('Ahri'),pickState:'selecting'}]};
+  assert.notEqual(signature(selecting),signature({...selecting,theirTeam:[{...selecting.theirTeam[0],pickState:'locked'}]}));
+ }
+ const live={...raw,actions:[ban(key('Ahri'),true)]};
+ const rows=recommend(input({clientSession:live,pool:['Ahri','Lux','Vi','JarvanIV'],poolMode:'only'}));
+ assert.ok(rows.length&&rows.every(row=>row.slots.every(slot=>slot.champion!=='Ahri')));
+});
 test('public bans and non-mirror enemy picks cannot be bypassed by locked or fully locked boards',()=>{
  for(const restriction of [{publicBans:['Ahri']},{enemy:['Ahri']}])for(const all of [false,true]){
   const slots=board();Object.assign(slots[2],{champion:'Ahri',locked:true});if(all)Object.assign(slots[1],{champion:'Vi',locked:true});
@@ -116,15 +164,27 @@ test('public bans and non-mirror enemy picks cannot be bypassed by locked or ful
  const slots=board();Object.assign(slots[2],{champion:'Ahri',locked:true});assert.ok(recommend(input({slots,visibleEnemies:['Ahri'],enemy:[]})).length);
  assert.ok(recommend(input({slots,excluded:['Ahri']})).length,'Personal exclusions do not erase a pre-existing locked pick');
 });
+test('a contradictory completed ban reports the existing real lock without erasing it',()=>{
+ const session={...raw,myTeam:[{cellId:1,assignedPosition:'MIDDLE',championId:0}],actions:[
+  {actorCellId:1,type:'pick',completed:true,championId:key('Ahri')},
+  {actorCellId:5,type:'ban',completed:true,championId:key('Ahri')},
+ ]};
+ const {slots}=mergeClientSession(board(),session,champions);
+ assert.equal(slots.find(s=>s.role==='mid').champion,'Ahri');
+ assert.throws(()=>recommend(input({slots,clientSession:session})),/阿狸已被本局禁用/);
+ assert.equal(slots.find(s=>s.role==='mid').champion,'Ahri');
+});
 test('an unavailable unlocked target is replaced rather than freezing the whole draft',()=>{
  const slots=board();Object.assign(slots[2],{champion:'Ahri',locked:false});const rows=recommend(input({slots,publicBans:['Ahri']}));assert.ok(rows.every(r=>r.slots[2].champion!=='Ahri'));
 });
 test('favorites skip public bans and non-mirror picks with no incompatible member configurations',()=>{
  const savedSlots=board();Object.assign(savedSlots[2],{champion:'Ahri',locked:true});const favorite={scope:'party',slots:savedSlots,configurations:[{id:'Ahri',role:'mid',mode:'rift'}]};
- for(const session of [{...sanitizeSession(raw),bans:[key('Ahri')]},{...sanitizeSession(raw),allowDuplicatePicks:false,theirTeam:[{cellId:6,championId:key('Ahri')}]}]){
+ for(const session of [{...sanitizeSession(raw),bans:[key('Ahri')]},{...sanitizeSession(raw),actions:[{type:'ban',actorCellId:6,championId:key('Ahri'),completed:true}]},{...sanitizeSession(raw),allowDuplicatePicks:false,theirTeam:[{cellId:6,championId:key('Ahri'),pickState:'locked'}]}]){
   const result=restoreTeamFavorite(favorite,board(),champions,session);assert.equal(result.slots[2].champion,null);assert.equal(result.loadedMembers,0);assert.deepEqual(result.configurations,[]);assert.equal(result.conflicts[0].reason,'unavailable');
  }
- const mirrored=restoreTeamFavorite(favorite,board(),champions,{...sanitizeSession(raw),allowDuplicatePicks:true,theirTeam:[{cellId:6,championId:key('Ahri')}]});assert.equal(mirrored.loadedMembers,1);
+ for(const [allowDuplicatePicks,pickState] of [[true,'locked'],[false,'selecting']]){
+  const available=restoreTeamFavorite(favorite,board(),champions,{...sanitizeSession(raw),allowDuplicatePicks,theirTeam:[{cellId:6,championId:key('Ahri'),pickState}]});assert.equal(available.loadedMembers,1);
+ }
  const own=restoreTeamFavorite(favorite,board(),champions,null,{eligibleByRole:{mid:['Lux']}});assert.equal(own.loadedMembers,0);
 });
 test('loading an old favorite never overwrites a locked friend; explicit unlock permits replacement',()=>{

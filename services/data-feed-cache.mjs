@@ -10,7 +10,7 @@ export async function downloadDataFeed(relative,{limit,fetcher=fetch,signal}={})
  if(!/^\/v1\/(?:patches\/[1-9]\d{0,2}\.[1-9]\d{0,2}\/latest\.json|assets\/[a-f0-9]{64}\.json\.gz)$/.test(relative)||!Number.isSafeInteger(limit)||limit<1||limit>DATA_FEED_MAX_PACKED)throw Error('资料下载地址或限制无效');
  return downloadSignedFeed(relative,{limit,fetcher,signal,label:'资料',replacedCode:'DATA_FEED_REPLACED'});
 }
-export async function createDataFeedCache({root,getData,canActivate=()=>false,restoreAtStartup=false,onChange=()=>{},download=downloadDataFeed,keys=DATA_FEED_KEYS,clock=()=>Date.now(),write=atomicJSON,promote=renameSync}){
+export async function createDataFeedCache({root,getData,canActivate=()=>false,capturePermit=canActivate.capture,restoreAtStartup=false,onChange=()=>{},download=downloadDataFeed,keys=DATA_FEED_KEYS,clock=()=>Date.now(),write=atomicJSON,promote=renameSync}){
  const filename=path.join(root,'data-feed.json'),pendingFile=path.join(root,'data-feed.pending.json'),stage=path.join(root,`data-feed-${process.pid}-${randomUUID()}.stage.json`);let accepted=null,manifest=null,pending=null,pendingPath=null,flight=null,lastAttempt=-Infinity,lastAttemptPatch=null,activeRelease=null,activeSequence=null,activeData=null;
  let status={phase:'idle',checkedAt:null,updatedAt:null,message:''};
  const publish=patch=>{status={...status,...patch};onChange({...status});return {...status};};
@@ -48,6 +48,12 @@ export async function createDataFeedCache({root,getData,canActivate=()=>false,re
  }
  function activate(){
   if(!pending||!manifest||manifest.patch!==getData().patch||!canActivate())return false;
+  const permit=capturePermit?.()||canActivate,candidate=pending;
+  if(permit.refresh)return permit.refresh().then(ok=>ok&&candidate===pending&&permit()&&commit());
+  return commit();
+ }
+ function commit(){
+  if(!pending||!canActivate())return false;
   const current=getData(),bundle=pending,signed=manifest,next={...current};
   try{
    // Validation and source projection may throw. Prepare them before committing
@@ -96,7 +102,7 @@ export async function createDataFeedCache({root,getData,canActivate=()=>false,re
      if(getData()!==preparedFor||getData().patch!==patch)throw Error('资料上下文已变化，下次重新核对');
      promote(stage,pendingFile);accepted=record;manifest=next;pending=bundle;pendingPath=pendingFile;
     }finally{await fs.unlink(stage).catch(()=>{});}
-    if(pending&&!activate())publish({phase:'pending',checkedAt:record.checkedAt,updatedAt:next.publishedAt,message:'新资料已备好，将在空闲时启用'});
+    if(pending&&!await activate())publish({phase:'pending',checkedAt:record.checkedAt,updatedAt:next.publishedAt,message:'新资料已备好，将在空闲时启用'});
     else publish({phase:'ready',checkedAt:record.checkedAt,serverCheckedAt:next.checkedAt||null,updatedAt:next.publishedAt,message:'统计资料已是最新'});
     break;
     }catch(error){if(attempt===0&&error.code==='DATA_FEED_REPLACED')continue;throw error;}}

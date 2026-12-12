@@ -9,6 +9,19 @@ test('compact usage strip shows real counts and precise separate weights with de
  const html=championUsageView(summary,data);assert.match(html,/近 100 场/);assert.match(html,/60 场/);assert.match(html,/51\.00%/);assert.match(html,/34\.00%/);assert.match(html,/value="85"/);assert.match(html,/未玩英雄合计 15%/);assert.match(html,/不是胜率/);assert.ok(!/<details[^>]* open/.test(html));assert.equal(championUsageView({status:'offline'},data),'');
  const loading=championUsageView({...summary,status:'loading',complete:false},data);assert.match(loading,/正在读取 100 \/ 500 场/);assert.match(loading,/<progress/);assert.match(loading,/aria-label="刷新英雄统计" disabled/);
 });
+test('a cached summary shows each refresh batch in the visible header while retaining the last complete counts',()=>{
+ const usage={sampled:500,counts:{Ahri:325,Ashe:175}};
+ for(const scanned of [200,300]){
+  const html=championUsageView({...summary,cached:true,status:'loading',complete:false,scanned,usage},data);
+  const header=html.match(/<header>(.*?)<\/header>/s)[1];
+  assert.ok(header.includes(`本地缓存 · 500 场 · 正在更新 ${scanned} / 500 场`));
+  assert.match(header,/aria-label="刷新英雄统计" disabled/);
+  assert.match(html,/325 场/);assert.match(html,/175 场/);
+  assert.ok(html.includes(`<progress max="500" value="${scanned}"`));
+ }
+ const ready=championUsageView({...summary,scanned:500,usage},data);
+ assert.match(ready,/近 500 场/);assert.doesNotMatch(ready,/本地缓存|正在更新|<progress/);
+});
 test('empty, partial and unidentified histories keep distinct honest states',()=>{
  const empty=championUsageView({...summary,scanned:0,identified:0,usage:{sampled:0,counts:{}}},data);assert.match(empty,/暂无历史场次/);
  const unknown=championUsageView({...summary,identified:0,usage:{sampled:0,counts:{}}},data);assert.match(unknown,/近 100 场 · 可用 0 场/);assert.ok(!unknown.includes('暂无历史场次'));

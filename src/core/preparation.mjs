@@ -1,9 +1,11 @@
+import {recommendationStaticKey} from './recommendation-static.mjs';
 import {validateGuideSelection} from './guide.mjs';
 import {champSelectGameId} from './rune-context.mjs';
 import {effectiveDraftScope} from './draft.mjs';
 import {canonicalFamiliarity} from './recommendation-familiarity.mjs';
 import {canonicalRoomFamiliarity} from './room-familiarity.mjs';
 import {enemyRolesSignature} from './enemy-roles.mjs';
+import {publicDraftTeam,unavailableDraftKeys} from './ranked-draft.mjs';
 import {CONFIGURATION_FIELDS,preparationIdentity,PREPARATION_LIMIT,configurationKey,configurationPatch} from './configuration-key.mjs';
 
 export {preparationIdentity,PREPARATION_LIMIT,CONFIGURATION_FIELDS,configurationKey,configurationPatch};
@@ -101,17 +103,17 @@ export function recommendationKey(input){
  const tracksAllies=['context','solo'].includes(effectiveDraftScope(input.slots||[],input.scope));
  const slots=(input.slots||[]).map(s=>({role:s.role,champion:s.champion,locked:s.locked,party:s.party,...(s.publicIntent?{publicIntent:true}:{}),...(tracksAllies&&Number.isInteger(s.clientCellId)?{clientCellId:s.clientCellId}:{}),...(tracksAllies&&s.manualPosition?{manualPosition:true}:{})})).sort((a,b)=>a.role.localeCompare(b.role));
  const session=input.clientSession;
- const team=players=>(players||[]).map(p=>[p.cellId,Number(p.championId)||0,Number(p.championPickIntent)||0,p.assignedPosition||'']).sort((a,b)=>a[0]-b[0]);
- const publicContext=tracksAllies&&Array.isArray(session?.myTeam)?[session.localPlayerCellId,team(session.myTeam),team(session.theirTeam),session.allowDuplicatePicks,[...(session.bans||[])].sort()]:null;
+ const team=side=>publicDraftTeam(session,side).map(p=>[p.cellId,p.championId,p.pickState,input.includePreselected===true&&side==='myTeam'?Number(p.championPickIntent)||0:0,p.assignedPosition||'']).sort((a,b)=>a[0]-b[0]);
+ const unavailable=unavailableDraftKeys(session);
+ const publicContext=session?[session.gameId||null,unavailable,tracksAllies&&Array.isArray(session.myTeam)?[session.localPlayerCellId,team('myTeam'),team('theirTeam'),session.allowDuplicatePicks]:null]:null;
  // These source fields affect position eligibility and frequency in recommend.
  // Fetch times, item routes and display labels do not affect lineup ranking.
- const sourceSamples=Object.values(input.builds||{}).map(ref=>[ref.champion,ref.role,Number.isFinite(ref.runeSamples)?ref.runeSamples:null]).sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b)));
- const rankedContext=input.rankedDraft?.ranked?[input.rankedDraft.queue,enemyRolesSignature(input.rankedDraft),Object.values(input.builds||{}).filter(ref=>ref.rankedStatistics).map(ref=>[ref.champion,ref.role,ref.patch,ref.region,ref.tier,ref.rankedStatistics,ref.matchups])]:null;
- const sourceRoles=[...new Set((input.sourceRoles||[]).map(ref=>[ref.champion,ref.role].join(':')))].sort();
+ const staticKey=recommendationStaticKey(input);
+ const rankedContext=input.rankedDraft?.ranked?[input.rankedDraft.queue,enemyRolesSignature(input.rankedDraft)]:null;
  // Only supplemental public championId references can differ from the search
  // draft. Pure hovers, our editable pick and timer/identity refreshes cannot
  // cancel a calculation while preselection is off.
  const visible=input.fitSlots||[],raw=input.fitSession,byId=new Map((input.champions||[]).map(c=>[c.id,Number(c.key)]));
  const references=effectiveDraftScope(visible,input.scope)==='context'?(raw?.myTeam||[]).filter(p=>p.cellId!==raw.localPlayerCellId&&p.championId>0&&!session?.myTeam?.some(q=>q.cellId===p.cellId&&q.championId===p.championId)&&!(input.includePreselected!==true&&(raw.actions||[]).flat().some(a=>a.type==='pick'&&a.actorCellId===p.cellId&&a.completed===false))).flatMap(p=>visible.filter(s=>!s.party&&s.champion&&byId.get(s.champion)===Number(p.championId)&&(!Number.isInteger(s.clientCellId)||s.clientCellId===p.cellId)).map(s=>[p.cellId,p.championId,p.assignedPosition||'',s.role,s.champion,!!s.manualPosition,Number.isInteger(s.clientCellId)?s.clientCellId:null])).sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b))):[];
- return JSON.stringify([slots,publicContext,rankedContext,input.scope,input.soloRole,input.ownRole,input.soloChampion,input.style,input.pool,input.poolMode,input.play,input.rolePools,input.excluded,input.publicBans,input.eligibleByRole,input.confirmedPick,input.enemy,input.visibleEnemies,input.publicPicks,input.publicAllies,input.catalogStatus,input.linkReviewContext,input.catalog?.links,input.catalog?.linkReviews,input.version,input.catalogVersion,input.creativePlan?.id,input.catalogChoice,input.includePreselected===true,input.randomSeed||'',sourceSamples,sourceRoles,input.patch,input.buildSource,input.pairStatistics?.revision||input.pairStatistics,canonicalFamiliarity(input.familiarityByRole),canonicalRoomFamiliarity(input.roomFamiliarity),input.familiarityRevision||0,references]);
+ return JSON.stringify([slots,publicContext,rankedContext,input.scope,input.soloRole,input.ownRole,input.soloChampion,input.style,input.pool,input.poolMode,input.play,input.rolePools,input.excluded,input.publicBans,input.eligibleByRole,input.confirmedPick,input.enemy,input.visibleEnemies,input.publicPicks,input.publicAllies,staticKey,input.version,input.catalogVersion,input.creativePlan?.id,input.catalogChoice,input.includePreselected===true,input.randomSeed||'',input.patch,input.buildSource,canonicalFamiliarity(input.familiarityByRole),canonicalRoomFamiliarity(input.roomFamiliarity),input.familiarityRevision||0,references]);
 }

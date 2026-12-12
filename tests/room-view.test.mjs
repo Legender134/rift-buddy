@@ -8,7 +8,7 @@ const snapshot=overrides=>({mode:'host',room:'482913',pin:'123456',host:null,por
  {nick:'队友甲',online:true,share:{lineup:[{role:'top',champion:'Garen'},{role:'jungle',champion:null},{role:'mid',champion:null},{role:'bottom',champion:'Ashe'},{role:'support',champion:null}],pick:{champion:'Garen',role:'top',mode:'rift'},at:Date.parse('2026-10-10T12:00:00Z')},self:false},
 ],...overrides});
 
-test('idle room panel offers create, scan and join with the saved nickname',()=>{
+test('idle room panel offers create, scan and join and keeps the editable file signature local',()=>{
  const html=roomPanel({room:null,nick:'小明',champ});
  assert.match(html,/创建房间/);assert.match(html,/扫描局域网房间/);
  assert.match(html,/id="room-nick" value="小明"/);
@@ -19,7 +19,9 @@ test('idle room panel offers create, scan and join with the saved nickname',()=>
  assert.doesNotMatch(html,/口令 123456/);
  assert.doesNotMatch(html,/本机游戏 ID/);
  const detected=roomPanel({room:null,nick:'小明',detectedNick:'Player11#CN1',champ});
- assert.match(detected,/value="Player11#CN1"[^>]*readonly/);
+ assert.doesNotMatch(detected,/Player11#CN1|id="room-nick"[^>]*readonly/);
+ assert.match(detected,/配置文件署名/);
+ assert.match(detected,/加入房间时会分配随机别名/);
 });
 
 test('scan results fill one invite and an empty scan stays honest',()=>{
@@ -258,4 +260,18 @@ test('an automatic relay room copies the derived pin and admits when nobody else
  assert.doesNotMatch(manual,/口令 123456/);
  const failedLink=roomPanel({room:snapshot({mode:'client',transport:'relay',link:'failed',relayUrl:'wss://room.example.com',auto:true,pin:'654321',members:[{nick:'我',online:true,share:null,self:true}]}),nick:'我',champ});
  assert.match(failedLink,/连续重连失败已停止；可先复制上面的房间码与口令，离开后本组队不再自动重连（重启助手后会重新尝试）。/);
+});
+
+test('RB-02 only stopped manual relay sessions offer retry and stale counts stay hidden',()=>{
+ const panel=opts=>roomPanel({room:snapshot({sessionGen:12,...opts}),champ});
+ for(const mode of ['host','client'])assert.doesNotMatch(panel({mode,transport:'lan'}),/room-reconnect|room-retry-current/);
+ const relay={mode:'client',transport:'relay',auto:false};
+ assert.doesNotMatch(panel({...relay,link:'connected'}),/room-reconnect|room-retry-current/);
+ for(const link of ['reconnecting','failed']){
+  const html=panel({...relay,link});assert.match(html,/在线人数待确认/);assert.doesNotMatch(html,/2 人在线|room-reconnect/);
+  if(link==='failed'){assert.match(html,/room-retry-current/);assert.match(html,/data-session-gen="12"/);}
+  else assert.doesNotMatch(html,/room-retry-current/);
+ }
+ assert.match(panel({...relay,auto:true,link:'connected'}),/room-reconnect/);
+ assert.match(roomPanel({room:null,champ}),/开启自动/);
 });

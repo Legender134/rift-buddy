@@ -69,8 +69,8 @@ test('Hex HUD coalesces scroll events and sends regions only for changed bounds 
   assert.equal(f.reports[2][1].layoutVersion, 8);
 });
 
-test('Hex scan displays percentage-point deltas and preserves the weak-card warning alongside reroll evidence', async () => {
-  const {formatHexPoints} = await import('../src/core/hex-augment-tiers.mjs');
+test('Hex scan shows measured differences and suppresses stale group actions for incomplete recognition', async () => {
+  const {formatHexPoints, HEX_NO_CLEAR_CHOICE} = await import('../src/core/hex-augment-tiers.mjs');
   let render;
   const root = {innerHTML: '', addEventListener() {}};
   const source = (await readSource('hex-scan.mjs')).replace(/^import .+\r?\n/gm, '');
@@ -86,21 +86,31 @@ test('Hex scan displays percentage-point deltas and preserves the weak-card warn
   const cards = slots.map(({id}) => ({
     id, name: '强化 ' + id, winRate: 55, delta: 5, games: 100, conflicts: ['机制冲突'], synergies: [], tier: 'C'
   }));
-  const verdict = {
-    cards, rerollSuggested: true,
-    rerollAdvice: {shouldReroll: true, allConflict: true, evDelta: 1.5, upgradeChance: 0.83, poolSize: 6, label: '等权估算'}
-  };
+  const verdict = {cards, bestId:null, rerollSuggested:true};
   render({slots, verdict});
   assert.match(root.innerHTML, /55\.0%.*\(\+5\.0 点\)/u);
   assert.match(root.innerHTML, /较英雄基准 \+5\.0 个百分点/u);
-  assert.match(root.innerHTML, /三张均偏弱或冲突，建议刷新/u);
-  assert.match(root.innerHTML, /同池刷新期望 \+1\.5 点 · 改善概率 83%/u);
-  assert.match(root.innerHTML, /以避开冲突计 · 同池 6 项等权估算/u);
+  assert.match(root.innerHTML, /三张均与已选强化冲突，可考虑刷新/u);
+  assert.doesNotMatch(root.innerHTML, /刷新期望|改善概率|等权估算/u);
 
-  render({slots: [...slots.slice(0, 2), {id: 61}], verdict});
-  assert.match(root.innerHTML, /识别中…/u);
-  assert.match(root.innerHTML, /三张均偏弱或冲突/u);
-  assert.doesNotMatch(root.innerHTML, /同池刷新期望/u);
+  const clear = cards.map(c=>({...c,conflicts:[],tier:'B',recommended:c.id===58}));
+  const measured = {cards:clear,bestId:58,rerollSuggested:false,comparison:{kind:'historical-comparison',referenceId:58,higherCount:5,comparedCount:6}};
+  render({slots,verdict:measured});
+  assert.match(root.innerHTML,/首选/u);
+  assert.match(root.innerHTML,/6 项有效历史统计中，5 项.*高于【强化 58】/u);
+  assert.match(root.innerHTML,/实际刷新结果未知/u);
+  for(const stale of [verdict,measured])for(const partial of [[...slots.slice(0,2),{id:61}],[slots[0],slots[1],slots[1]]]){
+    render({slots:partial,verdict:stale});
+    assert.doesNotMatch(root.innerHTML,/首选|三张均|刷新|改善概率|历史统计|is-best/u);
+    assert.match(root.innerHTML,/data-pick-id="58"/u);
+    if(partial[2].id===61)assert.match(root.innerHTML,/未识别/u);
+  }
+  render({slots, verdict: {cards:clear, bestId:null, rerollSuggested:false, summary:HEX_NO_CLEAR_CHOICE}});
+  assert.match(root.innerHTML, /当前证据不足，暂无法区分优先级/u);
+  assert.doesNotMatch(root.innerHTML,/首选|is-best/u);
+  render({slots:[], error:'未识别到强化选项'});
+  assert.match(root.innerHTML, /未识别到强化选项/u);
+  assert.doesNotMatch(root.innerHTML, /data-pick-id=/u);
 });
 
 test('Hex augment rankings retain the visible-pick denominator with or without optional coverage details', async () => {

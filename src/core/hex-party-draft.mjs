@@ -3,6 +3,7 @@ import {hexDraftProfile,HEX_DRAFT_TRAITS} from './hex-draft-profiles.mjs';
 import {isCurrentHexData,isReadableHexData} from './hex-data-current.mjs';
 import {hexChampionStatistics} from './hex-champion-statistics.mjs';
 import {pickEligibilityContext,normalizeChampionIds} from './pick-eligibility.mjs';
+import {unavailableDraftKeys} from './ranked-draft.mjs';
 
 function coverageFit(team,profile){
  const complete=team.length===5&&new Set(team.map(p=>p.cellId)).size===5&&team.every(p=>p.hero),profiles=team.map(p=>profile(p.hero));
@@ -33,7 +34,8 @@ export function hexPartyDraft({data,client,slots=[]}){
  const statistics=hexChampionStatistics(data),rates=new Map((statistics?.rows||[]).map(r=>[r.hero,r])),selected=new Map(base.team.filter(p=>p.hero).map(p=>[p.hero.id,p.self?'self':members.has(p.cellId)?'party':'teammate']));
  const read=client?.eligibility,age=Date.now()-Date.parse(read?.receivedAt),fresh=base.active&&read?.context===pickEligibilityContext(client.session)&&read.localPlayerCellId===client.session.localPlayerCellId&&age>=-5000&&age<=15000;
  const pickable=fresh?normalizeChampionIds(read.pickable):null,disabledIds=fresh?normalizeChampionIds(read.disabled):null;
- const disabled=new Set([...(disabledIds||[]),...(client?.session?.bans||[]),...(client?.session?.allowDuplicatePicks===false?(client.session.theirTeam||[]).map(p=>p.championId):[])]),bench=new Set(base.active?(client?.session?.bench?.championIds||[]).slice(0,50):[]);
+ const {bans,enemy}=unavailableDraftKeys(client?.session);
+ const disabled=new Set([...(disabledIds||[]),...bans,...enemy]),bench=new Set(base.active?(client?.session?.bench?.championIds||[]).slice(0,50):[]);
  // A missing/expired eligibility cache must not turn a real bench click into
  // a read-only preview. This is permission to request a swap, not to write:
  // the selection service re-reads the session and eligibility before swapping.

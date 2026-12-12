@@ -19,12 +19,13 @@ export function createReferenceContext(getData){
 // collection are still current. Promotion and the prepared RAM assignments
 // run synchronously together; an awaited rename would reopen that race.
 const renameBackoff=[25,60,120,240];
-export async function commitReferenceCache(filename,value,{current,commit,write=atomicJSON,rename=renameSync,sleep=delay,message='资料已更新，请重新刷新'}={}){
+export async function commitReferenceCache(filename,value,{current,commit,beforePromote,write=atomicJSON,rename=renameSync,sleep=delay,message='资料已更新，请重新刷新'}={}){
  const stage=filename+'.'+process.pid+'-'+randomUUID()+'.pending';
  try{
   if(!current())throw Error(message);
   await write(stage,value);
   for(let retries=0;;retries++){
+   if(beforePromote)await beforePromote();
    if(!current())throw Error(message);
    try{rename(stage,filename);break;}
    catch(error){

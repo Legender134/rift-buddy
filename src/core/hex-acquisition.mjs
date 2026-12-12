@@ -41,15 +41,27 @@ export function hexCurrentAugmentIds(data,ids){
 // collection indices used by the existing open/delete actions.
 export function hexFavoriteIsCurrent(data,favorite){
  if(favorite?.type!=='hex'&&!(favorite?.type==='build'&&favorite.mode==='hex'))return true;
- if(!/^\d+\.\d+\.\d+$/.test(favorite.version||'')||favorite.version.split('.').slice(0,2).join('.')!==data.patch)return false;
+ if(typeof favorite.version!=='string'||!/^\d+\.\d+\.\d+$/.test(favorite.version)||favorite.version.split('.').slice(0,2).join('.')!==data?.patch)return false;
+ if(favorite.type==='hex'){
+  // A wishlist restores names and IDs only. It supplies no build authority
+  // and its legacy compare/owned fields are never evidence for a live round.
+  const {champion,augments}=favorite;
+  if(!isReadableHexData(data)||favorite.comboId||favorite.creativePlan||favorite.sharedEquipment||favorite.loadoutId&&favorite.loadoutId!=='default')return false;
+  if(champion!=null&&(!Array.isArray(data.champions)||!data.champions.some(hero=>hero?.id===champion)))return false;
+  if(!Array.isArray(augments)||!augments.length||augments.length>5||new Set(augments).size!==augments.length)return false;
+  return augments.every(id=>{
+   if(!Number.isSafeInteger(id)||id<=0)return false;
+   const matches=data.augments.filter(a=>a?.id===id);
+   const a=matches[0];
+   return matches.length===1&&typeof a.name==='string'&&!!a.name.trim()&&hexAugmentAcquisition(data,a).displayable&&!hexCatalogDisabled(data,a);
+  });
+ }
  if(!isCurrentHexData(data)){
   // A current source build is readable without renewing old effect reviews.
-  // Authored recipes and augment-only favorites still need reviewed rules.
-  if(favorite.type!=='build'||favorite.comboId||favorite.creativePlan||favorite.sharedEquipment||favorite.loadoutId&&favorite.loadoutId!=='default')return false;
+  if(favorite.comboId||favorite.creativePlan||favorite.sharedEquipment||favorite.loadoutId&&favorite.loadoutId!=='default')return false;
   const champion=data.champions?.find(hero=>hero.id===favorite.champion);
   if(!validCurrentHexReference(data.hexBuilds?.[favorite.champion],champion,data))return false;
   return ['augmentIds','compareIds','ownedAugmentIds'].every(key=>favorite[key]===undefined||Array.isArray(favorite[key])&&hexCurrentAugmentIds(data,favorite[key]).length===favorite[key].length);
  }
- if(favorite.type!=='hex')return true;
- return Array.isArray(favorite.augments)&&favorite.augments.length>0&&hexCurrentAugmentIds(data,favorite.augments).length===favorite.augments.length;
+ return true;
 }

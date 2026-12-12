@@ -7,15 +7,24 @@ const IDENTITY_CHECK_MS=30_000,DISCOVERY_CHECK_MS=60_000;
 // Main owns one collector for both renderers. Context/cursor/transport stay here;
 // only anonymous counts and an opaque account session appear in snapshots.
 export function createChampionUsageCollector({request,champions,cache,transportCurrent=()=>true,onChange=()=>{},now=Date.now,yieldTurn=()=>new Promise(resolve=>setImmediate(resolve))}){
- let state=empty(),generation=0,revision=0,connected=false,transport=null,hint='',phase='',session='',server='',cacheKey='',cursor='',flight=null,flightClient=null,importFlight=null,retryAt=0,failures=0,fallback=null,lastDiscoveryAt=null,verification=null,scan={scanned:0,identified:0,source:''};
+ let state=empty(),generation=0,revision=0,connected=false,transport=null,hint='',connectionHint='',phase='',session='',server='',cacheKey='',cursor='',flight=null,flightClient=null,importFlight=null,retryAt=0,failures=0,fallback=null,lastDiscoveryAt=null,verification=null,scan={scanned:0,identified:0,source:''};
  const snapshot=()=>({...structuredClone(verification?{...empty(),status:'loading',session}:state),revision}),emit=()=>{revision++;onChange(snapshot());};
- function current(g,t){if(!connected||generation!==g||transport!==t)return false;if(!transportCurrent(t)){connected=false;transport=null;reset();return false;}return true;}
+ function current(g,t){if(!connected||generation!==g||transport!==t)return false;if(!transportCurrent(t)){invalidate();return false;}return true;}
  function reset(status='offline',keepFlight=false,keepIdentity=false){
-  generation++;if(!keepIdentity){session='';server='';cacheKey='';hint='';verification=null;}cursor='';retryAt=0;failures=0;fallback=null;scan={scanned:0,identified:0,source:''};if(!keepFlight){flight=null;flightClient=null;}
+  generation++;if(!keepIdentity){session='';server='';cacheKey='';hint='';verification=null;importFlight=null;}cursor='';retryAt=0;failures=0;fallback=null;scan={scanned:0,identified:0,source:''};if(!keepFlight){flight=null;flightClient=null;}
   const next={...empty(),status,session},changed=JSON.stringify(state)!==JSON.stringify(next);state=next;if(changed)emit();
+ }
+ function invalidate(){
+  connected=false;transport=null;connectionHint='';phase='';lastDiscoveryAt=null;
+  reset();
  }
  function context(value){if(!token(value?.session)||typeof value.server!=='string'||value.server.length>40||value.cacheKey&&!/^[a-f0-9]{64}$/.test(value.cacheKey))throw Error('invalid context');return value;}
  const sameContext=identity=>identity.session===session&&identity.server===server&&(identity.cacheKey||'')===cacheKey;
+ function replaceIdentity(identity,keepFlight=false){
+  reset('loading',keepFlight);
+  session=identity.session;server=identity.server;cacheKey=identity.cacheKey||'';
+  state={...state,session};emit();
+ }
  function restoreComplete(confirmed){
   if(confirmed||state.status!=='ready'){state={...state,status:'ready',error:''};emit();}
  }
@@ -57,7 +66,7 @@ export function createChampionUsageCollector({request,champions,cache,transportC
    if(!current(g,t))return;
    // A failed page is reusable only while the same account/region is confirmed.
    const observed=verification;
-   try{const after=context(await request(t,'own-summary-context',{}));if(!current(g,t)||verification!==observed)return;lastDiscoveryAt=now();if(!sameContext(after)){reset('loading',true);return;}}
+   try{const after=context(await request(t,'own-summary-context',{}));if(!current(g,t)||verification!==observed)return;lastDiscoveryAt=now();if(!sameContext(after)){replaceIdentity(after,true);return;}}
    catch{if(!current(g,t)||verification!==observed)return;reset('error',true);failed();return;}
    if(observed?.hint)hint=observed.hint;
    verification=null;
@@ -74,11 +83,14 @@ export function createChampionUsageCollector({request,champions,cache,transportC
   // A throttled optional status lookup can omit IDs without changing accounts.
   const nextHint=identity?JSON.stringify([client.own.summonerId||'',client.own.puuid||'']):hint;
   const ended=nextConnected&&client.phase==='EndOfGame'&&phase!=='EndOfGame';phase=client?.phase||'';
-  if(!nextConnected||!nextTransport||!transportCurrent(nextTransport)){connected=false;transport=null;reset();return Promise.resolve(snapshot());}
+  if(!nextConnected||!nextTransport||!transportCurrent(nextTransport)){invalidate();return Promise.resolve(snapshot());}
   const at=now();
   const receivedAt=typeof client.receivedAt==='string'?Date.parse(client.receivedAt):NaN;
   const freshIdentity=identity&&at>=receivedAt&&at-receivedAt<IDENTITY_CHECK_MS;
-  const sameTransport=connected&&transport===nextTransport,sameIdentity=sameTransport&&hint===nextHint;
+  const nextConnectionHint=client.usageConnection||'';
+  const sameTransport=connected&&transport===nextTransport&&connectionHint===nextConnectionHint;
+  const sameIdentity=sameTransport&&hint===nextHint;
+  connectionHint=nextConnectionHint;
   // A summary confirmed without a status identity can bind a new hint after
   // one fresh probe of the same account and region.
   const bindHint=sameTransport&&!hint&&state.complete&&freshIdentity;
@@ -117,7 +129,7 @@ export function createChampionUsageCollector({request,champions,cache,transportC
   const work=(async()=>{
    const identity=context(await request(t,'own-summary-context',{}));
    if(!current(g,t))throw Error('客户端已变化，请同步后重新导入');
-   if(identity.session!==session||identity.server!==server||identity.cacheKey!==cacheKey){reset('loading',false);throw Error('账号或大区已变化，请同步客户端后重新导入');}
+   if(!sameContext(identity)){replaceIdentity(identity);throw Error('账号或大区已变化，请同步客户端后重新导入');}
    if(!identity.cacheKey)throw Error('尚未确认当前大区，请同步客户端后重新导入');
    const ids=new Set(champions().map(hero=>hero.id));if(Object.keys(record.usage.counts).some(id=>!ids.has(id)))throw Error('统计文件包含未知英雄');
    // Revoke old pages before yielding to disk; do not let status polling start
@@ -128,11 +140,18 @@ export function createChampionUsageCollector({request,champions,cache,transportC
    const observed=verification;
    const after=context(await request(t,'own-summary-context',{}));
    if(!current(commitGeneration,t)||verification!==observed)throw Error('客户端已变化，统计已仅保存到原账号');
-   if(!sameContext(after)){reset('loading',false);throw Error('账号或大区已变化，统计已仅保存到原账号');}
+   if(!sameContext(after)){replaceIdentity(after);throw Error('账号或大区已变化，统计已仅保存到原账号');}
    verification=null;lastDiscoveryAt=now();
    if(observed?.hint)hint=observed.hint;
    reset('partial',false,true);fallback=record;state={...state,session,usage:record.usage,cached:true,basis:record.basis,source:record.source,updatedAt:record.updatedAt};emit();return snapshot();
   })();importFlight=work;try{return await work;}finally{if(importFlight===work)importFlight=null;}
  }
- return {observe,snapshot,importUsage};
+ function roomAccount({pending=false}={}){
+  if(!connected||!cacheKey||!transportCurrent(transport))return null;
+  // This is main-process state. The digest identifies the verified account
+  // and region across credentials/port changes and never enters snapshots.
+  if(verification)return pending?{key:cacheKey,verifying:true}:null;
+  return {key:cacheKey};
+ }
+ return {observe,snapshot,importUsage,roomAccount,invalidate};
 }

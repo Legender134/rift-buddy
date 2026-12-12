@@ -20,14 +20,17 @@ try {
 } catch { Write-Launch 'failed' 0 $_.Exception.NativeErrorCode; exit 1 }`;
  return ['-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(script,'utf16le').toString('base64')];
 }
-export async function launchHelper({executable,args,recordFile,onExit,onError,launcherExecutable,bundleRoot,userData,sessionFile}){
+export async function launchHelper({executable,args,recordFile,onExit,onError,launcherExecutable,bundleRoot,userData,sessionFile,beforeSpawn=()=>true}){
  if(launcherExecutable){
+  if(!beforeSpawn())return false;
   const launcher=spawn(launcherExecutable,[bundleRoot,userData,sessionFile,recordFile],{windowsHide:true,stdio:'ignore'});
   launcher.on('error',onError);launcher.on('exit',onExit);launcher.unref();return launcher;
  }
  let runtime=process.env.RIFT_BUDDY_POWERSHELL;
  if(!runtime){const pwsh=path.join(process.env.ProgramFiles||'C:/Program Files','PowerShell/7/pwsh.exe');
   try{await fs.access(pwsh);runtime=pwsh;}catch{runtime=path.join(process.env.SystemRoot||'C:/Windows','System32/WindowsPowerShell/v1.0/powershell.exe');}}
- const launcher=spawn(runtime,launchCommand(executable,args,recordFile),{windowsHide:true,stdio:'ignore'});
+ const command=launchCommand(executable,args,recordFile);
+ if(!beforeSpawn())return false;
+ const launcher=spawn(runtime,command,{windowsHide:true,stdio:'ignore'});
  launcher.on('error',onError);launcher.on('exit',onExit);launcher.unref();return launcher;
 }

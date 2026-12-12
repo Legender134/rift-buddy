@@ -10,6 +10,25 @@ import {resultMemberJobs} from '../src/cooperation-view.mjs';
 const data=JSON.parse(await fs.readFile('data/game.json'));
 const slots=createSlots(),results=recommend({slots,champions:data.champions,scope:'party',limit:6});
 
+test('sidebar uses only the current game’s local room bindings and filters invalid local hovers',()=>{
+ const key=id=>data.champions.find(c=>c.id===id).key;
+ const session={gameId:'522',localPlayerCellId:0,myTeam:[
+  {cellId:0,championId:0,championPickIntent:key('Yuumi'),assignedPosition:'UTILITY'},
+  {cellId:1,championId:0,championPickIntent:key('Ahri')},
+ ],theirTeam:[],bans:[],actions:[]};
+ const client={connected:true,phase:'ChampSelect',mode:{id:'rift'},session,
+  party:{status:'known',lobbyCount:2,members:[{cellId:0,local:true},{cellId:1}]},
+  eligibility:{context:pickEligibilityContext(session),receivedAt:new Date().toISOString(),localPlayerCellId:0,pickable:[key('Lulu')],disabled:[]}};
+ const memberId='a'.repeat(16),room={mode:'client',memberBindingGameId:'522',memberBindings:[{memberId,cellId:1}],
+  members:[{memberId,nick:'匿名队友',online:true,share:{intent:{role:'top',champion:'Ahri'}}}]};
+ const render=()=>companionView({data,client,slots:createSlots(),unassigned:[],scope:'party',style:'fun',tab:'recommend',results:[],room});
+ const bound=render();
+ assert.match(bound,/上路 · 阿狸 · 队友 · 预选/);
+ assert.match(bound,/辅助 · 尚未选定 · 你/);
+ room.memberBindingGameId='521';
+ assert.doesNotMatch(render(),/上路 · 阿狸/);
+});
+
 test('a compact candidate prioritizes invalid configuration and unusual-lane risks over routine tradeoffs',()=>{
  const candidate={...results[0],catalogState:{reasons:['已移除的配置须重新选择']},contributions:[{name:'测试英雄',role:'bottom',unusual:true}],strategy:{tradeoff:'常规退出条件'}};
  assert.equal(candidateSummary(candidate).warning,'已移除的配置须重新选择');

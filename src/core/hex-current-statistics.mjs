@@ -71,7 +71,7 @@ function liveMayhemAugmentStats(data){
  };
 }
 
-export function currentHexChampionStatistics(data){
+function computeChampionStatistics(data){
  if(matchesCurrent(data)&&Array.isArray(data.champions)){
   const roster=new Set(data.champions.map(hero=>hero.id));
   const rows=snapshot.heroes.filter(row=>roster.has(row.hero)).map(({hero,games,wins})=>({
@@ -82,7 +82,7 @@ export function currentHexChampionStatistics(data){
  return liveMayhemHeroStats(data);
 }
 
-export function currentHexAugmentStatistics(data){
+function computeAugmentStatistics(data){
  if(matchesCurrent(data)){
   const catalog=new Map(data.augments.map(augment=>[augment.id,augment]));
   const rows=snapshot.augments.flatMap(row=>{
@@ -97,3 +97,34 @@ export function currentHexAugmentStatistics(data){
  }
  return liveMayhemAugmentStats(data);
 }
+
+// Only committed renderer snapshots enter this registry. An unowned record
+// (including a mutable override) always goes through the full validation path.
+const managed=new WeakMap();
+export function manageHexStatistics(data){
+ const {champions,augments,hexBuilds}=data;
+ if(!Array.isArray(champions)||!Array.isArray(augments)||!hexBuilds||typeof hexBuilds!=='object')return;
+ const prior=managed.get(hexBuilds);
+ if(prior?.champions===champions&&prior.augments===augments&&prior.patch===data.patch)return;
+ const freezeRows=rows=>{if(Array.isArray(rows)){for(const row of rows)Object.freeze(row);Object.freeze(rows);}};
+ freezeRows(champions);freezeRows(augments);
+ for(const ref of Object.values(hexBuilds)){
+  const stats=ref?.augmentStats;
+  if(stats){freezeRows(stats.rows);freezeRows(stats.combos);Object.freeze(stats);}
+  Object.freeze(ref);
+ }
+ Object.freeze(hexBuilds);
+ managed.set(hexBuilds,{champions,augments,patch:data.patch});
+}
+function statistics(data,key,compute){
+ const owner=managed.get(data?.hexBuilds);
+ if(!owner||owner.champions!==data.champions||owner.augments!==data.augments||owner.patch!==data.patch||!isReadableHexData(data))return compute(data);
+ if(!Object.hasOwn(owner,key)){
+  const result=compute(data);
+  if(result){for(const row of result.rows)Object.freeze(row);Object.freeze(result.rows);Object.freeze(result);}
+  owner[key]=result;
+ }
+ return owner[key];
+}
+export const currentHexChampionStatistics=data=>statistics(data,'heroes',computeChampionStatistics);
+export const currentHexAugmentStatistics=data=>statistics(data,'totals',computeAugmentStatistics);

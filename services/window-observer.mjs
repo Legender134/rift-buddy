@@ -2,6 +2,8 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import {spawn,execFile} from 'node:child_process';
 import {promisify} from 'node:util';
+import observation from './window-observation.cjs';
+const {OBSERVATION_MAX_AGE_MS}=observation;
 export async function buildWindowObserver(directory,source=path.resolve('electron/window-observer.cs')){
  const executable=path.join(directory,'window-observer.exe');
  await fs.mkdir(directory,{recursive:true});
@@ -26,13 +28,28 @@ export async function observeWindows({root,onSnapshot,onError=()=>{}}){
 const INITIAL_RETRY_MS=500;
 const MAX_RETRY_MS=8000;
 const STABLE_WINDOW_MS=10000;
+const MAX_FRAME_LENGTH=16384;
 
-export function startWindowObserver({executable,onSnapshot,onError=()=>{},spawnChild=spawn,now=Date.now}){
+function parseNativeSnapshot(line){
+ let raw;
+ try{raw=JSON.parse(line);}catch{return null;}
+ if(!raw||typeof raw!=='object'||Array.isArray(raw)||
+  typeof raw.gameProcessPresent!=='boolean'||typeof raw.gameExclusiveFullscreen!=='boolean')return null;
+ if(!raw.gameProcessPresent&&(raw.game!==null||raw.gameExclusiveFullscreen))return null;
+ const snapshot=windowSnapshot(raw);
+ for(const key of ['client','game']){
+  if(raw[key]!==null&&(!snapshot[key]||typeof raw[key].minimized!=='boolean'||typeof raw[key].foreground!=='boolean'))return null;
+ }
+ return snapshot;
+}
+
+export function startWindowObserver({executable,onSnapshot,onError=()=>{},spawnChild=spawn,now=()=>performance.now(),timers={setTimeout,clearTimeout}}){
  let child=null,retryTimer=null,stopped=false,retryDelay=INITIAL_RETRY_MS;
+ let cancelWatchdog=()=>{};
 
  function scheduleRestart(){
   if(stopped||retryTimer)return;
-  retryTimer=setTimeout(()=>{retryTimer=null;start();},retryDelay);
+  retryTimer=timers.setTimeout(()=>{retryTimer=null;start();},retryDelay);
   retryTimer.unref?.();
   retryDelay=Math.min(MAX_RETRY_MS,retryDelay*2);
  }
@@ -48,48 +65,65 @@ export function startWindowObserver({executable,onSnapshot,onError=()=>{},spawnC
    return;
   }
   child=worker;
-  let buffer='',failed=false;
-  const invalidate=message=>{
-   if(stopped||failed||child!==worker)return;
-   failed=true;
-   onError(message);
+  let buffer='',discardLine=false,failed=false,watchdog,heartbeatAt=startedAt;
+  const fail=(message,{exited=false}={})=>{
+   if(child!==worker)return;
+   cancelWatchdog();
+   if(!failed&&!stopped){
+    failed=true;
+    try{onError(message);}catch{}
+    if(!exited&&worker.pid!==undefined)worker.kill();
+   }
+   if(exited||worker.pid===undefined){child=null;scheduleRestart();}
   };
+  const expire=()=>fail('窗口定位超过 5 秒未响应，可手动移动助手');
+  cancelWatchdog=()=>timers.clearTimeout(watchdog);
+  const armWatchdog=()=>{
+   cancelWatchdog();
+   watchdog=timers.setTimeout(expire,OBSERVATION_MAX_AGE_MS);
+   watchdog.unref?.();
+  };
+  armWatchdog();
   worker.stdin?.on?.('error',()=>{});
   worker.stdout.setEncoding('utf8');
   worker.stdout.on('data',chunk=>{
    if(stopped||failed||child!==worker)return;
-   buffer+=chunk;
-   if(buffer.length>16384){buffer='';return;}
-   let end;
-   while((end=buffer.indexOf('\n'))>=0){
-    const line=buffer.slice(0,end);buffer=buffer.slice(end+1);
-    try{
-     const snapshot=windowSnapshot(JSON.parse(line));
-     if(now()-startedAt>=STABLE_WINDOW_MS)retryDelay=INITIAL_RETRY_MS;
-     onSnapshot(snapshot);
-    }catch{}
+   if(now()-heartbeatAt>=OBSERVATION_MAX_AGE_MS){expire();return;}
+   for(let offset=0;offset<chunk.length;){
+    const end=chunk.indexOf('\n',offset);
+    const length=(end===-1?chunk.length:end)-offset;
+    if(!discardLine){
+     if(buffer.length+length>MAX_FRAME_LENGTH){buffer='';discardLine=true;}
+     else buffer+=chunk.slice(offset,offset+length);
+    }
+    if(end===-1)return;
+    const snapshot=discardLine?null:parseNativeSnapshot(buffer);
+    offset=end+1;buffer='';discardLine=false;
+    if(!snapshot)continue;
+    heartbeatAt=now();
+    if(heartbeatAt-startedAt>=STABLE_WINDOW_MS)retryDelay=INITIAL_RETRY_MS;
+    armWatchdog();
+    try{onSnapshot(snapshot);}catch{}
+    if(stopped||failed)return;
    }
   });
-  worker.on('error',()=>invalidate('窗口定位暂不可用，可手动移动助手'));
-  worker.once('exit',()=>invalidate('窗口定位已停止，可手动移动助手'));
-  worker.once('close',()=>{
-   if(child!==worker)return;
-   invalidate('窗口定位已停止，可手动移动助手');
-   child=null;
-   scheduleRestart();
-  });
+  worker.on('error',()=>fail('窗口定位暂不可用，可手动移动助手'));
+  const end=()=>fail('窗口定位已停止，可手动移动助手',{exited:true});
+  worker.once('exit',end);
+  worker.once('close',end);
  }
 
  start();
  return {stop(){
   if(stopped)return;
   stopped=true;
-  clearTimeout(retryTimer);retryTimer=null;
+  timers.clearTimeout(retryTimer);retryTimer=null;
+  cancelWatchdog();
   const worker=child;
   if(!worker)return;
-  worker.stdin.end();
-  const timer=setTimeout(()=>{if(worker.exitCode===null&&worker.signalCode===null)worker.kill();},2000);
+  worker.stdin?.end();
+  const timer=timers.setTimeout(()=>{if(worker.exitCode===null&&worker.signalCode===null)worker.kill();},2000);
   timer.unref?.();
-  worker.once('close',()=>clearTimeout(timer));
+  worker.once('close',()=>timers.clearTimeout(timer));
  }};
 }

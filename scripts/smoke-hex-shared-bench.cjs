@@ -16,8 +16,10 @@ async function run(){
  const {defaultState}=await import(require('node:url').pathToFileURL(path.resolve('services/storage.mjs'))),state=defaultState(),install=path.join(root,'fake-client');
  await fs.mkdir(install,{recursive:true});await fs.writeFile(path.join(install,'lockfile'),'LeagueClient:0:23456:isolated-bench:https');
  Object.assign(state.preferences,{installPath:install,autoSync:false,autoCheck:false,appUpdateCheck:false,roomAuto:false,guideAutoShow:false,autoLive:false,chatNotice:false,clickPrepare:true});
- await fs.writeFile(path.join(root,'settings.json'),JSON.stringify(state));
+ // One malformed fixture entry exercises the actual on-disk recovery path.
+ await fs.writeFile(path.join(root,'settings.json'),JSON.stringify({...state,excluded:[null]}));
  const data=JSON.parse(await fs.readFile(path.join(base,'data/game.json'))),key=id=>data.champions.find(c=>c.id===id).key;
+ data.hexBuilds=JSON.parse(await fs.readFile(path.join(base,'data/hex-builds.json'))).entries;
  let holdSwap=false,releaseSwap,swapStarted;
  let phase='ChampSelect',benchKnown=true,interrupted=false;let ownHero='Lux',bench=['Malphite','Xerath','Teemo','Karma','Trundle','Brand','Morgana','Garen','Nami','Lulu','Kennen','Braum'];
  const raw=()=>({gameId:777,localPlayerCellId:0,myTeam:[ownHero,'Ashe','Veigar','Sona','Jinx'].map((id,cellId)=>({cellId,championId:key(id),assignedPosition:'',spell1Id:4,spell2Id:32})),theirTeam:[],benchEnabled:benchKnown,benchChampions:bench.map(id=>({championId:key(id)})),actions:[],bans:{myTeamBans:[],theirTeamBans:[]},timer:{phase:'FINALIZATION',adjustedTimeLeftInPhase:28000}});
@@ -58,6 +60,56 @@ async function run(){
  await until(()=>js('!!window.buddy&&!!document.querySelector("[data-action=sync]")'),'Renderer missing');
  await click('[data-action=sync]');await until(()=>js('document.querySelector("[data-action=sync]")?.disabled===false'),'Initial sync missing');
  await until(()=>js('!!document.querySelector(".page .hex-main-workspace .hex-shared-bench")'),'Full main must use the same Hex bench as sidebar');
+ const mainLayouts=[];
+ const {hexAugmentStatistics,HEX_AUGMENT_STATISTICS_SOURCE:sourceURL,HEX_AUGMENT_STATISTICS_LICENSE:licenseURL}=require(path.join(base,'src/core/hex-augment-statistics.mjs'));
+ const augmentStats=hexAugmentStatistics(data),expectedAugmentRows=augmentStats?.rows.length||0;
+ assert.equal(await js('document.querySelectorAll(".hex-main-workspace .hex-augment-ranking-entry").length'),expectedAugmentRows);
+ if(expectedAugmentRows){
+  const initial=main.getContentBounds();
+  for(const recovery of [true,false]){
+   if(!recovery)await click('[data-action=dismiss-recovery]');
+   assert.equal(await js('!!document.querySelector(".page > .state-recovery")'),recovery);
+   for(const [width,height] of [[1050,720],[1280,800],[1920,1080]])for(const scale of [1,1.1,1.25]){
+    main.setContentSize(width,height);
+    await js(`window.buddy.presentation({field:'textScale',value:${scale}})`);
+    await until(()=>js(`Math.abs(innerWidth-${width})<=1&&Math.abs(innerHeight-${height})<=1&&Number(getComputedStyle(document.documentElement).getPropertyValue('--text-scale'))===${scale}`),'Main size or text scale did not update: '+width+' '+scale+' '+await js(`JSON.stringify([innerWidth,innerHeight,getComputedStyle(document.documentElement).getPropertyValue('--text-scale')])`));
+    const metrics=await until(()=>js(`(async()=>{
+     const box=document.querySelector('.hex-main-workspace'),entries=box.querySelectorAll('.hex-augment-ranking-entry'),last=entries[entries.length-1];
+     box.scrollTop=box.scrollHeight;
+     await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+     if(!last.isConnected)return null;
+     const rect=last.getBoundingClientRect(),p=box.getBoundingClientRect(),x=Math.round(rect.x+rect.width/2),y=Math.round(rect.y+rect.height/2);
+     const page=box.parentElement,notice=page.querySelector(':scope > .state-recovery');
+     const clipped=[...entries].filter(entry=>entry.querySelector('span').getBoundingClientRect().width>entry.getBoundingClientRect().width+1).length;
+     return {count:entries.length,x,y,clipped,overflow:box.scrollWidth-box.clientWidth,scroll:box.scrollTop,notice:!!notice,visible:rect.bottom<=Math.min(p.bottom,innerHeight)+1&&rect.top>=p.top&&last.contains(document.elementFromPoint(x,y)),outer:page.scrollHeight-page.clientHeight};
+    })()`),'Ranking did not settle after the renderer updated');
+    assert.equal(metrics.count,expectedAugmentRows);
+    assert.equal(metrics.notice,recovery);
+    assert.ok(metrics.visible&&metrics.outer<=1&&metrics.overflow<=1&&!metrics.clipped,JSON.stringify({recovery,width,height,scale,metrics}));
+    mainLayouts.push({recovery,width,height,scale,...metrics});
+    if(width===1050&&scale===1.25){
+     assert.ok(metrics.scroll>0);
+     await fs.writeFile(path.join(root,recovery?'main-ranking-recovery.png':'main-ranking-end.png'),(await main.webContents.capturePage(undefined,{stayHidden:true,stayAwake:true})).toPNG());
+     main.webContents.sendInputEvent({type:'mouseMove',x:metrics.x,y:metrics.y});
+     const tip='!!document.querySelector(".game-tooltip:popover-open .game-tooltip-condition")';
+     await until(()=>js(tip),'Main pointer tooltip missing');
+     // Leave the hovered anchor, then Tab in from the preceding button.
+     const debug=main.webContents.debugger;
+     debug.attach('1.3');
+     try{
+      await debug.sendCommand('Emulation.setFocusEmulationEnabled',{enabled:true});
+      await debug.sendCommand('Input.dispatchMouseEvent',{type:'mouseMoved',x:0,y:0});
+      await js('document.querySelector(".hex-augment-ranking-entry:last-child").previousElementSibling.focus()');
+      for(const type of ['rawKeyDown','keyUp'])await debug.sendCommand('Input.dispatchKeyEvent',{type,key:'Tab',code:'Tab',windowsVirtualKeyCode:9});
+      await until(()=>js(tip+'&&document.activeElement.matches(".hex-augment-ranking-entry:last-child")&&document.activeElement.getAttribute("aria-describedby")==="game-tooltip"'),'Main keyboard tooltip missing');
+      await js('document.activeElement.blur()');
+     }finally{debug.detach();}
+    }
+   }
+  }
+  main.setContentSize(initial.width,initial.height);
+  await js('window.buddy.presentation({field:"textScale",value:1})');
+ }
  assert.equal(await js('!!document.querySelector(".page #solo-role,.page .task-roster")'),false,'Mayhem main must not invent Rift lanes');
  const numberedStages=require(path.join(base,'src/core/hex-mode-rules.mjs')).hexAcquisitionRules({patch:data.patch}).stages;
  if(numberedStages.length){
@@ -83,12 +135,10 @@ async function run(){
  await until(()=>js('!!document.querySelector(".hex-companion .client-connection-indicator.disconnected")'),'Hex sidebar changed mode during a short disconnect');
  assert.deepEqual(await benchOrder(),beforeDisconnect,'The public bench changed during the short interruption');assert.deepEqual(await ids(),[],'The disconnected bench still offered a client write');
  interrupted=false;await js('window.buddy.client(true)');await until(async()=>JSON.stringify(await ids())===JSON.stringify(expectedPool()),'Same-game recovery did not restore bench controls');assert.equal(writes.length,0);
- const augmentStats=require(path.join(base,'src/core/hex-augment-statistics.mjs')).hexAugmentStatistics(data);
- const sourceURL='https://github.com/czgreat/aramhex-data',licenseURL=augmentStats?.licenseUrl||sourceURL+'/blob/f4d80d48110951b7319ab74ffaa2c351bc7c8652/LICENSE';
+ // Keep the exact GitHub attribution and license allowlist check independent of the current provider.
  for(const url of [sourceURL,licenseURL])await js(`window.buddy.openLink(${JSON.stringify(url)})`);
  assert.deepEqual(opened,[sourceURL,licenseURL]);
  assert.equal(await js(`window.buddy.openLink(${JSON.stringify(sourceURL+'?redirect=bad')}).then(()=>false,()=>true)`),true);
- const expectedAugmentRows=augmentStats?.rows.length||0;
  assert.equal(await js('document.querySelectorAll(".hex-augment-ranking-entry").length'),expectedAugmentRows);
  if(expectedAugmentRows){
  await js('document.querySelector(".hex-augment-ranking-entry").scrollIntoView({block:"center"})');
@@ -96,7 +146,8 @@ async function run(){
  const point=await js(`(()=>{const row=document.querySelector('.hex-augment-ranking-entry'),r=row.getBoundingClientRect(),x=Math.round(r.x+r.width/2),y=Math.round(r.y+r.height/2);return {x,y,hit:row.contains(document.elementFromPoint(x,y))};})()`);
  assert(point.hit,'The first ranking icon must be hit-testable before hovering');
  main.webContents.sendInputEvent({type:'mouseMove',x:point.x,y:point.y});
- await until(()=>js('document.querySelector(".game-tooltip:popover-open .game-tooltip-condition")?.textContent.includes("结算持有胜率")'),'Compact augment statistics tooltip missing');
+ const rateLabel=augmentStats.shareBasis==='augment-pick-share'?'选取样本胜率':'结算持有胜率';
+ await until(()=>js(`document.querySelector(".game-tooltip:popover-open .game-tooltip-condition")?.textContent.includes(${JSON.stringify(rateLabel)})`),'Compact augment statistics tooltip missing');
  }else {assert.equal(await js('document.querySelectorAll(".hex-augment-ranking-entry").length'),0);assert.match(await js('document.querySelector(".hex-augment-ranking").textContent'),/暂无当版统计/);}
  await js('document.querySelector(".companion-content").scrollTop=0');
  const screenshot=async name=>{await js('Promise.all([...document.querySelectorAll(".hex-shared-bench img")].map(i=>i.decode().catch(()=>{})))');await fs.writeFile(path.join(root,name),(await main.webContents.capturePage(undefined,{stayHidden:true,stayAwake:true})).toPNG());};
@@ -126,7 +177,7 @@ async function run(){
  assert.equal(await js('document.querySelector(".hex-companion").dataset.tab'),'recommend');
  const live=await js('window.buddy.hexRound({operation:"snapshot"})');assert(live.live?.context,'Live round missing');await js('window.buddy.hexRound('+JSON.stringify({operation:'own',id:1004,context:live.live.context,revision:live.live.revision})+')');
  benchKnown=false;await js('window.buddy.client(true)');await until(()=>js('!!document.querySelector(".hex-reference-board")'),'Missing-bench hero ranking missing');await click('.hex-reference-board [data-id=Ahri]');await until(()=>js('document.querySelector(".hex-companion").dataset.configHero==="Ahri"'),'Manual preview lost behind live round');assert.equal(writes.length,count);
- const currentPool=require(path.join(base,'src/core/hex-pool.mjs')).hexHeroPool({data:{...data,hexBuilds:require(path.join(base,'data/hex-builds.json')).entries},hero:'Ahri'}).evidence;
+ const currentPool=require(path.join(base,'src/core/hex-pool.mjs')).hexHeroPool({data,hero:'Ahri'}).evidence;
  if(currentPool){
   const poolSource=await js('document.querySelector(".hex-config-pool-total [data-action=link]")?.dataset.url');
   assert.equal(poolSource,`https://mayhemmeta.com/champions/ahri?patch=${data.patch}`);
@@ -160,6 +211,7 @@ async function run(){
   await screenshot(`party-five-${width}-${zoom}.png`);assert.equal(bounds.members,5);assert(bounds.rows>0);assert.equal(bounds.overflow,false);assert(bounds.contained,'Five-member avatar actions overflow');assert(bounds.maxRowHeight<72,'Avatar actions became tall text buttons');assert(bounds.previewBounds.every(r=>r.width<=16&&r.height<=16),'Preview corner must stay small');partyLayouts.push({width,zoom,...bounds});
  }
  const proof={passed:true,source,archiveSha256:release?.archiveSha256||null,initialSharedHeroes:12,benchRemainsReadOnlyDuringReconnect:true,teammateUpdates:true,swapRefresh:true,staysOnLineup:true,rankingReadOnly:true,emptyPoolCleared:true,mockedBenchSwaps:writes.length,latestClickWins:true,emptyPickActions:true,emptyDraftRankings:true,localConfigurationWithLiveRound:true,manualOwnedIsolation:true,augmentRanking:expectedAugmentRows,statsTooltip:expectedAugmentRows>0,missingCurrentStatistics:expectedAugmentRows===0,statisticsSourcesExact:true,realClientWrites:0,layouts,partyLayouts};
+ proof.mainLayouts=mainLayouts;
  await fs.writeFile(path.join(root,'proof.json'),JSON.stringify(proof,null,2));console.log(JSON.stringify({...proof,root}));app.quit();
 }
 run().catch(async error=>{console.error(error);await fs.mkdir(root,{recursive:true});await fs.writeFile(path.join(root,'error.txt'),error.stack);app.exit(1);});

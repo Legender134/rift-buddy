@@ -89,6 +89,6 @@ test('current source favorites stay visible while old patches and authored recip
  const favorite={type:'build',id:'own-current',champion:'Ashe',role:'bottom',mode:'hex',version:data.version,loadoutId:'default',augmentIds:[],compareIds:[],ownedAugmentIds:[]};
  assert.equal(hexFavoriteIsCurrent(data,favorite),true);
  for(const change of [{version:community.patch+'.1'},{comboId:'old-recipe'},{creativePlan:{}},{loadoutId:'old-build'},{sharedEquipment:{}},{champion:'Unknown'},{ownedAugmentIds:[999999]}])assert.equal(hexFavoriteIsCurrent(data,{...favorite,...change}),false,JSON.stringify(change));
- assert.equal(hexFavoriteIsCurrent(data,{type:'hex',version:data.version,augments:[1336]}),false);
+ assert.equal(hexFavoriteIsCurrent(data,{type:'hex',version:data.version,augments:[1336]}),true);
  assert.equal(hexFavoriteIsCurrent({...data,augmentError:'offline'},favorite),false);
 });

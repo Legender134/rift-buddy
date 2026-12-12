@@ -8,4 +8,5 @@
 .room-file-controls{padding-top:10px;border-top:1px solid var(--border,#334155)}
 .room-auto-summary{max-width:700px}
 .ability-reading.ui-disclosure{padding-top:10px}
-@media(prefers-reduced-motion:no-preference){.ui-disclosure>summary{transition:color .15s ease}.ui-disclosure>summary:hover{color:#d6f7e8}}
+.ui-disclosure>summary:hover{color:var(--rb-ink)}
+@media(prefers-reduced-motion:no-preference){.ui-disclosure>summary{transition:color .15s ease}}

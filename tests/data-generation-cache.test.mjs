@@ -144,3 +144,37 @@ test('a successful manual update clears old server authority and hides an older 
  const f=await setup(t);await f.cache().check();const local={...structuredClone(seed.game),items:structuredClone(seed.game.items)};Object.values(local.items)[0].name+=' manual';f.set({...local,catalog:f.personal});f.cache().noteManual(local,'c'.repeat(64));assert.equal(f.cache().isActive(),false);assert.equal(f.cache().summary().source,'manual');assert.equal(f.cache().summary().serverCheckedAt,null);assert.equal(f.cache().summary().message,'当前使用手动资料');
  f.idle(false);await f.cache().check({force:true});assert.equal(f.cache().summary().reason,'manual-base');const next=newPatch.bundle.game;f.set({...structuredClone(next),catalog:f.personal});f.cache().noteManual(next,'d'.repeat(64));assert.equal(f.cache().summary().availableVersion,null);await f.restart({manualBase:{token:'d'.repeat(64),version:next.version,baseHash:generationBaseIdentity(next)}});assert.equal(f.cache().summary().availableVersion,undefined);
 });
+
+test('an in-flight activation never confers success on a different requested release',async t=>{
+ const entered=deferred(),resume=deferred(),f=await setup(t,{initialIdle:false,prepareHook:async()=>{entered.resolve();await resume.promise;}});
+ await f.cache().check();f.idle(true);
+ const first=f.cache().activate();await entered.promise;
+ const wrong=f.cache().activate({explicit:true,release:'a'.repeat(64)});resume.resolve();
+ assert.equal(await first,true);assert.equal(await wrong,false);assert.equal(f.replacements(),1);
+});
+test('a failed candidate backs off, explicit retry remains gated and new releases start immediately',async t=>{
+ let attempts=0,time=now,fail=true;
+ const f=await setup(t,{prepareHook:async()=>{attempts++;if(fail)throw Error('isolated failure');}});
+ await f.restart({clock:()=>time});await f.cache().check();
+ for(let i=0;i<10;i++)await f.cache().activate();
+ assert.equal(attempts,1);
+ time+=60000;await f.cache().activate();assert.equal(attempts,2);
+ time+=60000;await f.cache().activate();assert.equal(attempts,2);
+ f.idle(false);await f.cache().activate({explicit:true,release:original.manifest.release});assert.equal(attempts,2);
+ f.idle(true);await f.cache().activate({explicit:true,release:original.manifest.release});assert.equal(attempts,3);
+ fail=false;f.serve(newPatch);await f.cache().check({force:true});assert.equal(attempts,4);assert.equal(f.get().patch,'16.21');
+});
+test('equal verified active and pending decode one bundle, repeated manifest needs no assets, corrupt active still admits pending',async t=>{
+ const f=await setup(t);await f.cache().check();
+ const active=path.join(f.root,'data-generation.json'),pending=path.join(f.root,'data-generation.pending.json');
+ await assert.rejects(fs.access(pending),{code:'ENOENT'});
+ await fs.copyFile(active,pending);
+ let count=0;
+ const {decodeGenerationAssets}=await import('../services/data-generation.mjs');
+ const decodeAssets=(...args)=>{count++;return decodeGenerationAssets(...args);};
+ await f.restart({decodeAssets});assert.equal(count,1);assert.ok(f.cache().isActive());
+ await f.cache().check({force:true});assert.equal(count,1);
+ await fs.copyFile(active,pending);await fs.writeFile(active,'invalid');
+ await f.restart({decodeAssets});assert.equal(count,2);assert.equal(f.cache().summary().phase,'pending');
+ assert.ok(await f.cache().activate());
+});

@@ -85,16 +85,94 @@ export function applyFeedBundle(data,bundle,manifest=null){
  }
  data.rankings=rankings;data.buildSources=builds;data.hexBuilds=hex;selectBuildSource(data,data.buildSource);
 }
-export function createDataFeedActivationGate({requireIdleConfirmation=false,maxAgeMs=Infinity,clock=Date.now}={}){
- let idle=!requireIdleConfirmation,observedAt=null;
- const current=()=>idle&&(observedAt===null||clock()-observedAt>=0&&clock()-observedAt<=maxAgeMs);
- const invalidate=()=>{idle=false;observedAt=null;};
+export function createDataFeedActivationGate({requireIdleConfirmation=false,maxAgeMs=Infinity,clock=()=>performance.now()}={}){
+ let idle=!requireIdleConfirmation,observedAt=null,generation=0;
+ const fresh=age=>age>=0&&age<=maxAgeMs;
+ const current=()=>idle&&(observedAt===null||fresh(clock()-observedAt));
+ const invalidate=()=>{generation++;idle=false;observedAt=null;};
+ // A later idle heartbeat can issue a new permit, but cannot extend one
+ // already in staging. Also retire it permanently on clock reversal.
+ const capture=()=>{
+  const at=observedAt,issued=generation;
+  let valid=current();
+  return ()=>{
+   const age=at===null?0:clock()-at;
+   return valid=valid&&issued===generation&&fresh(age);
+  };
+ };
  const observe=client=>{
   if(client?.connected){
-   observedAt=clock();
-   idle=['None','Lobby','EndOfGame','PreEndOfGame'].includes(client.phase);
+   const now=clock();
+   if(observedAt!==null&&!fresh(now-observedAt))generation++;
+   observedAt=now;
+   idle=idleClientPhase(client);
   }else if(requireIdleConfirmation||observedAt!==null)invalidate();
   return current();
  };
- return Object.assign(observe,{current,invalidate});
+ return Object.assign(observe,{current,invalidate,capture});
+}
+
+const idleClientPhase=client=>!!client?.connected&&!client.session&&['None','Lobby','EndOfGame','PreEndOfGame'].includes(client.phase);
+
+// Phase evidence has a single lifetime, but only a manual refresh may start
+// offline before the first authoritative client observation.
+export function createFeedObservation({clock:timeSource,hasLive=()=>false,helperActive=()=>false,eventsConnected=()=>true,readStatus,onRevoke=()=>{}}={}){
+ // Live payloads use wall-clock timestamps. Phase permits measure elapsed time.
+ const clock=timeSource??Date.now;
+ const manualPhase=createDataFeedActivationGate({clock:timeSource,maxAgeMs:15000});
+ const signedPhase=createDataFeedActivationGate({clock:timeSource,requireIdleConfirmation:true,maxAgeMs:15000});
+ let epoch=0,nativeGame=false,nativeClient=false,liveAt=null,previouslyAllowed=true,initialOffline=true;
+ const liveCurrent=()=>liveAt!==null&&clock()>=liveAt&&clock()-liveAt<=12000;
+ function live(value){
+  if(!value?.available||!Number.isFinite(value.at)||value.at>clock()||clock()-value.at>12000)return;
+  // A client disconnect can clear the UI's latestLive before the next poll.
+  // Preserve only its timestamp, never a second copy of the player data.
+  if(!liveCurrent())revoke();
+  liveAt=Math.max(liveAt??0,value.at);
+ }
+ function revoke(){
+  epoch++;previouslyAllowed=false;initialOffline=false;manualPhase.invalidate();signedPhase.invalidate();onRevoke(epoch);
+ }
+ function native(value){
+  // Losing the observer is not evidence that a running game exited.
+  if(value)nativeClient=!!value.client;
+  const present=!!value?.game||value?.gameProcessPresent===true;
+  if(present&&!nativeGame){nativeGame=true;revoke();}
+  else if(!present&&nativeGame&&value?.gameProcessPresent===false){nativeGame=false;revoke();}
+ }
+ function observe(client,ticket){
+  if(ticket!==epoch)return false;
+  if(client?.connected)initialOffline=false;
+  manualPhase(client);signedPhase(client);
+  if(previouslyAllowed&&!manualPhase.current())revoke();
+  previouslyAllowed=manualPhase.current();
+  return signed();
+ }
+ const signed=()=>signedPhase.current()&&!nativeGame&&!liveCurrent()&&!hasLive();
+ const manual=()=>manualPhase.current()&&!nativeGame&&!liveCurrent()&&!hasLive();
+ function capture(check=signed){
+  const ticket=epoch,elevated=helperActive();
+  const manualUpdate=check===manual,withinLifetime=(manualUpdate?manualPhase:signedPhase).capture();
+  const current=()=>ticket===epoch&&elevated===helperActive()&&withinLifetime()&&check();
+  // A helper or disconnected event stream leaves a gap between polls.
+  // Ask the transport directly after staging, never the outer status() poll.
+  if(elevated||!eventsConnected()||manualUpdate&&initialOffline)current.refresh=async()=>{
+   if(!current())return false;
+   let client;
+   try{client=await readStatus();}catch{}
+   if(!current())return false;
+   if(!elevated&&!nativeClient&&initialOffline&&manualUpdate&&client?.connected===false&&client.clientAbsent===true&&client.gameProcessPresent===false)return true;
+   if(!idleClientPhase(client)){revoke();return false;}
+   return current();
+  };
+  return current;
+ }
+ async function recheckManual(){
+  if(manual()||eventsConnected()||nativeGame||liveCurrent()||hasLive())return;
+  const ticket=epoch,elevated=helperActive();
+  let client;
+  try{client=await readStatus();}catch{return;}
+  if(elevated===helperActive()&&idleClientPhase(client))observe(client,ticket);
+ }
+ return {epoch:()=>epoch,observe,revoke,native,live,liveCurrent,capture,signed,manual,recheckManual};
 }

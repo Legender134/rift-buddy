@@ -148,3 +148,17 @@ test('the startup timer cannot duplicate a pending manual check or prevent a lat
 test('an unchanged overdue idle startup still checks automatically once',async()=>{
  const f=startupUpdateFixture(),automatic=f.fire();assert.deepEqual(f.checks.map(check=>check.silent),[true]);f.checks[0].resolve({phase:'current'});await automatic;assert.equal(f.context.appUpdate.phase,'current');f.save.resolve();
 });
+
+test('an install rejection cannot restore an unverified ready badge before the main process replies',async()=>{
+ const code=source.slice(source.indexOf('async function installAppUpdate('),source.indexOf('async function updateData('));
+ for(const confirmed of [false,true]){
+  const previous={phase:'ready',record:{version:'2.0.0'}};
+  const ctx=vm.createContext({route:'settings',render(){},toast(){},appUpdate:previous,api:{installAppUpdate:async()=>{
+   if(confirmed)ctx.appUpdate={...previous};
+   throw Error(confirmed?'launch failed':'signature rejected');
+  }}});
+  await vm.runInContext(code+'installAppUpdate()',ctx);
+  assert.equal(ctx.appUpdate.phase,confirmed?'ready':'error');
+  if(!confirmed)assert.equal(ctx.appUpdate.record,undefined);
+ }
+});

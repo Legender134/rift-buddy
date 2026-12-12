@@ -1,5 +1,5 @@
 <template>
- <KeepAlive :max="5"><HistoryTabCards :key="tab" :items="items" :empty="empty" /></KeepAlive>
+ <KeepAlive :max="5"><HistoryTabCards :key="tab" :tab="tab" :items="items" :empty="empty" /></KeepAlive>
 </template>
 <script>
 // Each player tab keeps its card DOM while another tab is shown. KeepAlive

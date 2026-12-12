@@ -20,6 +20,22 @@ test('helper rejects expired and misplaced session files before starting a pipe'
  await assert.rejects(startHelper(s.file,{userData:s.root,bundleRoot:'.',quit(){}}),/已过期/);
  await assert.rejects(startHelper(s.file,{userData:path.dirname(s.root),bundleRoot:'.',quit(){}}),/无效连接会话/);
 });
+test('helper rejects malformed arguments, session types and install paths before connecting',async t=>{
+ for(const overrides of [
+  {secret:['0'.repeat(64)]},{pipe:['\\\\.\\pipe\\rift-buddy-'+'0'.repeat(32)]},
+  {installPath:{}},{installPath:'invalid\0path'},{installPath:'x'.repeat(501)},{parentPid:0}
+ ]){
+  const s=await session(overrides);
+  t.after(()=>fs.rm(s.root,{recursive:true,force:true}));
+  await assert.rejects(startHelper(s.file,{userData:s.root,bundleRoot:'.',quit(){}}),/会话|连接参数/);
+ }
+ const s=await session();
+ t.after(()=>fs.rm(s.root,{recursive:true,force:true}));
+ await assert.rejects(startHelper(s.file,{userData:s.file,bundleRoot:'.',quit(){}}),/无效连接会话/);
+ const other=path.join(s.root,'client-session-'+'0'.repeat(32)+'.json');
+ await fs.copyFile(s.file,other);
+ await assert.rejects(startHelper(other,{userData:s.root,bundleRoot:'.',quit(){}}),/会话/);
+});
 test('Windows helper pipe authenticates requests, permits no arbitrary operation and shuts down', {skip:process.platform!=='win32'},async()=>{
  const s=await session();let quit=false;
  const server=await startHelper(s.file,{userData:s.root,bundleRoot:path.resolve('.'),quit(){quit=true;}});
@@ -40,6 +56,39 @@ async function managerFixture(launch,options={}){
  const manager=createHelperManager({userData:root,bundleRoot:path.resolve('.'),executable:process.execPath,isPackaged:true,launch,onProgress:message=>progress.push(message),...options});
  return {root,progress,manager};
 }
+test('authenticated rune writes allow the complete serial readback and selection checks without extending ordinary reads',async t=>{
+ const timeouts=new Map();
+ const {manager,root}=await managerFixture(async()=>{},{
+  send:async(_config,operation,_payload,timeout)=>{timeouts.set(operation,timeout);return {ready:true};},
+ });
+ t.after(async()=>{await manager.shutdown();await fs.rm(root,{recursive:true,force:true});});
+ await manager.ensure();
+ for(const operation of ['applyRunes','prepareSelection','status'])await manager.request(operation,{});
+ assert.ok(timeouts.get('applyRunes')>15*4500);
+ assert.ok(timeouts.get('prepareSelection')>=timeouts.get('applyRunes'));
+ assert.equal(timeouts.get('status'),12000);
+});
+test('a manual authorization behind an expired automatic launch still starts exactly once',async t=>{
+ const entered=Promise.withResolvers(),permit=Promise.withResolvers(),files=[];
+ let attempts=0;
+ const f=await managerFixture(async options=>{
+  files.push(options.sessionFile);
+  entered.resolve();
+  await permit.promise;
+  if(!options.beforeSpawn())return false;
+  attempts++;
+ },{send:async()=>({ready:true})});
+ t.after(async()=>{await f.manager.shutdown();await fs.rm(f.root,{recursive:true,force:true});});
+ const automatic=f.manager.ensure(undefined,{beforeLaunch:()=>false});
+ await entered.promise;
+ const manual=f.manager.ensure();
+ permit.resolve();
+ assert.equal(await automatic,false);
+ assert.equal(await manual,true);
+ assert.equal(attempts,1);
+ assert.equal(f.progress.length,1);
+ for(const file of files)await assert.rejects(fs.stat(file),{code:'ENOENT'});
+});
 test('authorization startup reports cancellation, removes the session and permits one clean retry', {skip:process.platform!=='win32'},async()=>{
  let attempts=0,server;const launched=[];
  const s=await managerFixture(async options=>{

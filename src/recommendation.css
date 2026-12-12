@@ -221,6 +221,10 @@ body:has(.recommendation-ui,.recommendation-app) #overlay-root :is(button,input,
 .recommendation-app .client-connection-status span {font-size:var(--ui-small);color:var(--rb-muted)}
 .recommendation-app .client-connection-actions .btn:not(.primary) {background:var(--rb-raised);border-color:var(--rb-line);color:var(--rb-ink)}
 .recommendation-app .page[data-page=draft] {padding:16px 24px;overflow:hidden}
+@media (min-width:801px) {
+ .recommendation-app .page[data-page=draft] {display:flex;flex-direction:column}
+ .recommendation-app .page[data-page=draft] > .state-recovery {flex:none;max-height:45%;overflow-y:auto}
+}
 .recommendation-app .draft-compare-workspace {height:100%;gap:10px;min-height:0}
 .recommendation-app .draft-compare-header h1 {font-size:calc(22px * var(--text-scale));letter-spacing:-.3px;font-weight:650;color:var(--rb-ink)}
 .recommendation-app .page[data-page=draft] .task-roster.slots {gap:6px;flex-shrink:0;width:100%}

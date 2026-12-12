@@ -43,6 +43,10 @@ export function createHexAutoSession({pickWindowMs=4500,closeConfirmFrames=3,aut
   phase='idle';activeSlots=[];lastSig='';lastCardSlot=null;lastCardAt=0;missingFrames=0;
  }
 
+ function trackOffer(){
+  if(phase==='idle')phase='selecting';
+ }
+
  function noteCursor(point,gameBounds,now=Date.now(),geometry=null){
   if(phase!=='selecting')return null;
   const slot=cardSlotAtPoint(point,gameBounds,geometry);
@@ -52,19 +56,22 @@ export function createHexAutoSession({pickWindowMs=4500,closeConfirmFrames=3,aut
 
  function onDetection({visible,slots=[],foreground=true,now=Date.now()}={}){
   if(!foreground){
+   missingFrames=0;
    if(phase==='selecting'){
-    phase='paused';missingFrames=0;lastCardSlot=null;lastCardAt=0;
+    phase='paused';lastCardSlot=null;lastCardAt=0;
     return {action:'hide',reason:'background'};
    }
    return {action:'noop'};
   }
+  if(visible===null){missingFrames=0;return {action:'noop'};}
   if(visible){
    missingFrames=0;
    const sig=slotSignature(slots);
    const validIds=slots.filter(s=>Number.isSafeInteger(s?.id)&&s.id>0);
    if(phase==='idle'||phase==='paused'){
+    if(!validIds.length)return {action:'noop'};
     phase='selecting';
-    if(validIds.length){activeSlots=slots;lastSig=sig;}
+    activeSlots=slots;lastSig=sig;
     return {action:'show',slots:activeSlots};
    }
    // Already selecting: if IDs changed (e.g. player clicked Reroll on 1 or 3 cards),
@@ -82,8 +89,7 @@ export function createHexAutoSession({pickWindowMs=4500,closeConfirmFrames=3,aut
    return {action:'noop'};
   }
   // Not visible while game is in foreground:
-  if(phase==='paused'){reset();return {action:'noop'};}
-  if(phase==='selecting'){
+  if(phase==='selecting'||phase==='paused'){
    missingFrames++;
    if(missingFrames<closeConfirmFrames)return {action:'noop'};
    const picked=autoCommitPick&&lastCardSlot!==null&&(now-lastCardAt)<=pickWindowMs?activeSlots[lastCardSlot]:null;
@@ -97,7 +103,7 @@ export function createHexAutoSession({pickWindowMs=4500,closeConfirmFrames=3,aut
  }
 
  return {
-  reset,noteCursor,onDetection,
+  reset,trackOffer,noteCursor,onDetection,
   snapshot:()=>({phase,activeSlots,lastCardSlot,lastCardAt}),
  };
 }

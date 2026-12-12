@@ -118,20 +118,21 @@ export function createAbilitiesFeedSync({root,getData,fetcher=fetch,clock=defaul
    const result=verified??await fetchAbilitiesFeed(data,{fetcher,clock,keys});
    const current=()=>request.current()&&checks.get(version)===attempt&&data.abilityReference?.version!==version;
    if(!result||!current())return null;
+   const permit=canActivate.capture?.()||canActivate;
+   const beforePromote=permit.refresh?async()=>{if(!await permit.refresh())throw activationDeferred;}:null;
    const allowActivation=()=>{
     if(!isFresh(result.manifest.publishedAt,Date.parse(clock())))throw activationExpired;
-    if(!canActivate())throw activationDeferred;
+    if(!permit())throw activationDeferred;
     return true;
    };
    try{
     allowActivation();
     const {reference,envelope,asset}=result;
     await commitReferenceCache(filename,{envelope,asset:asset.toString('base64')},{
-     write,current:()=>current()&&allowActivation(),commit:()=>{data.abilityReference=reference;},
+     write,beforePromote,current:()=>current()&&allowActivation(),commit:()=>{data.abilityReference=reference;onUpdate();},
     });
     attempt.at=Date.parse(clock());
     attempt.interval=12*3600000;
-    onUpdate();
     return reference;
    }catch(error){
     if(error!==activationDeferred&&error!==activationExpired)throw error;

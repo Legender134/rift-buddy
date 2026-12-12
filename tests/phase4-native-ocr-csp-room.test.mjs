@@ -253,7 +253,7 @@ test('native hex-ocr-worker rejects PATH: / arbitrary file paths directly via st
   }
 });
 
-test('owned Node relay enforces memberId uniqueness/anti-spoofing, reserved-nick structuredClone and rotates memberId cleanly on 4003 reconnect', async t => {
+test('owned Node relay rejects spoofing and duplicates while stale-socket retries preserve memberId', async t => {
   const url = new URL('../relay/node-server.mjs', import.meta.url);
   const mockWs = 'data:text/javascript,' + encodeURIComponent(`
     export const WebSocket = {OPEN: 1};
@@ -328,7 +328,7 @@ test('owned Node relay enforces memberId uniqueness/anti-spoofing, reserved-nick
   assert.equal(JSON.parse(ws1.sent.at(-1)).memberId, idB);
 
   // 2. Stale-socket 4003 reconnect via createRoomService against real relay/node-server.mjs
-  // rotates ownMemberId alongside nick rename AND keeps reserved-nick peers structuredClone-safe!
+  // retains the membership and recovers when the relay releases the old socket.
   const legacyToString = connectRaw('777999');
   const seenHellos = [];
   const clientSockets = [];
@@ -405,7 +405,8 @@ test('owned Node relay enforces memberId uniqueness/anti-spoofing, reserved-nick
     const poll = setInterval(() => {
       const snap = svc.snapshot();
       const self = snap.members.find(m => m.self);
-      if (snap.link === 'connected' && self?.nick === 'Player2') {
+      if(seenHellos.length>=2&&firstClient.serverSock.readyState!==3)firstClient.serverSock.close(1000,'stale transport released');
+      if (seenHellos.length>=3&&snap.link === 'connected' && self?.nick === 'Player') {
         clearTimeout(deadline);
         clearInterval(poll);
         resolve();
@@ -421,11 +422,11 @@ test('owned Node relay enforces memberId uniqueness/anti-spoofing, reserved-nick
   assert.equal(toStringPeer.memberId, undefined, 'reserved-nick peer must not inherit Object.prototype properties');
 
   const recoveredSelf = cloned.members.find(m => m.self);
-  assert.equal(recoveredSelf.nick, 'Player2');
+  assert.equal(recoveredSelf.nick, 'Player');
   assert.ok(sanitizeMemberId(recoveredSelf.memberId));
-  assert.notEqual(recoveredSelf.memberId, originalMemberId, '4003 reconnect must rotate memberId');
+  assert.equal(recoveredSelf.memberId, originalMemberId, '4003 reconnect preserves the membership');
   assert.ok(seenHellos.length >= 3);
-  assert.notEqual(seenHellos.at(-1).memberId, seenHellos[0].memberId);
+  assert.ok(seenHellos.every(hello=>hello.memberId===originalMemberId&&hello.nick==='Player'));
 
   firstClient.serverSock.close(1000, 'cleanup');
   legacyToString.close(1000, 'cleanup');

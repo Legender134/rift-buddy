@@ -18,6 +18,7 @@ import {createChampionUsageCollector} from '../services/champion-usage-collector
 import {createRoomUsagePublisher} from '../services/room-champion-usage.mjs';
 import {cacheMissingImages,loadImageOverrides} from '../services/image-cache.mjs';
 import {importItemSet} from '../services/item-sets.mjs';
+import {createItemSetOwnership} from '../services/item-set-ownership.mjs';
 import {commitReferenceCache} from '../services/reference-cache-write.mjs';
 
 const liveOwn={riotId:'private-self',rawChampionName:'game_character_displayname_aSHE',team:'ORDER',items:[]};
@@ -434,16 +435,16 @@ async function tempDirectory(t){
 
 function roomUsageFixture(collector){
  const sent=[];
- let own=null,flush=null;
+ let own=null,flush=null,sessionGen=0;
  const room={
-  snapshot:()=>({mode:'host',championUsage:true,members:[{self:true,share:own}]}),
+  snapshot:()=>({mode:'host',room:'123456',championUsage:true,members:[{self:true,memberId:'test-room-'+sessionGen,share:own}]}),
   publish:value=>{own=value;sent.push(value);},
  };
  const publisher=createRoomUsagePublisher({
-  getService:()=>room,getSummary:()=>collector.snapshot(),getMass:()=>.85,
+  getService:()=>room,getSummary:()=>collector.snapshot(),getAccount:()=>collector.roomAccount(),getMass:()=>.85,
   setTimer:fn=>{flush=fn;return 1;},clearTimer:()=>{flush=null;},
  });
- return {publisher,sent,flush:()=>{const callback=flush;flush=null;callback?.();}};
+ return {publisher,sent,enter:()=>{own=null;publisher.begin(room,++sessionGen);publisher.sync();},flush:()=>{const callback=flush;flush=null;callback?.();}};
 }
 
 test('identity-less account switches revoke previous usage and cannot carry the old identity hint into a later switch',async()=>{
@@ -452,7 +453,8 @@ test('identity-less account switches revoke previous usage and cannot carry the 
  const contexts=[];
  const service=createMatchHistoryService({
   now:()=>clock,
-  discover:async()=>({port:20101,password:'fixture',region:'UNKNOWN'}),
+  discover:async()=>({port:20101,password:'fixture',region:'KR'}),
+  sgp:async()=>{throw Error('mock SGP unavailable');},
   request:async(_auth,route)=>{
    if(route==='/lol-summoner/v1/current-summoner')return own;
    assert.match(route,/\/matches\?/);
@@ -472,6 +474,7 @@ test('identity-less account switches revoke previous usage and cannot carry the 
  const client={connected:true,phase:'Lobby',receivedAt:new Date(clock).toISOString()};
  await collector.observe({...client,own},transport);
  const first=collector.snapshot().session;
+ room.enter();
  room.flush();
  assert.deepEqual(room.sent.at(-1).championUsage.usage.counts,{Ashe:1});
  const start=room.sent.length;
@@ -488,7 +491,8 @@ test('identity-less account switches revoke previous usage and cannot carry the 
  await switched;
  assert.notEqual(collector.snapshot().session,first);
  room.flush();
- assert.deepEqual(room.sent.at(-1).championUsage.usage.counts,{Ahri:1});
+ assert.deepEqual(collector.snapshot().usage.counts,{Ahri:1});
+ assert.equal(room.sent.at(-1).championUsage,null,'The old membership cannot send the replacement account');
  assert.ok(room.sent.slice(start).every(frame=>!frame.championUsage?.usage.counts.Ashe));
  const beforeReturn=room.sent.length,returnGate=Promise.withResolvers();
  own={summonerId:1,puuid:'synthetic-account-a'};
@@ -500,8 +504,11 @@ test('identity-less account switches revoke previous usage and cannot carry the 
  returnGate.resolve();
  await returned;
  room.flush();
- assert.deepEqual(room.sent.at(-1).championUsage.usage.counts,{Ashe:1});
+ assert.deepEqual(collector.snapshot().usage.counts,{Ashe:1});
+ assert.equal(room.sent.at(-1).championUsage,null,'A confirmed switch permanently revokes the old membership');
  assert.ok(room.sent.slice(beforeReturn).every(frame=>!frame.championUsage?.usage.counts.Ahri));
+ room.enter();room.flush();
+ assert.deepEqual(room.sent.at(-1).championUsage.usage.counts,{Ashe:1});
 });
 
 test('a due discovery suspends a completed summary until a fresh status without region is verified',async()=>{
@@ -514,7 +521,7 @@ test('a due discovery suspends a completed summary until a fresh status without 
    if(op==='own-summary-context'){
     seen.push(payload);
     if(server==='TENCENT_HN1')await gate.promise;
-    return {session:server==='TENCENT_HN10'?a:b,server};
+    return {session:server==='TENCENT_HN10'?a:b,server,cacheKey:(server==='TENCENT_HN10'?a:b).repeat(2)};
    }
    return {session:payload.session,cursor:'c'.repeat(32),target:500,source:'lcu',scanned:1,identified:1,complete:true,counts:payload.session===a?{22:1}:{103:1}};
   },
@@ -522,6 +529,7 @@ test('a due discovery suspends a completed summary until a fresh status without 
  const room=roomUsageFixture(collector);
  const own={puuid:'same-puuid-across-regions'},status=()=>({connected:true,phase:'Lobby',receivedAt:new Date(clock).toISOString(),own});
  await collector.observe(status(),transport);
+ room.enter();
  room.flush();
  assert.deepEqual(room.sent.at(-1).championUsage.usage.counts,{Ashe:1});
  const start=room.sent.length;
@@ -534,8 +542,11 @@ test('a due discovery suspends a completed summary until a fresh status without 
  gate.resolve();
  await pending;
  room.flush();
- assert.deepEqual(room.sent.at(-1).championUsage.usage.counts,{Ahri:1});
+ assert.deepEqual(collector.snapshot().usage.counts,{Ahri:1});
+ assert.equal(room.sent.at(-1).championUsage,null,'A region change cannot publish to the old membership');
  assert.ok(room.sent.slice(start).every(frame=>!frame.championUsage?.usage.counts.Ashe));
+ room.enter();room.flush();
+ assert.deepEqual(room.sent.at(-1).championUsage.usage.counts,{Ahri:1});
 });
 
 test('a fresh identity for an already scanned replacement account binds after discovery without another page',async()=>{
@@ -580,7 +591,7 @@ test('a newer unconfirmed status invalidates a previous identity reply',async()=
   request:async(_t,op,payload)=>{
    if(op==='own-summary-context'){
     assert.deepEqual(payload,{});
-    const reply={session,server:'KR'};
+    const reply={session,server:'KR',cacheKey:session.repeat(2)};
     const probe=++probes;
     if(probe===2){firstProbe.resolve();await firstReply.promise;}
     if(probe===3){secondProbe.resolve();await secondReply.promise;}
@@ -592,6 +603,7 @@ test('a newer unconfirmed status invalidates a previous identity reply',async()=
  const room=roomUsageFixture(collector),share={lineup:[],pick:null};
  const client={connected:true,phase:'Lobby',receivedAt:new Date(clock).toISOString()};
  await collector.observe({...client,own:{summonerId:1}},transport);
+ room.enter();
  room.flush();
  assert.deepEqual(room.sent.at(-1).championUsage.usage.counts,{Ashe:1});
  const start=room.sent.length;
@@ -608,7 +620,8 @@ test('a newer unconfirmed status invalidates a previous identity reply',async()=
  secondReply.resolve();
  await newest;
  room.flush();
- assert.deepEqual(room.sent.at(-1).championUsage.usage.counts,{Ahri:1});
+ assert.deepEqual(collector.snapshot().usage.counts,{Ahri:1});
+ assert.equal(room.sent.at(-1).championUsage,null);
  assert.ok(room.sent.slice(start).every(frame=>!frame.championUsage?.usage.counts.Ashe));
 });
 
@@ -640,6 +653,7 @@ test('a fresh confirmed account status supersedes an identity-less probe before 
  const client={connected:true,phase:'Lobby',receivedAt:new Date(clock).toISOString()};
  const statusA={...client,own:{summonerId:1},region:a.server};
  await collector.observe(statusA,transport);
+ room.enter();room.flush();
  assert.deepEqual(room.sent.at(-1).championUsage.usage.counts,{Ashe:1});
  const start=room.sent.length;
  identity=b;
@@ -754,6 +768,7 @@ test('identity checks revoke cached counts in flight and failed pages cannot res
   const client={connected:true,phase:'Lobby',receivedAt:new Date(clock).toISOString()};
   const scan=collector.observe({...client,own:{summonerId:1}},transport);
   await started.promise;
+  room.enter();
   room.flush();
   assert.deepEqual(room.sent.at(-1).championUsage.usage.counts,{Ashe:1});
   const start=room.sent.length;
@@ -1002,7 +1017,7 @@ test('returned overrides reflect disk changes made while an image download was p
  assert.deepEqual(result.overrides,{'champion/Appeared':pathToFileURL(path.join(folder,'Appeared.png')).href});
 });
 
-test('parallel item-set discovery keeps deletions ordered and rechecks both files for every unlink',async t=>{
+test('parallel verification of recorded item sets keeps deletions ordered and rechecks both files for every unlink',async t=>{
  const game=await tempDirectory(t);
  await fs.writeFile(path.join(game,'LeagueClient.exe'),'fixture');
  const champions=Array.from({length:12},(_,i)=>({id:'Hero'+i,key:i+1,name:'Hero'+i}));
@@ -1021,12 +1036,16 @@ test('parallel item-set discovery keeps deletions ordered and rechecks both file
  await fs.writeFile(external,JSON.stringify(setFor(redirected)));
  const stale=realHeroes.slice(1,4).map(h=>path.join(folder(h),setFor(h).uid+'.json'));
  const legacy=path.join(globalDir,selected.uid+'.json'),foreign=path.join(folder(realHeroes[4]),setFor(realHeroes[4]).uid+'.json');
- const seed=()=>Promise.all(stale.map((file,i)=>fs.writeFile(file,JSON.stringify(setFor(realHeroes[i+1])))));
- await seed();await fs.writeFile(legacy,JSON.stringify({...selected,type:'global',map:'any'}));await fs.writeFile(foreign,'personal build');
+ const ownership=createItemSetOwnership(game);
+ const seedOwned=async(file,value)=>{const bytes=Buffer.from(JSON.stringify(value));await fs.writeFile(file,bytes);assert(await ownership.remember(game,file,value.uid,bytes));};
+ const seed=async()=>{for(const [i,file] of stale.entries())await seedOwned(file,setFor(realHeroes[i+1]));};
+ await seed();await seedOwned(legacy,{...selected,type:'global',map:'any'});await fs.writeFile(foreign,'personal build');
+ assert(await ownership.remember(game,path.join(folder(redirected),setFor(redirected).uid+'.json'),setFor(redirected).uid,await fs.readFile(external)));
  let scanning=false,active=0,peak=0,verified=0,unlinks=0,replaceAfterFirst=false;
  const seenReads=new Map(),seenStats=new Map();
  const io={...fs,
-  readdir:async(file,opts)=>{const rows=await fs.readdir(file,opts);if(file===base)scanning=true;return rows;},
+  link:async(...args)=>{await fs.link(...args);scanning=true;},
+  rename:async(...args)=>{await fs.rename(...args);scanning=true;},
   lstat:async file=>{
    if(!scanning)return fs.lstat(file);
    seenStats.set(file,(seenStats.get(file)||0)+1);
@@ -1041,7 +1060,8 @@ test('parallel item-set discovery keeps deletions ordered and rechecks both file
    return fs.readFile(file,...args);
   },
   unlink:async file=>{
-   assert.equal(verified,++unlinks,'selected bytes must be verified for this specific deletion');
+   if(file.endsWith('.tmp'))return fs.unlink(file);
+   assert.equal(verified,++unlinks+1,'selected bytes must be verified for this specific deletion after initial post-commit read-back');
    assert.ok(seenStats.get(file)>=2&&seenReads.get(file)>=2,'candidate type and bytes must be rechecked');
    await fs.unlink(file);
    if(replaceAfterFirst&&unlinks===1){
@@ -1050,7 +1070,7 @@ test('parallel item-set discovery keeps deletions ordered and rechecks both file
    }
   },
  };
- const write=()=>importItemSet({itemSet:selected,data},{discover:async()=>({port:23456}),request:async(_auth,route)=>{
+ const write=()=>importItemSet({itemSet:selected,data,ownershipRoot:game},{discover:async()=>({port:23456}),request:async(_auth,route)=>{
   assert.equal(route,'/data-store/v1/install-dir');return game;
  },io});
  const result=await write();

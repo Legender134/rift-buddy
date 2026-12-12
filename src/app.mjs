@@ -1,3 +1,4 @@
+import {manageHexStatistics} from './core/hex-current-statistics.mjs';
 import {createFeedbackUI} from './feedback-view.mjs';
 import {hexAugmentDetail} from './core/hex-augment-detail.mjs';
 import {renderHexRankingsTabs,renderHexChampionsRanking,renderHexAugmentsRanking} from './hex-rankings-view.mjs';
@@ -21,7 +22,7 @@ import {itemSetSuccessStatus} from './preparation-receipts.mjs';
 import {preparationProgressView} from './preparation-progress-view.mjs';
 import {createDisclosureState} from './disclosure-state.mjs';
 import {pregameControls} from './pregame-controls-view.mjs';
-import {rankedDraftPolicy,selectionReferenceScope} from './core/ranked-draft.mjs';
+import {publicDraftTeam,rankedDraftPolicy,selectionReferenceScope} from './core/ranked-draft.mjs';
 import {resolvedRankedDraft,enemyRolesSignature} from './core/enemy-roles.mjs';
 import {createPreparationContext} from './core/preparation-context.mjs';
 import {createRendererDataState,awaitDataOperation,hasDataRevision} from './renderer-data-state.mjs';
@@ -39,7 +40,7 @@ import {recommendationDraft,comparisonDraft,editableLocalDraft,localPickLocked,c
 import {adoptedTaskView} from './draft-task-view.mjs';
 import {stateRecoveryView} from './state-recovery-view.mjs';
 import {clientRenderIdentity,normalizePartyIds} from './core/client-party.mjs';
-import {canonicalJSON} from './core/content-fingerprint.mjs';
+import {canonicalJSON,fingerprint} from './core/content-fingerprint.mjs';
 import {validPartyCount,markedPartyCount,initialPartyCount,selectionPartyCount,reconcilePartyRange,movePartyMark,savedPartyCount,partyRangeMode,partyRangeCount} from './core/party-range.mjs';
 import {pregamePhase,partyWithPregameIntents,restoredRoleClaim,pregameHeroRoleChange,pregameLobbyContext} from './core/pregame-intent.mjs';
 import {companionHeroAction} from './core/companion-action.mjs';
@@ -47,7 +48,7 @@ import {rankedClientRoles} from './core/builds.mjs';
 import {playerFlowSettings} from './player-flow-settings.mjs';
 import {rollbackUnacceptedState} from './core/save-state.mjs';
 import {rebaseWindowState,equalWindowState} from './core/window-state.mjs';
-import {localPickEligibility} from './core/pick-eligibility.mjs';
+import {localPickEligibility,publicUnavailableChampions} from './core/pick-eligibility.mjs';
 import {pickEligibilityView} from './pick-eligibility-view.mjs';
 import {summonerSelector} from './summoner-selection-view.mjs';
 import {heroCoach} from './core/hero-coach.mjs';
@@ -92,7 +93,7 @@ import {createSharedPreparationController} from './controllers/shared-preparatio
 import {createRoomActionHandler} from './controllers/room-actions.mjs';
 import {createReferenceActionHandler} from './controllers/reference-actions.mjs';
 import {windowInfoDialog,windowInfoText} from './window-info-view.mjs';
-import {roomPanel} from './room-view.mjs';
+import {roomPanel,roomMemberBindingControls} from './room-view.mjs';
 import {clientPreparationPlan,clientPreparationControls,clientPreparationKey,preparationGameId} from './client-preparation-view.mjs';
 import {shareFromSlots,sanitizeNick} from './core/room.mjs';
 import {captureRoomStrategy,captureRoomConfigurations,roomPlayerRole,roomClientPlan} from './core/room-configuration.mjs';
@@ -107,7 +108,7 @@ import {catalogChoiceFor,catalogChoiceCompatible,catalogChoiceMatches,catalogCon
 import {personalCombo,loadPersonalCombo} from './core/personal-combo.mjs';
 import {ROLES,STYLES,DUOS,TRIOS,CROSS_SYNERGIES,COMBINATION_SOURCE,profile,RULES_VERSION} from './core/rules.mjs';
 import {createSlots,recommend,analyzeTeam,mergeClientSession,validateSlots,clearClientPicks,currentCombo,comboContextKnown,automaticCreativePlan} from './core/recommend.mjs';
-import {DRAFT_SCOPES,CLIENT_POSITION_ROLES,draftTargets,scopeSlots,effectiveDraftScope,moveChampion,moveDisplayedChampion,selectManualChampion,assignClientChampion,clientDraftStatus,clearDraftPicks,manualPlayerSlot,restorePlayerPosition,clearManualPlayerPosition,publicClientGameId,reconcileClientDraft,publicDraftPicks,unassignedPublicPicks} from './core/draft.mjs';
+import {DRAFT_SCOPES,CLIENT_POSITION_ROLES,draftTargets,scopeSlots,effectiveDraftScope,moveChampion,moveDisplayedChampion,selectManualChampion,assignClientChampion,clientDraftStatus,clearDraftPicks,draftRoleOwnedByOther,confirmedManualRole,localDraftPosition,manualPlayerSlot,clearManualPlayerPosition,publicClientGameId,reconcileClientDraft,publicDraftPicks,unassignedPublicPicks} from './core/draft.mjs';
 import {combinationDialog,combinationRows} from './draft-library-view.mjs';
 import {getBuild,buildAsText,SHARDS,isFreshBuildReference,buildRoleEvidence,validReferenceForUse} from './core/builds.mjs';
 import {attributeReference} from './core/skill-summary.mjs';
@@ -141,7 +142,7 @@ import {ongoingGameView} from './ongoing-game-view.mjs';
 import {captureScroll,restoreScroll} from './scroll-state.mjs';
 import {ongoingGameAnalysisView} from './ongoing-game-analysis-view.mjs';
 import {analyzeAkariHistory,analyzeAkariTeam,compactAkariTimeline,inferHistoricalGroups} from './core/akari/bridge.mjs';
-import {matchHistoryToolsView,privateHistoryState,privateHistoryFilterTab} from './match-history-tools-view.mjs';
+import {historyGameProjection,invalidatePrivateHistoryState,matchHistoryToolsView,privateHistoryState,privateHistoryFilterTab} from './match-history-tools-view.mjs';
 import {parseHistoryFilterTree} from './core/match-history/filters.mjs';
 import {historyNavigationView} from './match-history-navigation-view.mjs';
 import {bindHistoryTooltips} from './match-history-hover.mjs';
@@ -150,8 +151,11 @@ import {nextTick} from './generated/vue.runtime.mjs';
 import {installLazyDetails} from './lazy-details.mjs';
 import {ongoingTooltipView} from './ongoing-game-hover.mjs';
 import {updateHistoryFilterTree,saveHistoryFilterPreset,loadHistoryFilterPreset,removeHistoryFilterPreset,historyRelativeTimeRange} from './match-history-filter-tree.mjs';
-function matchHistoryView(state,data){
-  const shown={...privateHistoryState(state),championUsage,familiarityMass:saved?.preferences?.familiarityMass,compact:window.innerWidth<=1050},tab=shown.tabs.find(t=>t.id===state.current);for(const entry of shown.tabs)if(entry.page)entry.page={...entry.page,fullAnalysis:entry.analysis};const html=baseHistoryView(shown,data,{vueCards:true});if(!tab?.page)return html;
+function matchHistoryView(state,data,projection=privateHistoryState(state)){
+ const tab=projection.tabs.find(t=>t.id===state.current);
+ const tabs=projection.tabs.map(entry=>entry.page?{...entry,page:{...entry.page,fullAnalysis:entry.analysis}}:entry);
+ const shown={...projection,tabs,championUsage,familiarityMass:saved?.preferences?.familiarityMass,compact:window.innerWidth<=1050};
+ const html=baseHistoryView(shown,data,{vueCards:true});if(!tab?.page)return html;
  const filtered=Object.entries(tab.filter).some(([key,value])=>key!=='excludePve'&&key!=='advanced'&&!!value)||!!tab.filter.advanced?.rules.length;
  const tools=matchHistoryToolsView(tab,{streamer:state.streamer,note:ongoing.state.notes[tab.page.player.puuid]||'',data,masteryQuery:tab.masteryQuery||''}),analysis=ongoingGameAnalysisView(tab.analysis,data,{streamer:state.streamer}),filterTab=state.streamer?privateHistoryFilterTab(tab):tab;
  const filters=state.streamer?`<fieldset disabled class="history-streamer-filters"><small>隐私展示期间暂停编辑含身份的筛选条件</small>${advancedHistoryFilters(filterTab,data)}</fieldset>`:advancedHistoryFilters(filterTab,data);
@@ -167,8 +171,9 @@ let championUsage=null;
 let draftAdvanced=false,lastClientRead=null,lastRenderedClient='';
 let rankedRolesCache=null;const currentRankedRoles=()=>{const source=JSON.stringify(normalizeBuildSource(data.buildSource));if(rankedRolesCache?.builds!==data.builds||rankedRolesCache?.patch!==data.patch||rankedRolesCache?.source!==source)rankedRolesCache={builds:data.builds,patch:data.patch,source,value:rankedClientRoles(data)};return rankedRolesCache.value;};
 const includePublicPreselection=()=>!rankedDraftPolicy(client).ranked&&saved.preferences.includePreselected===true;
-const currentParty=()=>rankedDraftPolicy(client).ranked?client.party:partyWithPregameIntents(client.party,room,saved.draft?.preselection);
-const clientSyncOptions=()=>({autoArrange:saved.preferences.autoArrange!==false,autoParty:saved.preferences.autoParty!==false,party:currentParty(),partyCount:partyRangeCount(saved.draft),partyRangeMode:partyRangeMode(saved.draft?.partyRangeMode),roleOrder:currentRankedRoles(),ownRole:taskOwnRole(),creativePlan:activeCreativePlan});
+const currentParty=()=>rankedDraftPolicy(client).ranked?client.party:partyWithPregameIntents(client.party,room,saved.draft?.preselection,{gameId:publicClientGameId(client)});
+const clientSyncOptions=()=>({autoArrange:saved.preferences.autoArrange!==false,autoParty:saved.preferences.autoParty!==false,party:currentParty(),partyCount:partyRangeCount(saved.draft),partyRangeMode:partyRangeMode(saved.draft?.partyRangeMode),roleOrder:currentRankedRoles(),ownRole:taskOwnRole(),playerPosition:saved.draft?.playerPosition,creativePlan:activeCreativePlan,
+ eligibleByRole:localPickEligibility(client,slots,data.champions,{scope,soloRole,playerPosition:saved.draft?.playerPosition}).eligibleByRole});
 function refreshPartyRange(){
  if(!client.connected||!client.session&&!pregamePhase(client.phase))return false;
  const count=validPartyCount(partyRangeCount(saved.draft))?partyRangeCount(saved.draft):initialPartyCount(client.party);
@@ -227,21 +232,34 @@ async function changeWindowBuildSource(source){
  finally{if(pendingBuildSourceEpoch===epoch){pendingBuildSourceEpoch=null;buildSourceDraft=null;drainExternalState();}}
 }
 const historyRequest=(operation,payload)=>api.matchHistory?api.matchHistory(operation,payload):Promise.reject(Error('请在桌面版连接客户端后查询战绩'));
-function currentHistoryCards(){
- const shown=privateHistoryState(history.state),tab=shown.tabs.find(t=>t.id===shown.current);
+function currentHistoryCards(shown){
+ const tab=shown.tabs.find(t=>t.id===shown.current);
  return historyCardsView({...shown,tabs:tab?.page?[{...tab,page:{...tab.page,fullAnalysis:tab.analysis}}]:shown.tabs},data);
 }
-function refreshHistoryAnalysis(){
- const tab=privateHistoryState(history.state).tabs.find(t=>t.id===history.state.current);if(!tab?.page)return;
+function refreshHistoryAnalysis(tab){
+ if(!tab?.page)return;
  const focus=disclosureState.captureFocus(app);disclosureState.capture(renderedDisclosureScope,app);
- const summary=app.querySelector('.history-summary');if(summary){const holder=document.createElement('template');const visible=history.visible().map(game=>tab.page.games.find(row=>row.id===game.id)||game);holder.innerHTML=historySummaryView(data,visible,{...tab.page,fullAnalysis:tab.analysis});summary.replaceWith(holder.content);}
+ const summary=app.querySelector('.history-summary');if(summary){const holder=document.createElement('template');const games=history.visible();const visible=history.state.streamer?games.map(game=>historyGameProjection(tab,game.id,false)).filter(Boolean):games;holder.innerHTML=historySummaryView(data,visible,{...tab.page,fullAnalysis:tab.analysis});summary.replaceWith(holder.content);}
  const analysis=app.querySelector('.history-full-analysis');if(analysis){const body=analysis.querySelector('[data-history-analysis-body]');if(body)body.innerHTML=ongoingGameAnalysisView(tab.analysis,data,{streamer:history.state.streamer});}
  disclosureState.restore(renderedDisclosureScope,app);disclosureState.restoreFocus(focus,app);
 }
 // Card-local state (detail tabs, charts, event filters, table search) patches
 // only the Vue card list; the full shell renders when Vue does not own the list.
-function updateHistoryCards(){if(route!=='history'||!data||!vueRoutes.update('history',currentHistoryCards()))return false;historyTooltips.close();return true;}
-let historySearchResults=null,historySearchLayer=null,historySearchPrivate=false,historySearchIntent=null;
+function updateHistoryCards({analysisChanged=false}={}){
+ if(route!=='history'||!data)return false;
+ if(renderInteraction.defer())return null;
+ const projection=privateHistoryState(history.state);
+ if(!vueRoutes.update('history',currentHistoryCards(projection)))return false;
+ publishHistoryHover(projection);
+ if(analysisChanged)refreshHistoryAnalysis(historyHoverTab);
+ scrollHistoryReview();
+ historyTooltips.close();return true;
+}
+let historySearchResults=null,historySearchLayer=null,historySearchPrivate=false,historySearchIntent=null,historyHoverTab=null,historyHoverPrivate=false;
+function publishHistoryHover(projection){
+ historyHoverTab=projection.tabs.find(tab=>tab.id===projection.current);
+ historyHoverPrivate=!!projection.streamer;
+}
 function submitHistorySearch(){historySearchIntent={query:String(history.state.query).trim(),source:history.state.source,server:history.state.server};return history.search();}
 function presentHistorySearchResults(explicit=false){
  if(route!=='history')return;
@@ -258,81 +276,141 @@ function presentHistorySearchResults(explicit=false){
  overlay.innerHTML=matchHistorySearchView(privateHistoryState(history.state));historySearchLayer=overlay.firstElementChild;restore?.();
 }
 const history=createHistoryController({request:historyRequest,analyze:analyzeAkariHistory,onChange:change=>{
+ if(change?.type==='account-reset'){
+  resetHistoryPresentation();
+  if(historySearchLayer&&overlay.firstElementChild===historySearchLayer)closeOverlay();
+  historySearchIntent=null;historySearchLayer=null;historySearchResults=null;
+ }
  if(route!=='history')historySearchIntent=null;
  if(route==='history'&&data){
+ if(change?.type==='collection-progress'){
+  if(change.tabId!==history.state.current)return;
+  const status=app.querySelector('[data-history-collection-progress]');
+  if(status)status.textContent=`正在收集更多对局，已加载 ${change.loaded} 局`;
+  const filtered=change.filtered&&app.querySelector('[data-history-filter-progress]');
+  if(filtered)filtered.textContent=`收集结果：已扫描 ${change.scanned} 局，匹配 ${change.loaded} 局。单次最多扫描 500 局，仅保留匹配结果。`;
+  return;
+ }
  // A profile shows only in its own tab; a background tab's late profile needs no render.
  if(change?.type==='profile'&&change.tabId!==history.state.current)return;
- if(change?.type==='detail'){if(change.tabId!==history.state.current)return;if(updateHistoryCards()){if(change.analysisChanged)refreshHistoryAnalysis();return;}}render();presentHistorySearchResults();if(history.state.error)toast(history.state.streamer?'查询失败，请检查连接':history.state.error,true);}}});
+ if(change?.type==='detail'){if(change.tabId!==history.state.current)return;if(updateHistoryCards(change)!==false)return;}render();presentHistorySearchResults();if(history.state.error)toast(history.state.streamer?'查询失败，请检查连接':history.state.error,true);}}});
 function acceptChampionUsage(value){
  if(!value||!Number.isSafeInteger(value.revision)||championUsage&&value.revision<=championUsage.revision)return;
  const accountChanged=!!championUsage&&value.session!==championUsage.session;
  const before=data?recommendationKey(recommendationInput()):null;
- championUsage=value;history.observeClient({...client,historySession:value.session||''});
+ championUsage=value;const observed={...client,historySession:value.session||''};history.observeClient(observed);ongoing.observeClient(observed);
  if(accountChanged||before&&before!==recommendationKey(recommendationInput())){markResultStale();cancelRecommendation({releaseFactory:accountChanged});results=[];offset=0;if(data){if(windowLayout.docked||route==='draft')render();queueCompanionRecommendation();}}
  if(route==='history'&&data){if(!patchChampionUsage(app,value,data,{mass:saved.preferences.familiarityMass}))render();history.autoLoadOwn(client,value).catch(error=>toast(error.message,true));}
 }
-const historyTooltips=bindHistoryTooltips({document,getData:()=>data,getGame:element=>{
- const tab=privateHistoryState(history.state).tabs.find(value=>value.id===history.state.current),id=Number(element.dataset.tipGame??element.closest('[data-history-match]')?.dataset.historyMatch);
- return tab?.details[id]?.game||tab?.page?.games.find(game=>game.id===id);
-}});
+const historyTooltips=bindHistoryTooltips({document,getData:()=>data,
+ allow:element=>route==='history'&&!windowLayout.docked&&!element.closest('[hidden]')&&historyHoverTab?.id===history.state.current&&historyHoverPrivate===!!history.state.streamer,
+ getGame:element=>historyGameProjection(historyHoverTab,Number(element.dataset.tipGame??element.closest('[data-history-match]')?.dataset.historyMatch))});
 // Loading ten players emits a change per page, rank and sample batch, and each
 // one repaints the whole page. Paint at most every 150 ms; the last change still paints.
 let ongoingPainted=0,ongoingPaint=null;
-function paintOngoing(){ongoingPaint=null;if(route!=='ongoing'||!data)return;ongoingPainted=performance.now();render();}
-const ongoing=createOngoingGameController({request:historyRequest,analyze:analyzeAkariHistory,teamAnalyze:analyzeAkariTeam,infer:inferHistoricalGroups,compact:compactAkariTimeline,onChange:()=>{if(route!=='ongoing'||!data||ongoingPaint)return;const wait=150-(performance.now()-ongoingPainted);if(wait<=0)paintOngoing();else ongoingPaint=setTimeout(paintOngoing,wait);}});
-const ongoingTooltips=bindHistoryTooltips({document,attribute:'data-ongoing-tip',getData:()=>data,render:(element,value)=>value?ongoingTooltipView(ongoing.state,element,value):''});
+function paintOngoing(){ongoingPaint=null;if(route!=='ongoing'||windowLayout.docked||!data)return;ongoingPainted=performance.now();render();}
+const ongoing=createOngoingGameController({request:historyRequest,analyze:analyzeAkariHistory,teamAnalyze:analyzeAkariTeam,infer:inferHistoricalGroups,compact:compactAkariTimeline,onChange:change=>{
+ if(change?.type==='account-reset'){
+  clearOngoingPresentation();
+  if(overlay.querySelector('#ongoing-note-input'))closeOverlay();
+  for(const surface of app.querySelectorAll('.ongoing-page'))surface.hidden=true;
+ }
+ if(route!=='ongoing'||windowLayout.docked||!data||ongoingPaint!==null)return;
+ const wait=change?.type==='account-reset'?0:150-(performance.now()-ongoingPainted);
+ if(wait<=0)paintOngoing();else ongoingPaint=setTimeout(paintOngoing,wait);
+}});
+const ongoingTooltips=bindHistoryTooltips({document,attribute:'data-ongoing-tip',getData:()=>data,allow:element=>route==='ongoing'&&!windowLayout.docked&&!element.closest('[hidden]'),render:(element,value)=>value?ongoingTooltipView(ongoing.state,element,value):''});
 function syncStreamerPreference(){
- const streamer=saved.preferences.ongoing?.streamer===true;
+ const streamer=deferredPrivacy||saved.preferences.ongoing?.streamer===true;
  if(history.state.streamer!==streamer){
   history.state.streamer=streamer;
+  resetHistoryPresentation();
+  clearOngoingPresentation();
+  if(historySearchLayer&&overlay.firstElementChild===historySearchLayer)historySearchLayer.hidden=true;
+  for(const surface of app.querySelectorAll('.ongoing-page'))surface.hidden=true;
   if(streamer){
    // Hide the previous room markup even if a drag or native menu delays repaint.
    for(const surface of app.querySelectorAll('.room-panel,.room-ballot-board,.ballot-adoption[title]'))surface.hidden=true;
    renderInteraction.invalidate();
    restoredDraftRenderInteraction.invalidate();
-   if(overlay.querySelector('.room-configuration,[data-action="room-adopt-ballot"]'))closeOverlay();
+   if(overlay.querySelector('.room-configuration,[data-action="room-adopt-ballot"],.task-members-dialog,#ongoing-note-input'))closeOverlay();
+   const notice=document.getElementById('toast');if(notice)notice.textContent='';
   }
   const focused=document.activeElement;
   if(route==='history'&&focused?.id==='history-query')focused.value=streamer?'':history.state.query;
-  historyTooltips.close();ongoingTooltips.close();presentHistorySearchResults();
+  presentHistorySearchResults();
  }
  if(ongoing.state.settings.streamer!==streamer)ongoing.configure({streamer}).catch(()=>{});
 }
 async function setStreamerPreference(streamer){
  saved.preferences.ongoing={...saved.preferences.ongoing,streamer};
  syncStreamerPreference();
- if(route==='ongoing'&&ongoing.state.settings.enabled)ongoing.start();
+ if(route==='ongoing'&&!windowLayout.docked&&ongoing.state.settings.enabled)ongoing.start();
  const saving=persist();render();return saving;
+}
+function resetHistoryPresentation(){
+ invalidatePrivateHistoryState(history.state);
+ historyHoverTab=null;
+ historyTooltips.close();
+ for(const surface of app.querySelectorAll('.history-page'))surface.hidden=true;
+ if(vueRoutes.current==='history')vueRoutes.unmount();
+}
+function clearOngoingPresentation(){
+ if(ongoingPaint!==null){clearTimeout(ongoingPaint);ongoingPaint=null;}
+ ongoingTooltips.close();
+}
+function changeRoute(next){
+ const previous=route;route=next;
+ if(previous==='ongoing'&&next!==previous){
+  clearOngoingPresentation();
+  ongoing.stop();
+  if(overlay.firstElementChild)closeOverlay();
+ }
+ if(previous==='history'&&next!==previous){historyHoverTab=null;historyTooltips.close();}
 }
 let ongoingObservedPhase='Offline';
 function acceptOngoingClient(value){
  ongoing.observeClient(value);
  const phase=value?.phase||'Offline',starting=['ChampSelect','GameStart','InProgress'].includes(phase)&&!['ChampSelect','GameStart','InProgress','Reconnect'].includes(ongoingObservedPhase);ongoingObservedPhase=phase;
- if(!windowLayout.docked&&ongoing.state.settings.autoRoute&&ongoing.state.settings.enabled&&starting&&!overlay.firstElementChild){route='ongoing';closeOverlay();render();ongoing.start();}
+ if(!windowLayout.docked&&ongoing.state.settings.autoRoute&&ongoing.state.settings.enabled&&starting&&!overlay.firstElementChild){changeRoute('ongoing');closeOverlay();render();ongoing.start();}
 }
 async function ongoingAction(action,el){
  const key=el.dataset.player,member=ongoing.state.roster?.players.find(p=>p.key===key),entry=ongoing.state.players[key];
  if(action==='ongoing-refresh')await ongoing.refresh({force:true});
  else if(action==='ongoing-player-refresh')await ongoing.reloadPlayer(key);
  else if(action==='ongoing-exit-draft')await ongoing.exitDraft();
- else if(action==='ongoing-clear'){ongoing.stop();ongoing.clear();ongoing.start();await ongoing.refresh();}
+ else if(action==='ongoing-clear'){clearOngoingPresentation();ongoing.stop();ongoing.clear();ongoing.start();await ongoing.refresh();}
  else if(action==='ongoing-history'&&member?.puuid){
-  history.state.streamer=ongoing.state.settings.streamer;ongoing.stop();route='history';render();
-  const opening=history.open({puuid:member.puuid,server:ongoing.state.roster?.server||'',source:ongoing.state.settings.source}),tab=history.current(),ticket=tab?.ticket;
+  const {source,count,streamer}=ongoing.state.settings,options={puuid:member.puuid,server:ongoing.state.roster?.server||'',source};
+  history.state.streamer=streamer;changeRoute('history');render();
+  const opening=history.open(options),tab=history.current(),ticket=tab?.ticket;
   await opening;
   if(route!=='history'||history.current()!==tab||!history.state.tabs.includes(tab)||tab.ticket!==ticket)return;
-  if(el.dataset.champion||el.dataset.position)await history.collect({champion:Number(el.dataset.champion)||null,position:el.dataset.position||'',expectedCount:ongoing.state.settings.count,useFilters:true,scanFromStart:true});
+  if(el.dataset.champion||el.dataset.position)await history.collect({champion:Number(el.dataset.champion)||null,position:el.dataset.position||'',expectedCount:count,useFilters:true,scanFromStart:true});
  }
- else if(action==='ongoing-note'&&member?.puuid){overlay.innerHTML=`<div class="modal-backdrop" data-backdrop="true"><section class="modal"><header class="modal-header"><h2>本次运行备注</h2>${button('close','','close','quiet icon-only')}</header><div class="panel-body"><label>仅保存在本机当前运行内存<input id="ongoing-note-input" maxlength="200" value="${e(ongoing.state.settings.streamer?'':ongoing.state.notes[member.puuid]||'')}"></label>${button('ongoing-note-save','保存','','',`data-player="${e(key)}"`)}</div></section></div>`;}
+ else if(action==='ongoing-note'&&member?.puuid){overlay.innerHTML=`<div class="modal-backdrop" data-backdrop="true"><section class="modal" role="dialog" aria-modal="true" aria-label="本次运行备注"><header class="modal-header"><h2>本次运行备注</h2>${button('close','','close','quiet icon-only','aria-label="关闭备注"')}</header><div class="panel-body"><label>仅保存在本机当前运行内存<input id="ongoing-note-input" maxlength="200" value="${e(ongoing.state.settings.streamer?'':ongoing.state.notes[member.puuid]||'')}"></label>${button('ongoing-note-save','保存','','',`data-player="${e(key)}"`)}</div></section></div>`;}
  else if(action==='ongoing-note-save'){ongoing.note(key,document.getElementById('ongoing-note-input')?.value);closeOverlay();}
- else if(action==='ongoing-preview'&&entry?.page){
-  const game=entry.page.games.find(g=>g.id===Number(el.dataset.id));if(!game)return;history.state.streamer=ongoing.state.settings.streamer;route='history';ongoing.stop();render();
-  const opening=history.open({puuid:member.puuid,server:entry.page.server||'',source:entry.page.source,handle:entry.page.handle,start:entry.page.start,count:entry.page.count}),tab=history.current(),ticket=tab?.ticket;
+ else if(action==='ongoing-preview'&&member?.puuid&&entry?.page){
+  const {games,server,source,handle}=entry.page,game=games.find(g=>g.id===Number(el.dataset.id));if(!game)return;
+  const options={puuid:member.puuid,server:server||'',source,handle,reviewId:game.id};
+  history.state.streamer=ongoing.state.settings.streamer;changeRoute('history');render();
+  const opening=history.open(options),request=history.beginReview();
   await opening;
-  if(route!=='history'||history.current()!==tab||!history.state.tabs.includes(tab)||tab.ticket!==ticket||!tab.page)return;
-  if(!tab.page.games.some(g=>g.id===game.id))tab.page.games.unshift(game);await history.detail(game.id,'summary');
-  if(route==='history'&&history.current()===tab&&tab.ticket===ticket)document.querySelector(`[data-history-match="${game.id}"]`)?.scrollIntoView({block:'start'});
+  if(route!=='history'||!history.ownsReview(request))return;
+  const review=history.showReview(request,game,handle);
+  if(!review){toast('暂时无法打开该对局，请刷新后重试',true);return;}
+  const detail=history.detail(game.id,'summary');
+  await scrollHistoryReview();
+  await detail;
  }
+}
+async function scrollHistoryReview(){
+ const tab=history.current(),review=tab?.review;
+ if(!review?.needsScroll)return;
+ await nextTick();
+ if(route!=='history'||history.current()!==tab||tab.ticket!==review.ticket||tab.review!==review||!review.needsScroll)return;
+ const target=document.querySelector(`[data-history-match="${review.id}"]`);
+ if(target){review.needsScroll=false;target.scrollIntoView({block:'start'});}
 }
 function historyActionFocus(el){
  if(document.activeElement!==el)return async()=>{};
@@ -379,7 +457,7 @@ async function historyAction(action,el,background=false){
  else if(action==='history-challenges')await history.challenges();
  else if(action==='history-copy-id'&&tab?.page)await api.copy(tab.page.player.name);
  else if(action==='history-note-save'&&tab?.page){const notes=ongoing.state.notes;notes[tab.page.player.puuid]=String(document.querySelector('[data-history-tool="note"]')?.value||'').replace(/[\u0000-\u001f\u007f]/g,'').slice(0,200);for(const key of Object.keys(notes).slice(0,-300))delete notes[key];render();}
- else if(action==='history-simulate'&&tab?.page){const game=tab.page.games.find(g=>g.id===id);if(game){route='ongoing';closeOverlay();await ongoing.setDraft({...game,server:tab.page.server});render();}}
+ else if(action==='history-simulate'&&tab?.page){const game=(tab.review?.id===id?tab.details[id]?.game:null)||tab.page.games.find(g=>g.id===id);if(game){changeRoute('ongoing');closeOverlay();await ongoing.setDraft({...game,server:tab.page.server});render();}}
  else if(action==='history-stop')history.stop();
  else if(action==='history-replay')await history.replay(id,el.dataset.replay);
  else if(action==='history-champion')history.filter('champion',id);
@@ -414,7 +492,7 @@ function renderReference(){
  return `<nav class="segmented reference-kind" aria-label="图鉴分类">${tabs}</nav>`+(referenceKind==='items'?itemReferenceView(data,{id:referenceItem,query:referenceItemQuery,mode:referenceItemMode,scope:referenceItemScope}):referenceKind==='runes'?runeReferenceView(data,{id:referenceRuneId,shardRow:referenceShardRow}):championReferenceView(data,{id:referenceHero,query:referenceQuery,role:referenceRole,tab:referenceTab,skill:referenceSkill,variant:referenceVariant}));
 }
 const rankingPending=new Set(),rankingErrors=new Map();
-const rankingOptions=()=>{const source=rankingSource||data.buildSource,key=rankingKey(data.patch,source);return {source,role:rankingRole,query:rankingQuery,sort:rankingSort,pending:rankingPending.has(key),error:rankingErrors.get(key)||'',heroAction:id=>companionHeroAction(client,champ(id),saved.preferences.clickPrepare!==false)};};
+const rankingOptions=()=>{const source=rankingSource||data.buildSource,key=rankingKey(data.patch,source);return {source,role:rankingRole,query:rankingQuery,sort:rankingSort,pending:rankingPending.has(key),error:rankingErrors.get(key)||'',heroAction:renderedHeroAction};};
 async function refreshRanking(){
  const source={...(rankingSource||data.buildSource)},patch=data.patch,baseGeneration=dataState.baseGeneration(),key=rankingKey(patch,source);if(rankingPending.has(key))return;
  rankingPending.add(key);rankingErrors.delete(key);render();
@@ -440,7 +518,7 @@ async function refreshPairData(){
  finally{pairRefreshes.delete(requestKey);render();}
 }
 let catalogPreview=null,catalogBusy=false,catalogRequest=0,catalogEditorKind="trio",resultDraftSignature="";
-let comboView=null,dragPick=null,draggedAt=0,pendingDragRender=false,activeRecommendation=null,generating=false,recommendationRun=0,recommendationSearchActive=false,recommendationRunner=null,recommendationFactoryGeneration=0,communityAfter='';
+let comboView=null,dragPick=null,draggedAt=0,pendingDragRender=false,activeRecommendation=null,generating=false,recommendationRun=0,recommendationSearchActive=false,recommendationRunner=null,recommendationFactoryGeneration=0,recommendationStaticRevision=0,communityAfter='';
 let cancelRecommendationReveal=()=>{};
 function cancelRecommendation({releaseFactory=false}={}){cancelRecommendationReveal();recommendationRun++;autoRecommendationKey='';recommendationSearchActive=false;communityAfter='';if(activeRecommendation){activeRecommendation.cancel();activeRecommendation=null;}if(releaseFactory)recommendationRunner?.dispose();else recommendationRunner?.invalidate();generating=false;}
 // Background reads can overlap unrelated paints; only an explicit sync owns busy controls.
@@ -467,9 +545,9 @@ function hexChoiceOwner(){
  const layer=overlay.firstElementChild,page=route,docked=windowLayout.docked,tab=companionTab,context=selectionRequestContext();
  return ()=>overlay.firstElementChild===layer&&route===page&&windowLayout.docked===docked&&(!docked||companionTab===tab)&&selectionRequestContext()===context;
 }
-async function chooseHexHero(id){
+async function chooseHexHero(id,{preview=false}={}){
  const revision=++hexHeroSelectionRevision;
- hexPoolRound=0;hexPoolFilter='all';if(hexHero!==id)hexMechanism='unknown';const value=await api.hexRound({operation:'select',hero:id});
+ hexPoolRound=0;hexPoolFilter='all';if(hexHero!==id)hexMechanism='unknown';const value=await api.hexRound({operation:preview?'snapshot':'select',hero:id});
  if(revision!==hexHeroSelectionRevision)return false;
  hexHero=id;acceptHexRound(value);refreshHexNotes();return true;
 }
@@ -479,8 +557,17 @@ async function changeHexRound(operation,id,element){
  if(scope&&!record)throw Error('本局强化记录已变化，请按当前页面重试');
  if(!record){if(!hexHero)throw Error('先选择当前英雄，再记录本轮强化');if(!await chooseHexHero(hexHero))return;record=currentHexRound();}
  const context=record.context,revision=scope?Number(scope.dataset.hexRevision):record.revision;
- acceptHexRound(await api.hexRound({operation,id,context,revision}));refreshHexNotes();
+ if(operation==='own'&&pendingHexRecords.has(context))return false;
+ if(operation==='own'){pendingHexRecords.add(context);if(element)element.disabled=true;}
+ try{
+  const next=await api.hexRound({operation,id,context,revision});
+  acceptHexRound(next);refreshHexNotes();
+  return true;
+ }finally{
+  if(operation==='own'){pendingHexRecords.delete(context);if(element)element.disabled=false;}
+ }
 }
+const pendingHexRecords=new Set();
 let toastTimer,saveChain=Promise.resolve(),favoriteSaving=false,updateMessage='',appUpdate={phase:'idle',incrementalFailed:false,release:null,received:0,total:null,error:'',via:null},lastSyncStarted=0,restoringSave=false;const pendingSaves=new Set();
 let windowLayout={docked:false},companionTab='recommend',companionPreview=null,lastCompanionOwn='',lastCompanionIntent='',lastCompanionLocked='',autoRecommendTimer,autoRecommendationKey='';
 let lastHexDraft=null;
@@ -542,7 +629,7 @@ function finishOverlaySelect(version=overlaySelectVersion){if(version!==overlayS
 const deferAppSelect=()=>{const version=appSelectVersion;setTimeout(()=>finishAppSelect(version),0);};
 const deferOverlaySelect=()=>{const version=overlaySelectVersion;setTimeout(()=>finishOverlaySelect(version),0);};
 const recommendationMenus=':is(.recommendation-ui,.recommendation-app) details:is(.pregame-more,.companion-header-menu,.companion-navigation-more,.client-connection-options,.window-tools,.room-actions-menu)';
-const gameTooltips=createGameTooltips({document,getData:()=>data,getMode:()=>buildView?.mode||(windowLayout.docked?(client.mode?.id==='hex'?'hex':companionPreparation()?.selection?.mode):route==='hex'?'hex':route==='reference'&&referenceKind==='items'?referenceItemMode:'rift')||'rift'});
+const gameTooltips=createGameTooltips({document,getData:()=>data,getMode:()=>buildView?.mode||(windowLayout.docked?(client.mode?.id==='hex'?'hex':companionPreparation()?.selection?.mode):route==='hex'||route==='draft'&&client.mode?.id==='hex'?'hex':route==='reference'&&referenceKind==='items'?referenceItemMode:'rift')||'rift'});
 function closeRecommendationMenus({except=null,restoreFocus=false}={}){
  let closed=false;
  for(const menu of app.querySelectorAll(recommendationMenus+'[open]')){
@@ -578,11 +665,17 @@ function queueCompanionRecommendation(){
  const key=recommendationKey(recommendationInput());if(key===autoRecommendationKey||key===resultsSignature&&results.length)return;
  autoRecommendTimer=setTimeout(()=>{if((!windowLayout.docked&&route!=='draft')||generating||syncing)return;autoRecommendationKey=key;generate(false,true);},80);
 }
-function acceptWindowLayout(value){if(JSON.stringify(windowLayout)===JSON.stringify(value))return;windowLayout=value;render();queueCompanionRecommendation();}
+function acceptWindowLayout(value){
+ if(JSON.stringify(windowLayout)===JSON.stringify(value))return;
+ const previous=windowLayout;windowLayout=value;
+ if(route==='ongoing'&&previous.docked!==value.docked){if(value.docked){clearOngoingPresentation();ongoing.stop();}else ongoing.start();}
+ render();queueCompanionRecommendation();
+}
 const refreshingBuilds=new Map(),refreshAttempts=new Map(),buildErrors=new Map();let recommendationError='';
 const preparations=createPreparationStore();
 const matchupTargets=new Map();let lastMatchupGame='',lastMatchupOwn='',lastMatchupSession='',lastMatchupSync='',matchupFocusError=null;let matchupFocusChain=Promise.resolve();
 const publicMatchupIds=()=>client.connected&&client.phase==='ChampSelect'?enemy:[];
+const publicEnemyLocks=()=>client.connected&&client.phase==='ChampSelect'?publicUnavailableChampions(client.session,data.champions).enemy:[];
 const matchupContext=()=>JSON.stringify([client.connected,client.phase,publicClientGameId(client)||'',publicMatchupIds(),enemyRolesSignature(resolvedRankedDraft(client,data,saved.draft?.enemyRoles))]);
 const matchupPreparationContext=()=>JSON.stringify([matchupContext(),client.mode?.id,currentPlayerSelection(client.session,data.champions,slots)]);
 const sameMatchupSelection=(a,b)=>a&&b&&['id','role','mode'].every(field=>a[field]===b[field]);
@@ -645,7 +738,7 @@ function changeMatchupTarget(el){
 let buildReturn=null,guideSelection=null,lastGuideSyncKey='',guideSyncChain=Promise.resolve(),guideSyncPending=0,guideSyncBase=null,guideRevision=0,runeApplying=false;const runeAppliedKeys=createRuneApplicationState();
 // Each explicit click replaces one editable page; remember the applied scheme.
 const app=document.getElementById('app'),overlay=document.getElementById('overlay-root');
-const renderInteraction=holdRenderDuringPointer({document,root:app,render,compositionSelector:'input:not([type]),input[type=text],input[type=search],input[type=url],textarea',compositionContext:()=>route+':'+windowLayout.docked});
+const renderInteraction=holdRenderDuringPointer({document,root:app,render,compositionSelector:'input:not([type]),input[type=text],input[type=search],input[type=url],textarea',compositionContext:()=>route+':'+windowLayout.docked+(route==='history'?':'+history.current()?.id+':'+history.current()?.ticket:'')});
 const restoredDraftRenderInteraction=holdRenderDuringPointer({document,root:{contains:node=>app.contains(node)&&document.activeElement?.restoredChangeDraft===true},render,selector:'button[data-action]'});
 const buildRenderInteraction=holdRenderDuringPointer({document,root:overlay,render:renderBuild});
 const vueRoutes=createVueRouteHost();
@@ -678,7 +771,7 @@ function restoreRejectedSave(before,failed){
  if(globalThis.localStorage)migrateBpPrivateSlots(slots,saved.draft?.slots);
  slots=saved.draft?.slots||initialSlots();scope=saved.draft?.scope||'party';soloRole=saved.draft?.soloRole||'';style=saved.draft?.style||saved.preferences.style||'fun';activeCreativePlan=saved.draft?.creativePlan||null;
  if(pendingIntentPreparation)pendingIntentPreparation=preparations.recall(pendingIntentPreparation);
- if(buildView&&!buildView.snapshotPreview){for(const field of [...CONFIGURATION_FIELDS,'augmentIds','compareIds','ownedAugmentIds'])delete buildView[field];Object.assign(buildView,{conditions:[],coreIndex:0},restoredView||{id:viewed.id,role:viewed.role,mode:viewed.mode});}
+ if(buildView&&!buildView.snapshotPreview){for(const field of [...CONFIGURATION_FIELDS,'augmentIds','compareIds','ownedAugmentIds'])delete buildView[field];Object.assign(buildView,{conditions:[],coreIndex:0},restoredView||{id:viewed.id,role:viewed.role,mode:viewed.mode});if(buildView.browseKey)buildView.browseKey=buildChoiceKey(buildView);}
  if(!buildSourceLocked&&pendingBuildSourceEpoch===null&&!sameBuildSource(previousSource,saved.preferences.buildSource)){
   const source=normalizeBuildSource(saved.preferences.buildSource),epoch=++buildSourceEpoch;
   api.noteBuildSource?.({source,epoch}).catch(error=>{if(epoch===buildSourceEpoch){saved.preferences.buildSource=previousSource;dataState.selectSource();toast(error.message,true);render();if(buildView)renderBuild();}});
@@ -745,7 +838,7 @@ function acceptSavedState(accepted,revision,base=savedBase){
  // Configuration edits are already included in saved.preparations. Hydrate
  // open views before rendering; rendering an old drawer must not save its
  // stale defaults over a change accepted from the other window.
- if(viewed&&buildView&&!buildView.snapshotPreview){const currentGuide=saved.guide?.selection,guideChanged=!guideSyncPending&&guideBefore!==JSON.stringify(currentGuide)&&['id','role','mode'].every(field=>currentGuide?.[field]===viewed[field]);const next=guideChanged?currentGuide:saved.preparations.find(value=>preparationIdentity(value)===preparationIdentity(viewed));for(const field of [...CONFIGURATION_FIELDS,'augmentIds','compareIds','ownedAugmentIds'])delete buildView[field];Object.assign(buildView,{conditions:[],coreIndex:0},next||{id:viewed.id,role:viewed.role,mode:viewed.mode,...(viewed.comboId?{comboId:viewed.comboId,creativePlan:viewed.creativePlan}:{})});}
+ if(viewed&&buildView&&!buildView.snapshotPreview){const currentGuide=saved.guide?.selection,guideChanged=!guideSyncPending&&guideBefore!==JSON.stringify(currentGuide)&&['id','role','mode'].every(field=>currentGuide?.[field]===viewed[field]);const next=guideChanged?currentGuide:saved.preparations.find(value=>preparationIdentity(value)===preparationIdentity(viewed));for(const field of [...CONFIGURATION_FIELDS,'augmentIds','compareIds','ownedAugmentIds'])delete buildView[field];Object.assign(buildView,{conditions:[],coreIndex:0},next||{id:viewed.id,role:viewed.role,mode:viewed.mode,...(viewed.comboId?{comboId:viewed.comboId,creativePlan:viewed.creativePlan}:{})});if(buildView.browseKey)buildView.browseKey=buildChoiceKey(buildView);}
  if(companionPreview&&!companionPreview.readOnly&&!companionPreview.localReference){
   const next=saved.preparations.find(value=>preparationIdentity(value)===preparationIdentity(companionPreview));
   if(next)companionPreview={...structuredClone(next),readOnly:false};
@@ -759,10 +852,20 @@ function acceptSavedState(accepted,revision,base=savedBase){
 }
 function drainExternalState(){
  clearTimeout(externalStateTimer);
- if(!externalState||externalState.revision<=stateRevision){externalState=null;return;}
- if(pendingSaves.size||guideSyncPending||clientPreparing||runeApplying||candidatePreparing||buildSourceLocked||pendingBuildSourceEpoch!==null){externalStateTimer=setTimeout(drainExternalState,100);return;}
- const next=externalState;externalState=null;acceptSavedState(next.state,next.revision);
+ const pending=externalState&&externalState.revision>stateRevision;
+ if(pending&&(pendingSaves.size||guideSyncPending||clientPreparing||runeApplying||candidatePreparing||buildSourceLocked||pendingBuildSourceEpoch!==null)){
+  // Mask now, without rebasing an in-flight edit or advancing its revision.
+  // A stale save response cannot unmask this window while the merge waits.
+  if(!deferredPrivacy&&externalState.state.preferences?.ongoing?.streamer===true){
+   deferredPrivacy=true;syncStreamerPreference();render();
+  }
+  externalStateTimer=setTimeout(drainExternalState,100);return;
+ }
+ const next=externalState,masked=deferredPrivacy;externalState=null;deferredPrivacy=false;
+ if(pending)acceptSavedState(next.state,next.revision);
+ if(masked&&history.state.streamer!==(saved.preferences.ongoing?.streamer===true)){syncStreamerPreference();render();}
 }
+let deferredPrivacy=false;
 let dataReady=false;
 const dataState=createRendererDataState({getSource:()=>lockedBuildSource||saved?.preferences.buildSource,
  requestSnapshot:()=>api.dataSnapshot?api.dataSnapshot():api.bootstrap().then(value=>({data:value.data,revision:value.dataRevision||0})),
@@ -770,6 +873,8 @@ const dataState=createRendererDataState({getSource:()=>lockedBuildSource||saved?
  onChange:acceptDataState,onError:error=>{if(dataReady)toast('资料同步未完成，继续保留已接受的资料：'+error.message,true);}});
 function acceptDataState(change,before){
  const factoryChanged=change.baseChanged||change.catalogChanged||change.sourceChanged||change.keys.includes('pairStatistics');if(factoryChanged)recommendationFactoryGeneration++;
+ if(factoryChanged||change.keys.includes('catalogInfo'))recommendationStaticRevision++;
+ if(change.baseChanged||change.keys.some(key=>key==='augments'||key==='hexBuilds'))manageHexStatistics(change.data);
  if(change.baseChanged||change.assetsChanged||change.keys.includes('patchNotes'))renderedItemReference=null;
  data=change.data;bindPlayerBuildPreferences();
  if(!dataReady||change.origin!=='remote')return;
@@ -822,7 +927,7 @@ function roomSharePayload(){
  if(own&&proposedMember&&!localPickLocked(client.session)){
   const editable=editableLocalDraft(slots,client.session,data.champions,role),proposed=recommendationDraft(editable.slots,editable.session,data.champions,{ownRole:role,party:currentParty(),confirmedOnly:true});
   const target=slots.find(s=>s.role===role),availability=localPickEligibility(client,slots,data.champions,{scope:'party',soloRole:role,playerPosition:saved.draft?.playerPosition}),eligible=availability.eligibleByRole?.[role];
-  if(editable.session!==client.session&&(!currentPlan||creativePlanCompatible(currentPlan,proposed))&&target?.party&&target.champion===proposedMember.champion&&(!Number.isInteger(target.clientCellId)||target.clientCellId===own.cellId)&&(!Array.isArray(eligible)||eligible.includes(proposedMember.champion))&&!clientBans.includes(proposedMember.champion)&&!enemy.includes(proposedMember.champion)&&companionHeroAction(client,champ(proposedMember.champion),true).prepare)visible=proposed.map(s=>s.role===role&&!s.champion?{...s,champion:proposedMember.champion,locked:false}:s);
+  if(editable.session!==client.session&&(!currentPlan||creativePlanCompatible(currentPlan,proposed))&&target?.party&&target.champion===proposedMember.champion&&(!Number.isInteger(target.clientCellId)||target.clientCellId===own.cellId)&&(!Array.isArray(eligible)||eligible.includes(proposedMember.champion))&&!clientBans.includes(proposedMember.champion)&&!publicEnemyLocks().includes(proposedMember.champion)&&companionHeroAction(client,champ(proposedMember.champion),true).prepare)visible=proposed.map(s=>s.role===role&&!s.champion?{...s,champion:proposedMember.champion,locked:false}:s);
  }
  if(own&&!ownId&&!proposedMember)visible=visible.map(s=>s.role===role&&s.automaticPosition&&!s.manualPosition&&(!Number.isInteger(s.clientCellId)||s.clientCellId===own.cellId)?{...s,champion:null,locked:false}:s);
  const share=shareFromSlots(visible,role,mode);if(!share)return null;
@@ -866,10 +971,13 @@ function scheduleRoomPublish(){
 function applyRoomSnapshot(snapshot){
  const before=data?recommendationKey(recommendationInput()):null;
  const wasActive=!!(room&&room.mode!=='idle'&&room.sessionGen===snapshot?.sessionGen);
+ if(wasActive&&snapshot?.memberBindingRevision<room.memberBindingRevision){
+  const {memberBindingGameId,memberBindingObservedAt,memberBindings,...rest}=snapshot;
+  snapshot={...rest,memberBindingRevision:room.memberBindingRevision,...(room.memberBindingGameId?{memberBindingGameId:room.memberBindingGameId,memberBindingObservedAt:room.memberBindingObservedAt,memberBindings:room.memberBindings}:{})};
+ }
  room=snapshot;
  const identity=snapshot&&snapshot.mode!=='idle'?String(snapshot.room||''):'';
- // A same-room reconnect (for example the automatic nickname upgrade) must
- // republish: the relay keeps no share state for the returning member.
+ // A new membership republished by this window must reach the other members.
  if(identity!==roomShareRoom||(!wasActive&&identity)){roomShareRoom=identity;roomShareSig='';if(identity)scheduleRoomPublish();}
  const quiet=!!(snapshot?.auto&&snapshot.mode!=='idle'&&snapshot.link==='connected');
  if(quiet&&!roomQuietTimer)roomQuietTimer=setTimeout(()=>{roomQuietTimer=null;roomAutoQuiet=true;if(windowLayout.docked||route==='draft'||route==='room')render();},AUTO_QUIET_MS);
@@ -906,8 +1014,9 @@ let replacingApp=false;
 function render(){
  if(renderInteraction.defer()||restoredDraftRenderInteraction.defer())return;
  const poolTab=app.querySelector('.hex-config-pool-tabs input:checked'),poolSelection=poolTab?{name:poolTab.name,value:poolTab.value}:null;
+ if((route!=='history'||windowLayout.docked)&&renderedDisclosureScope.startsWith('main:history:'))history.clearReview();
  const ballotKey=overlay.querySelector('[data-action="room-adopt-ballot"][data-key]')?.dataset.key;
- if(ballotKey&&!roomBallotBoard(room,publicDraftContext(),data.champions,{scope,soloRole:taskOwnRole(),clientSession:client.connected?client.session:null,party:currentParty(),includePreselected:includePublicPreselection(),patch:data.patch,catalogStatus:data.catalogInfo?.status}).some(row=>row.key===ballotKey))closeOverlay();
+ if(ballotKey&&!roomBallotBoard(room,publicDraftContext(),data.champions,{scope,soloRole:taskOwnRole(),clientSession:client.connected?client.session:null,party:currentParty(),...publicDraftOptions(),patch:data.patch,catalogStatus:data.catalogInfo?.status}).some(row=>row.key===ballotKey))closeOverlay();
  const formFocus=app.contains(document.activeElement)&&(['history','ongoing','settings','room'].includes(route)||windowLayout.docked&&companionTab==='room')&&document.activeElement.matches('input,textarea,select')?{room:document.activeElement.tagName==='INPUT'&&/^room-(nick|invite|pin|relay-room|relay-url)$/.test(document.activeElement.id),tag:document.activeElement.tagName,id:document.activeElement.id,data:{...document.activeElement.dataset},value:document.activeElement.value,start:document.activeElement.selectionStart,end:document.activeElement.selectionEnd}:null;
  const rankingFocus=['ranking-search','patch-search','reference-search','item-reference-search','library-search','hex-search','hex-rank-search','hex-aug-search','hex-radar-search'].includes(document.activeElement?.id)?{id:document.activeElement.id,start:document.activeElement.selectionStart,end:document.activeElement.selectionEnd}:app.contains(document.activeElement)&&document.activeElement?.matches('[data-ranking-filter]')?{filter:document.activeElement.dataset.rankingFilter}:null;
  const disclosureFocus={scope:renderedDisclosureScope,context:renderedSelectContext,key:disclosureState.captureFocus(app)};
@@ -965,7 +1074,7 @@ function render(){
   const ownPrepared=clientPreparationPlan(data,preparation||prepared.currentOnly);
   const focusScope=JSON.stringify([client.connected,client.phase,client.game?.gameId||'',own,client.mode?.id||'']);
   if(plan)maybeRefreshBuild(plan.selection.id,plan.selection.role,plan.selection.mode);
-  lastRenderedClient=clientRenderIdentity(client);replacingApp=true;try{app.innerHTML=companionView({data,client,reconnectDraft,partyRangeMode:partyRangeMode(saved.draft?.partyRangeMode),displayedRoster:companionDisplayRoster(),hexRound:hexRoundForHero(hexRoundSnapshot,companionPreview?.id)||hexRoundSnapshot.live||hexRoundSnapshot.manual,enemyRoles:saved.draft?.enemyRoles,connectionBusy:manualSyncing,slots,unassigned,enemy,bans:clientBans,scope,soloRole,playerPosition:saved.draft?.playerPosition,preselection:displayedPreselection(),style,tab:companionTab,results,ballotKeys:room?.mode!=='idle'&&room?.ballots?results.map(r=>proposalKey(roomResultProposal(r))):[],generating,error:recommendationError,preparation,plan,favorites:saved.favorites,preferences:saved.preferences,room,roomContent:companionTab==='room'?roomPanelHTML():'',rankings:companionTab==='rankings'?rankingContent(true):'',activePlan:activeCreativePlan,adoptedShare:lastAdoptedRoomShare,draftNotice:creativePlanNotice,preparationStatus:clientPreparing?{message:'正在预选并配置…'}:ownPrepared&&clientPreparationStatuses.get(clientPreparationKey(client,ownPrepared)),configurationStatus:{heroStatistics:plan?championStatisticsView(client,data,plan.selection):'',rankedAdvice:plan?rankedConfigurationAdvice(client,data,plan.selection,plan.build,saved.draft?.enemyRoles):null,pending:clientPreparing||runeApplying||!!itemSetPending,itemSetStatuses,clientControls:clientControls(plan,'companion'),refreshing:refreshingBuilds.has(configurationKey),error:buildErrors.get(configurationKey),enemyIds:publicMatchupIds(),publicContext:matchupPreparationContext(),opponentId:plan?chosenMatchupOpponent(plan.selection)?.id||'':'',matchupStatus:plan?matchupFocusStatus(plan.selection):'',opponentRefresh:plan?opponentRefreshStatus(plan.selection):{}},applied:!!preparation&&runeAppliedKeys.has(runeApplicationKey(own,preparation.build.role,preparation.build.runePage)),guideAutoShow:saved.preferences.guideAutoShow!==false,appVersion:boot.version,pairRefresh:pairRefreshStatus(),overlap:windowLayout.overlap,recovery:stateRecovery,taskControls:taskControls(prepared.task),taskPlan:prepared.task,taskComparing:draftComparing,claimingPosition:claiming,showAllCandidates}).replaceAll('loading="lazy"','loading="eager"');}finally{replacingApp=false;}
+  lastRenderedClient=clientRenderIdentity(client);replacingApp=true;try{app.innerHTML=companionView({data,client,heroAction:renderedHeroAction,reconnectDraft,partyRangeMode:partyRangeMode(saved.draft?.partyRangeMode),displayedRoster:companionDisplayRoster(),hexRound:hexRoundForHero(hexRoundSnapshot,companionPreview?.id)||hexRoundSnapshot.live||hexRoundSnapshot.manual,enemyRoles:saved.draft?.enemyRoles,connectionBusy:manualSyncing,slots,unassigned,enemy,bans:clientBans,scope,soloRole,playerPosition:saved.draft?.playerPosition,preselection:displayedPreselection(),style,tab:companionTab,results,ballotKeys:room?.mode!=='idle'&&room?.ballots?results.map(r=>proposalKey(roomResultProposal(r))):[],generating,error:recommendationError,preparation,plan,favorites:saved.favorites,preferences:{...saved.preferences,ongoing:{...saved.preferences.ongoing,streamer:history.state.streamer}},room,roomContent:companionTab==='room'?roomPanelHTML():'',rankings:companionTab==='rankings'?rankingContent(true):'',activePlan:activeCreativePlan,adoptedShare:lastAdoptedRoomShare,draftNotice:draftPositionNotice()||creativePlanNotice,preparationStatus:clientPreparing?{message:'正在预选并配置…'}:ownPrepared&&clientPreparationStatuses.get(clientPreparationKey(client,ownPrepared)),configurationStatus:{heroStatistics:plan?championStatisticsView(client,data,plan.selection):'',rankedAdvice:plan?rankedConfigurationAdvice(client,data,plan.selection,plan.build,saved.draft?.enemyRoles):null,pending:clientPreparing||runeApplying||!!itemSetPending,itemSetStatuses,clientControls:clientControls(plan,'companion'),refreshing:refreshingBuilds.has(configurationKey),error:buildErrors.get(configurationKey),enemyIds:publicMatchupIds(),publicContext:matchupPreparationContext(),opponentId:plan?chosenMatchupOpponent(plan.selection)?.id||'':'',matchupStatus:plan?matchupFocusStatus(plan.selection):'',opponentRefresh:plan?opponentRefreshStatus(plan.selection):{}},applied:!!preparation&&runeAppliedKeys.has(runeApplicationKey(own,preparation.build.role,preparation.build.runePage)),guideAutoShow:saved.preferences.guideAutoShow!==false,appVersion:boot.version,pairRefresh:pairRefreshStatus(),overlap:windowLayout.overlap,recovery:stateRecovery,taskControls:taskControls(prepared.task),taskPlan:prepared.task,taskComparing:draftComparing,claimingPosition:claiming,showAllCandidates}).replaceAll('loading="lazy"','loading="eager"');}finally{replacingApp=false;}
   const content=document.querySelector('.companion-content');content.dataset.view=view;content.dataset.disclosureScope=disclosureScope;content.dataset.focusScope=focusScope;
   renderedDisclosureScope='companion:'+disclosureScope;disclosureState.restore(renderedDisclosureScope,app);markNewRoomProposals(previousProposals);
   if(poolSelection){const input=[...app.querySelectorAll('.hex-config-pool-tabs input')].find(node=>node.name===poolSelection.name&&node.value===poolSelection.value);if(input)input.checked=true;}
@@ -982,9 +1091,11 @@ function render(){
  if(itemReference&&renderedItemReference&&itemReference.every((value,index)=>value===renderedItemReference[index]))return;
  const keptScroll=captureScroll(app);
  const sidebarPosition=captureSidebarPosition();
- const content=route==='ongoing'?ongoingGameView(ongoing.state,data):route==='history'?matchHistoryView(history.state,data):route==='draft'?renderDraft():route==='room'?renderRoom():route==='builds'?renderLibrary():route==='reference'?renderReference():route==='rankings'?rankingContent():route==='patches'?'<div data-vue-route="patches"></div>':route==='hex'?renderHex():route==='favorites'?renderFavorites():renderSettings();
+ const historyProjection=route==='history'?privateHistoryState(history.state):null;
+ const content=route==='ongoing'?ongoingGameView(ongoing.state,data):route==='history'?matchHistoryView(history.state,data,historyProjection):route==='draft'?renderDraft():route==='room'?renderRoom():route==='builds'?renderLibrary():route==='reference'?renderReference():route==='rankings'?rankingContent():route==='patches'?'<div data-vue-route="patches"></div>':route==='hex'?renderHex():route==='favorites'?renderFavorites():renderSettings();
  historyTooltips.close();ongoingTooltips.close();replacingApp=true;let routeRender;
- try{routeRender=vueRoutes.render(app,shell+content+'</main></div></div>',{route,props:route==='favorites'?{data,favorites:saved.favorites}:route==='history'?currentHistoryCards():route==='builds'?{data,query:libraryQuery,role:libraryRole}:route==='patches'?{data,patch:patchVersion,query:patchQuery}:undefined});}finally{replacingApp=false;}
+ try{routeRender=vueRoutes.render(app,shell+content+'</main></div></div>',{route,props:route==='favorites'?{data,favorites:saved.favorites}:route==='history'?currentHistoryCards(historyProjection):route==='builds'?{data,query:libraryQuery,role:libraryRole}:route==='patches'?{data,patch:patchVersion,query:patchQuery}:undefined});}finally{replacingApp=false;}
+ if(historyProjection){publishHistoryHover(historyProjection);scrollHistoryReview();}
  if(routeRender?.reusedShell)return;
  renderedItemReference=itemReference;
  restoreSidebarPosition(sidebarPosition);
@@ -993,7 +1104,18 @@ function render(){
  restoreCandidateScroll(candidateScroll,selectContext);renderedDraftResults=route==='draft'?results:null;
  reflectRunePending();
   if(rankingFocus)restoreRankingFocus(rankingFocus);
-  if(formFocus){const focusRoute=route,focusTab=history.state.current,restore=()=>{if(route!==focusRoute||route==='history'&&history.state.current!==focusTab)return;const target=formFocus.id?document.getElementById(formFocus.id):[...app.querySelectorAll('input,textarea,select')].find(node=>node.tagName===formFocus.tag&&Object.keys(formFocus.data).length&&Object.entries(formFocus.data).every(([key,value])=>node.dataset[key]===value));if(target&&!target.disabled&&(!formFocus.room||!target.readOnly)){if(formFocus.room||target.tagName==='TEXTAREA'||['text','search','url','number','date'].includes(target.type))target.value=formFocus.value;if(['room-nick','room-relay-url','update-mirror'].includes(target.id))target.restoredChangeDraft=true;target.focus({preventScroll:true});try{target.setSelectionRange(formFocus.start,formFocus.end);}catch{}}};restore();if(route==='history')nextTick(restore);}
+  if(formFocus){
+   const focusRoute=route,focusTab=history.state.current,privateMode=!!history.state.streamer;
+   const restore=()=>{
+    if(route!==focusRoute||route==='history'&&(history.state.current!==focusTab||privateMode!==!!history.state.streamer))return;
+    const target=formFocus.id?document.getElementById(formFocus.id):[...app.querySelectorAll('input,textarea,select')].find(node=>node.tagName===formFocus.tag&&Object.keys(formFocus.data).length&&Object.entries(formFocus.data).every(([key,value])=>node.dataset[key]===value));
+    if(!target||target.disabled||formFocus.room&&target.readOnly)return;
+    if(!(route==='history'&&privateMode)&&(formFocus.room||target.tagName==='TEXTAREA'||['text','search','url','number','date'].includes(target.type)))target.value=formFocus.value;
+    if(['room-nick','room-relay-url','update-mirror'].includes(target.id))target.restoredChangeDraft=true;
+    target.focus({preventScroll:true});try{target.setSelectionRange(formFocus.start,formFocus.end);}catch{}
+   };
+   restore();if(route==='history')nextTick(restore);
+  }
   restoreItemReferenceFocus(itemReferenceFocus);restoreRuneReferenceFocus(runeReferenceFocus);restoreChampionReferenceFocus(championReferenceFocus);
 }
 function restoreRankingFocus({id,filter,start,end}){
@@ -1097,12 +1219,14 @@ function chooseRoomRole(role){
  if(role&&!ROLES.some(r=>r.id===role))throw Error('请确认位置');
  const own=currentPlayerSelection(client.session,data.champions,slots),cell=client.session?.localPlayerCellId,target=slots.find(s=>s.role===role);
  if(client.connected&&role&&Number.isInteger(target?.clientCellId)&&target.clientCellId!==cell)throw Error('这个位置已有其他玩家，请先在阵容页核对');
- if(own){roomRoleChoice=null;setCompanionRole(role);return;}
- roomRoleChoice={role,context:roomRoleContext()};soloRole=role;persist();render();
+ if(own){roomRoleChoice=null;setCompanionRole(role);}
+ else{roomRoleChoice={role,context:roomRoleContext()};soloRole=role;}
+ revokeDraftConfiguration()?.catch(error=>toast(error.message,true));
+ if(!own){persist();render();}
 }
 for(const type of ['focusout','keydown'])document.addEventListener(type,event=>{const el=event.target;if(!el.restoredChangeDraft||!['room-nick','room-relay-url','update-mirror'].includes(el.id)||replacingApp||el.isConnected===false||el.readOnly||event.type==='keydown'&&(event.key!=='Enter'||event.isComposing||event.keyCode===229))return;if(event.type==='keydown')event.preventDefault();el.dispatchEvent(new Event('change',{bubbles:true}));});
-function roomNickname(){const nick=saved.preferences.roomNick?.trim();return client.playerName||(nick&&nick!=='队友'?nick:'队友');}
-function roomPanelHTML(){return api.roomStatus?roomBallotView(room,publicDraftContext(),data.champions,{scope,soloRole:taskOwnRole(),clientSession:client.connected?client.session:null,party:currentParty(),includePreselected:includePublicPreselection(),patch:data.patch,catalogStatus:data.catalogInfo?.status,streamer:!!history.state.streamer})+roomPanel({room,streamer:!!history.state.streamer,transport:roomTransport,relayUrl:roomRelayUrl,relayRoom:roomRelayRoom,nick:roomNickname(),detectedNick:client.playerName||'',busy:roomBusy,scanning:roomScanning,scanResults:roomScanResults,error:roomError,invite:roomInvite,pin:roomPin,addresses:roomAddresses,champ,hasPreparationFile:!!roomPreparationFile,preparationFileBusy,autoEnabled:saved.preferences.roomAuto===true,autoSync:saved.preferences.autoSync!==false,autoError:room?.autoError||'',autoQuiet:roomAutoQuiet&&(room?.members?.length??0)<=1}):'<p>连接队友房间请使用桌面版。</p>';}
+function roomNickname(){return saved.preferences.roomNick?.trim()||'队友';}
+function roomPanelHTML(){return api.roomStatus?roomBallotView(room,publicDraftContext(),data.champions,{heroAction:renderedHeroAction,scope,soloRole:taskOwnRole(),clientSession:client.connected?client.session:null,party:currentParty(),...publicDraftOptions(),patch:data.patch,catalogStatus:data.catalogInfo?.status,streamer:!!history.state.streamer})+roomPanel({room,streamer:!!history.state.streamer,transport:roomTransport,relayUrl:roomRelayUrl,relayRoom:roomRelayRoom,nick:roomNickname(),busy:roomBusy,scanning:roomScanning,scanResults:roomScanResults,error:roomError,invite:roomInvite,pin:roomPin,addresses:roomAddresses,champ,hasPreparationFile:!!roomPreparationFile,preparationFileBusy,autoEnabled:saved.preferences.roomAuto===true,autoSync:saved.preferences.autoSync!==false,autoError:room?.autoError||'',autoQuiet:roomAutoQuiet&&(room?.members?.length??0)<=1}):'<p>连接队友房间请使用桌面版。</p>';}
 function roomOwnPreparation(){
  const role=roomOwnRole(),slot=slots.find(s=>s.role===role),mode=client.connected?client.mode?.id:'rift';
  if(!slot?.champion||!['rift','hex'].includes(mode))return null;
@@ -1113,14 +1237,20 @@ function roomOwnPreparation(){
 function taskOwnRole(){
  if(client.connected&&pregamePhase(client.phase))return saved.draft?.preselection?.role||'';
  const own=currentPlayerSelection(client.session,data.champions,slots);
- return manualPlayerSlot(slots,client.session?.localPlayerCellId)?.role||(saved.draft?.playerPosition?.cellId===client.session?.localPlayerCellId?saved.draft?.playerPosition?.role:'')||assignedPlayerRole()||soloRole||(own?.positionKnown?own.role:'');
+ return client.connected&&client.session?currentLocalPosition().role:soloRole||(own?.positionKnown?own.role:'');
 }
-function publicDraftContext(){return clientRecommendationDraft(slots,client.connected?client.session:null,data.champions,{includePreselected:includePublicPreselection(),ownRole:taskOwnRole()}).slots;}
-function companionDisplayRoster(){return companionRosterDraft(slots,client.connected?client.session:null,data.champions,{ownRole:taskOwnRole(),party:currentParty()});}
-function ownManualRole(){const cell=client.session?.localPlayerCellId;return manualPlayerSlot(slots,cell)?.role||(saved.draft?.playerPosition?.cellId===cell?saved.draft.playerPosition.role:'')||'';}
+function currentLocalPosition(){return localDraftPosition(slots,client.session,saved.draft?.playerPosition,soloRole);}
+function draftPositionNotice(){return currentLocalPosition().conflictRole?'手动分路与队友选人位置冲突，请重新确认分路。':'';}
+function publicDraftOptions(eligibility=localPickEligibility(client,slots,data.champions,{scope,soloRole,playerPosition:saved.draft?.playerPosition})){
+ return {includePreselected:includePublicPreselection(),ownRole:taskOwnRole(),playerPosition:saved.draft?.playerPosition,eligibleByRole:eligibility.eligibleByRole,bans:clientBans,enemy:publicEnemyLocks()};
+}
+function publicDraftContext(){return clientRecommendationDraft(slots,client.connected?client.session:null,data.champions,publicDraftOptions()).slots;}
+function companionDisplayRoster(){return companionRosterDraft(slots,client.connected?client.session:null,data.champions,{...publicDraftOptions(),party:currentParty()});}
+function ownManualRole(){return confirmedManualRole(slots,client.session,saved.draft?.playerPosition);}
 function afterPositionChange(previousRole){
  const role=manualPlayerSlot(slots,client.session?.localPlayerCellId)?.role;
  if(!role||role===previousRole)return;
+ revokeDraftConfiguration()?.catch(error=>toast(error.message,true));
  saved.draft={...saved.draft,playerPosition:{role,cellId:client.session.localPlayerCellId}};soloRole=role;
  lastTaskSelection=null;companionPreview=null;pendingIntentPreparation=null;pendingIntentPlanId='';clickedHeroPreparation=null;
 }
@@ -1134,10 +1264,38 @@ function setPartyRangeMode(mode){
  const rangeEdit=client.connected&&client.phase==='ChampSelect'?{mode,gameId:publicClientGameId(client),cellId:client.session?.localPlayerCellId}:null,membersOpen=!!overlay.querySelector('.task-members-dialog');
  invalidate({rangeEdit});if(membersOpen)renderTaskMembers();
 }
-function renderTaskMembers(){overlay.innerHTML=`<div class="modal-backdrop" data-backdrop="true"><section class="modal task-members-dialog" role="dialog" aria-modal="true" aria-label="成员与本人位置"><header class="modal-header"><h3>成员与位置</h3>${button('close','','close','quiet icon-only','aria-label="关闭"')}</header><div class="modal-body"><label>你负责的位置<select id="task-own-role" class="select"><option value="">待确认</option>${ROLES.map(r=>`<option value="${r.id}" ${taskOwnRole()===r.id?'selected':''}>${r.name}</option>`).join('')}</select></label><p>${['known','lobby'].includes(client.party?.status)?`游戏组队 ${client.party.lobbyCount||client.party.members?.length||1} 人 · 助手房间 ${room?.mode!=='idle'?room?.members?.length||0:0} 人`:'暂未完整识别组队；下方可手动标记。'}</p><ul class="task-party-list">${(client.party?.members||[]).map((m,i)=>'<li><span>'+e(m.displayName||(m.local?'我':'队友 '+(i+1)))+(m.local?' · 你':'')+'</span><small>'+e(slots.find(s=>Number.isInteger(m.cellId)&&s.clientCellId===m.cellId)?roleName(slots.find(s=>s.clientCellId===m.cellId).role):CLIENT_POSITION_ROLES[m.firstPosition]?roleName(CLIENT_POSITION_ROLES[m.firstPosition]):'位置待定')+'</small></li>').join('')}</ul><div class="task-member-roles">${slots.map(s=>`<div>${roleName(s.role)} · ${e(champ(s.champion)?.name||'等待选择')} ${button('toggle-party',s.party?'我们':'队友','','small',`data-role="${s.role}" aria-pressed="${s.party}"`)}${s.champion?button('move-slot','换位','','quiet small',`data-role="${s.role}"`):''}</div>`).join('')}</div></div></section></div>`;}
+const taskMembersRoomText=count=>count===null?'助手房间未连接':`助手房间 ${count} 人`;
+function renderTaskMembers(){
+ const party=client.party,position=currentLocalPosition();
+ const summary=['known','lobby'].includes(party?.status)?`游戏组队 ${party.lobbyCount||party.members?.length||1} 人 · <span data-task-members-room aria-live="polite">${taskMembersRoomText(sidebarRoomCount(room))}</span>`:'暂未完整识别组队；下方可手动标记。';
+ overlay.innerHTML=`<div class="modal-backdrop" data-backdrop="true"><section class="modal task-members-dialog" role="dialog" aria-modal="true" aria-label="成员与本人位置"><header class="modal-header"><h3>成员与位置</h3>${button('close','','close','quiet icon-only','aria-label="关闭"')}</header><div class="modal-body"><label>你负责的位置<select id="task-own-role" class="select"><option value="">待确认</option>${ROLES.map(r=>`<option value="${r.id}" ${(position.declaredRole||taskOwnRole())===r.id?'selected':''}>${r.name}</option>`).join('')}</select></label>${position.conflictRole?`<p class="callout warning" role="status">${e(draftPositionNotice())}</p>`:''}<p>${summary}</p><ul class="task-party-list">${(party?.members||[]).map((m,i)=>'<li><span>'+e(!history.state.streamer&&m.displayName||(m.local?'我':'队友 '+(i+1)))+(m.local?' · 你':'')+'</span><small>'+e(slots.find(s=>Number.isInteger(m.cellId)&&s.clientCellId===m.cellId)?roleName(slots.find(s=>s.clientCellId===m.cellId).role):CLIENT_POSITION_ROLES[m.firstPosition]?roleName(CLIENT_POSITION_ROLES[m.firstPosition]):'位置待定')+'</small></li>').join('')}</ul><div data-room-member-bindings></div><div class="task-member-roles">${slots.map(s=>`<div>${roleName(s.role)} · ${e(champ(s.champion)?.name||'等待选择')} ${button('toggle-party',s.party?'我们':'队友','','small',`data-role="${s.role}" aria-pressed="${s.party}"`)}${s.champion?button('move-slot','换位','','quiet small',`data-role="${s.role}"`):''}</div>`).join('')}</div></div></section></div>`;
+ if(api.roomBindMember)patchTaskRoomBindings();
+}
+function patchTaskRoomBindings(){
+ const target=overlay.querySelector('[data-room-member-bindings]');
+ if(!target)return;
+ const markup=roomMemberBindingControls({room,client,streamer:!!history.state.streamer});
+ if(target.roomBindingMarkup!==markup){target.roomBindingMarkup=markup;target.innerHTML=markup;}
+}
 function taskControls(plan=ownTaskPreparation()){if(!plan)return '';return preparationProgressView({data,plan,client,view:'task',available:!!api.prepareSelection,busy:clientPreparing||runeApplying||!!itemSetPending,pendingKey:preparationPendingKey,statuses:clientPreparationStatuses,runeApplied:!!plan&&runeAppliedKeys.has(runeApplicationKey(plan.selection.id,plan.selection.role,plan.build.runePage)),compact:windowLayout.docked});}
-function memberHeroAction(id,role){return companionHeroAction(client,champ(id),saved.preferences.clickPrepare!==false);}
+function renderedHeroAction(id,role){
+ const action=memberHeroAction(id,role);
+ if(!action.prepare)return action;
+ const cell=client.session.localPlayerCellId,own=client.session.myTeam.find(player=>player.cellId===cell);
+ const stamp=fingerprint([id,role,selectionRequestContext(),ownManualRole(),own?.assignedPosition,own?.pickState,own?.championId,own?.championPickIntent,data.buildSource,selectionReviewStamp({id,role,mode:'rift'})]);
+ return {...action,stamp};
+}
+function memberHeroAction(id,role,explicit=false){return companionHeroAction(client,champ(id),explicit||saved.preferences.clickPrepare!==false);}
 let riftHeroClickRevision=0,riftHeroConfigurationFlight=Promise.resolve(),riftHeroPending=0;
+function riftConfigurationSnapshot(selection,buildData=data){
+ const {id,role,mode}=selection;
+ return {id,role,mode,planId:activeCreativePlan?.id||'',review:selectionReviewStamp(selection),
+  fingerprint:clientPreparationPlan(buildData,{selection,build:getBuild(champ(id),role,buildData,selection)})?.fingerprint};
+}
+function assertRiftConfiguration(selection,expected,buildData=data){
+ const current=riftConfigurationSnapshot(selection,buildData);
+ if(expected.review!==current.review||pendingReviewChanged(selection)||expected.planId!==current.planId||expected.fingerprint!==current.fingerprint)throw Error('配置已变化，请重新选择');
+}
 function reflectSwitchedConfiguration(selection){
  const same=value=>value&&['id','role','mode'].every(field=>value[field]===selection[field]);
  if(same(buildView)){
@@ -1146,20 +1304,28 @@ function reflectSwitchedConfiguration(selection){
  }
  if(windowLayout.docked&&companionTab==='plan'&&(same(companionPreview)||!companionPreview&&selection.mode!=='hex'))companionPreview=structuredClone(selection);
 }
-async function selectRiftHero(context,{preserveConfiguration=false}={}){
+async function selectRiftHero(context,{preserveConfiguration=false,expected=null,lobbyAction=null}={}){
  const revision=++riftHeroClickRevision,gameId=preparationGameId(client),writeContext=runeWriteContext(client),manualRole=ownManualRole();
  // A candidate can show this hero in another player's lane. Its avatar
  // chooses the hero, while the player's confirmed position chooses the build.
  const role=manualRole||CLIENT_POSITION_ROLES[writeContext.assignedPosition]||context.role;
  const selection=preserveConfiguration?{...context,mode:'rift'}:heroClickSelection(data,{...context,role});
- const current=()=>revision===riftHeroClickRevision&&client.connected&&client.phase==='ChampSelect'&&client.mode?.id==='rift'&&preparationGameId(client)===gameId&&client.session?.localPlayerCellId===writeContext.cellId&&ownManualRole()===manualRole&&String(client.session?.myTeam?.find(player=>player.cellId===writeContext.cellId)?.assignedPosition||'').toUpperCase()===writeContext.assignedPosition;
+ // Bind the actual lane default before hovering. A refresh or a switch away
+ // and back must never turn this click into consent for a different build.
+ if(pendingBuildSourceEpoch!==null)throw Error('配置来源正在切换，请稍后再应用');
+ const epoch=buildSourceEpoch,source=JSON.stringify(data.buildSource);
+ expected??=riftConfigurationSnapshot(selection);
+ const configurationCurrent=()=>revision===riftHeroClickRevision&&pendingBuildSourceEpoch===null&&epoch===buildSourceEpoch&&source===JSON.stringify(data.buildSource)&&
+  expected.review===selectionReviewStamp(selection)&&!pendingReviewChanged(selection)&&expected.planId===(activeCreativePlan?.id||'');
+ expected={...expected,configurationCurrent};
+ const current=()=>client.connected&&client.phase==='ChampSelect'&&client.mode?.id==='rift'&&preparationGameId(client)===gameId&&client.session?.localPlayerCellId===writeContext.cellId&&ownManualRole()===manualRole&&String(client.session?.myTeam?.find(player=>player.cellId===writeContext.cellId)?.assignedPosition||'').toUpperCase()===writeContext.assignedPosition&&configurationCurrent();
  const changed=()=>{if(lastTaskSelection?.id===selection.id&&lastTaskSelection?.role===selection.role)lastTaskSelection=null;throw Error('选人或配置已变化，请按当前英雄重新选择配置');};
  // This request contains no build, catalog adoption, rune or equipment work.
  // It remains available while an older configuration is finishing.
  let selected,handedOff=false;
  riftHeroPending++;
  try{
-  try{selected=await api.prepareSelection({champion:selection.id,role:selection.role,mode:'rift',preselectOnly:true,sessionGameId:gameId,context:writeContext});}
+  try{selected=await api.prepareSelection({champion:selection.id,role:selection.role,mode:'rift',preselectOnly:true,sessionGameId:gameId,context:writeContext,...lobbyAction});}
   catch(error){if(!current())return {complete:false,superseded:true};throw error;}
   if(revision!==riftHeroClickRevision||selected.superseded)return selected;
   if(selected.steps?.hover?.status!=='done'){
@@ -1195,27 +1361,25 @@ async function selectRiftHero(context,{preserveConfiguration=false}={}){
     if(!current()||Number(own?.championId||own?.championPickIntent)!==Number(champ(selection.id)?.key)){
      changed();
     }
-    return prepareHeroClick(selection,null,true,selected,{preserveConfiguration});
+    return prepareHeroClick(selection,expected,true,selected,{preserveConfiguration,lobbyAction});
    }finally{riftHeroPending=Math.max(0,riftHeroPending-1);}
   })();
   riftHeroConfigurationFlight=preparing;
   return preparing;
  }finally{if(!handedOff)riftHeroPending=Math.max(0,riftHeroPending-1);}
 }
-async function prepareHeroClick(context,expected=null,selectedFirst=false,preselected=null,{preserveConfiguration=false}={}){
- if(!selectedFirst&&context.readOnly!==true&&context.mode==='rift'&&client.connected&&client.phase==='ChampSelect'&&memberHeroAction(context.id,context.role).prepare)return selectRiftHero(context,{preserveConfiguration});
+async function prepareHeroClick(context,expected=null,selectedFirst=false,preselected=null,{preserveConfiguration=false,explicit=false,lobbyAction=null}={}){
+ const authorized=explicit||preserveConfiguration||selectedFirst;
+ if(expected)assertRiftConfiguration(context,expected);
+ if(!selectedFirst&&context.readOnly!==true&&context.mode==='rift'&&client.connected&&client.phase==='ChampSelect'&&memberHeroAction(context.id,context.role,authorized).prepare)return selectRiftHero(context,{preserveConfiguration,expected,lobbyAction});
  const busy=clientPreparing||runeApplying||itemSetPending,clientMode=client.mode?.id,selectionMode=context.mode||'rift',fastSwitch=busy&&client.connected&&client.phase==='ChampSelect'&&clientMode===selectionMode&&clientMode==='hex';
  if(busy&&!fastSwitch)throw Error('正在应用配置，请稍候');
- if(context.readOnly!==true&&client.connected&&pregamePhase(client.phase)&&(context.mode||'rift')==='rift'){
-  const choice=saved.draft?.catalogChoice;
-  // Do not turn the catalog's inferred loadout into a personal override here.
-  // Main resolves the reviewed combo after the other members are confirmed.
-  const selection={...context,mode:'rift'};
-  const member=choice?.members.some(m=>m.champion===selection.id&&m.role===selection.role)&&(!selection.comboId||selection.comboId===choice.id)&&!selection.creativePlan;
-  const selectionFields=CONFIGURATION_FIELDS.filter(field=>field!=='coreAuto'&&selection[field]!==undefined);
-  await stagePregameIntent({champion:context.id,role:context.role,selection,selectionFields,reviewStamp:selectionReviewStamp(selection),...(member?{catalogChoiceToken:choice.token}:{})});return;
+ const action=context.readOnly?{prepare:false,readOnly:true}:memberHeroAction(context.id,context.role,authorized);
+ if(selectionMode==='rift'&&!action.prepare){
+  if(preserveConfiguration){toast('已保存到本机，未应用到客户端');return;}
+  if(authorized)throw Error('选人或英雄资格已变化，请重新选择');
+  return prepareCandidate({dataset:{id:context.id,role:context.role}},context);
  }
- const action=memberHeroAction(context.id,context.role);
  if(action.blocked&&context.readOnly!==true)throw Error('英雄已锁定，不能再选择其他英雄；仍可换位置、推荐和投票');
  if(action.prepare&&clientMode==='hex'&&selectionMode==='hex'&&context.readOnly!==true)return useHexQuickSelection({selection:context});
  // A reference lane may belong to an ally. It must not block the local pick
@@ -1233,24 +1397,18 @@ async function prepareHeroClick(context,expected=null,selectedFirst=false,presel
   if(prior&&prior.coreAuto!==true&&context.coreAuto===true&&!context.coreId){delete context.coreAuto;delete context.coreIndex;}
   context=heroClickSelection(data,{...(prior||rememberedPreparation(context)),...context});
  }
- if(!client.connected&&context.mode==='rift'&&context.readOnly!==true){
-  const bound=slots.some(slot=>Number.isInteger(slot.clientCellId)&&(slot.role===context.role||slot.champion===context.id));
-  if(!bound){slots=selectManualChampion(slots,context.role,context.id);soloRole=context.role;lastTaskSelection=context;persist();}
- }
  const selection={...context,...localConfigurationPreview(context,client,taskOwnRole())};
- let reviewStamp=selectionReviewStamp(selection,saved,{includeSource:false});
- const sourceGuardStamp=selectionReviewStamp(selection,saved,{includeSource:false});
+ const reviewStamp=selectionReviewStamp(selection,saved,{includeSource:false});
  if(action.readOnly)selection.readOnly=true;
  if(action.prepare){if(saved.draft)delete saved.draft.preselection;selection.readOnly=false;lastTaskSelection=selection;draftComparing=!localPickLocked(client.session);positionClaim=null;}
  if(action.prepare&&!localPickLocked(client.session)){
   clickedHeroPreparation={selection,build:getBuild(champ(selection.id),selection.role,data,selection)};
   if(!preserveConfiguration){companionPreview=null;companionTab='recommend';closeOverlay();}
   render();
-  let sourceReloaded=false;
   try{
-   return await prepareHeroWithSource({preselected,build:clickedHeroPreparation.build,canRefresh:typeof api.refreshBuild==='function',
-    apply:hoverOnly=>{if(reviewStamp!==selectionReviewStamp(selection,saved,{includeSource:false})||pendingReviewChanged(selection))throw Error('组合或资料复核状态已变化，请重新选择配置');clickedHeroPreparation={selection,build:getBuild(champ(selection.id),selection.role,data,selection)};const checked=expected?{...expected,planId:activeCreativePlan?.id||'',...(sourceReloaded?{fingerprint:clientPreparationPlan(data,clickedHeroPreparation)?.fingerprint}:{})}:null;return useClientPreparation({dataset:{preparationView:'clicked'}},true,checked,hoverOnly);},
-    refresh:async()=>{clientPreparing=true;render();try{const reference=await refreshConfiguration(selection.id,selection.role,mode,true);if(sourceGuardStamp!==selectionReviewStamp(selection,saved,{includeSource:false})||pendingReviewChanged(selection))throw Error('组合或资料复核状态已变化，请重新选择配置');sourceReloaded=!!reference;if(reference)reviewStamp=selectionReviewStamp(selection,saved,{includeSource:false});return reference;}finally{clientPreparing=false;render();}},
+   return await prepareHeroWithSource({preselected,build:clickedHeroPreparation.build,canRefresh:!preserveConfiguration&&typeof api.refreshBuild==='function',
+    apply:hoverOnly=>{if(reviewStamp!==selectionReviewStamp(selection,saved,{includeSource:false})||pendingReviewChanged(selection))throw Error('组合或资料复核状态已变化，请重新选择配置');clickedHeroPreparation={selection,build:getBuild(champ(selection.id),selection.role,data,selection)};return useClientPreparation({dataset:{preparationView:'clicked'}},true,expected,hoverOnly,lobbyAction);},
+    refresh:async()=>{clientPreparing=true;render();try{const reference=await refreshConfiguration(selection.id,selection.role,mode,true);if(expected?.configurationCurrent&&!expected.configurationCurrent()||reviewStamp!==selectionReviewStamp(selection,saved,{includeSource:false})||pendingReviewChanged(selection))throw Error('组合或资料复核状态已变化，请重新选择配置');return reference;}finally{clientPreparing=false;render();}},
     operationSnapshot:()=>{const context=runeWriteContext(client);return JSON.stringify([preparationGameId(client),context.phase,context.cellId,context.assignedPosition,client.game?.queueId,data.patch,data.buildSource,activeCreativePlan?.id||'',selectionReviewStamp(selection,saved,{includeSource:false}),buildChoiceKey(validatePreparation(preparations.recall(selection)||selection))]);},
     isSelectedHero:()=>{const own=client.session?.myTeam?.find(player=>player.cellId===client.session.localPlayerCellId);return Number(own?.championId||own?.championPickIntent)===Number(champ(selection.id)?.key);},
     snapshot:()=>{const context=runeWriteContext(client);return JSON.stringify([preparationGameId(client),context.phase,context.cellId,context.assignedPosition,client.game?.queueId,data.patch,data.buildSource,activeCreativePlan?.id||'',selectionReviewStamp(selection,saved,{includeSource:false}),buildChoiceKey(preparations.recall(selection)||selection)]);},
@@ -1259,13 +1417,19 @@ async function prepareHeroClick(context,expected=null,selectedFirst=false,presel
  }
  if(preserveConfiguration){render();if(buildView)renderBuild();}
  else if(windowLayout.docked){companionPreview=selection;companionTab='plan';companionScroll.delete('plan');closeOverlay();render();}
- else{showBuild(context.id,context.role,context.mode||'rift',{...selection,quickConfiguration:true});}
- if(action.prepare)return useClientPreparation({dataset:{preparationView:windowLayout.docked?'companion':'build'}},true,expected?{...expected,planId:activeCreativePlan?.id||''}:null);
+ else{showBuild(context.id,context.role,mode,{...selection,quickConfiguration:true},{browseOnly:true,recall:false});}
+ if(action.prepare){
+  // A locked pick still uses the clicked plan. Opening its drawer or sidebar
+  // must not merge an old local override into the authorized configuration.
+  clickedHeroPreparation={selection,build:getBuild(champ(selection.id),selection.role,data,selection)};
+  try{return await useClientPreparation({dataset:{preparationView:'clicked'}},true,expected,false,lobbyAction);}
+  finally{clickedHeroPreparation=null;}
+ }
 }
 function refreshClickedResult(result,input,current,previousSlots){
  const preferences=value=>recommendationKey({...value,slots:[],clientSession:null,fitSlots:[],fitSession:null,soloChampion:null,publicBans:[],eligibleByRole:{},confirmedPick:null,enemy:[],visibleEnemies:[],publicPicks:[]});
  if(preferences(input)!==preferences(current))return null;
- const members=result.creativePlan?.members||resultCreativePlan(result)?.members||[],targets=new Set([...(result.targets||[]),...members.map(m=>m.role),...result.slots.filter(s=>input.scope==='solo'?s.role===input.soloRole:input.scope==='bot'?['bottom','support'].includes(s.role):s.party).map(s=>s.role)]);
+ const members=result.creativePlan?.members||resultCreativePlan(result)?.members||[],targets=new Set([...(result.adoptionTargets??result.targets??[]),...members.map(m=>m.role),...result.slots.filter(s=>input.scope==='solo'?s.role===input.soloRole:input.scope==='bot'?['bottom','support'].includes(s.role):s.party).map(s=>s.role)]);
  const publicPick=slot=>Number.isInteger(slot.clientCellId)&&client.session?.myTeam.some(p=>p.cellId===slot.clientCellId&&Number(p.championId)===champ(slot.champion)?.key);
  for(const slot of slots){const before=previousSlots.find(s=>s.role===slot.role);if(!before||slot.party!==before.party)return null;if((slot.champion!==before.champion||slot.locked!==before.locked||slot.manualPosition!==before.manualPosition)&&!publicPick(slot))return null;}
  const next=result.slots.map(slot=>{
@@ -1296,7 +1460,7 @@ async function adoptResult(index,fromClick=false){
  if(inSelection&&(clickGame!==preparationGameId(client)||clickCell!==client.session?.localPlayerCellId||clickMode!==client.mode?.id||clickRole!==taskOwnRole()))throw Error('候选或选人已变化，尚未采用；请重新选择');
  if(!learnedEligibility&&(results[index]!==result||resultsSignature!==signature||signature!==recommendationKey(current))){const refreshed=inSelection&&refreshClickedResult(result,input,current,previousSlots);if(!refreshed)throw Error('候选或选人已变化，尚未采用；请重新选择');result=refreshed;}
  assertLoadedChoiceResult(result);
- const targetRoles=new Set(result.targets),adoptedHeroes=new Set(result.slots.filter(s=>targetRoles.has(s.role)).map(s=>s.champion).filter(Boolean));
+ const targetRoles=new Set(result.adoptionTargets??result.targets),adoptedHeroes=new Set(result.slots.filter(s=>targetRoles.has(s.role)).map(s=>s.champion).filter(Boolean));
  if(slots.some(s=>!targetRoles.has(s.role)&&adoptedHeroes.has(s.champion)&&(Number.isInteger(s.clientCellId)||s.manualPosition)))throw Error('英雄已有客户端位置，请重新同步后选择');
  // Scoring may omit unconfirmed allies. Keep those plans unless this explicit
  // adoption moves the same unbound hero to one of the chosen target lanes.
@@ -1307,7 +1471,7 @@ async function adoptResult(index,fromClick=false){
  });
  const nextPlan=resultCreativePlan(result);
  preservePlayerPosition();
- activeCreativePlan=nextPlan;if(saved.draft)delete saved.draft.catalogChoice;lastTaskSelection=null;creativePlanNotice='';cancelRecommendation();if(scope==='solo')soloRole=result.targets[0]||soloRole;
+ activeCreativePlan=nextPlan;if(saved.draft)delete saved.draft.catalogChoice;lastTaskSelection=null;creativePlanNotice='';cancelRecommendation();if(scope==='solo')setLocalSoloRole(result.targets[0]||soloRole);
  slots=nextSlots;
  closeOverlay();draftComparing=false;companionPreview=null;companionTab='recommend';
  // A clicked hero is independently checked by the client write service.
@@ -1315,13 +1479,18 @@ async function adoptResult(index,fromClick=false){
  const saving=persist({throwOnError:!fromClick});if(!fromClick)await saving;results=[result];resultsSignature=recommendationKey(recommendationInput());render();
  return result;
 }
-async function prepareCandidate(el){
- if(!champ(el.dataset.id))throw Error('英雄资料已变化');
- const action=memberHeroAction(el.dataset.id,el.dataset.role);
- if(action.blocked)throw Error('英雄已锁定，不能选择其他英雄；仍可查看配置');
- // An avatar is a hero choice, not adoption of every member in its old row.
- // The write service verifies live availability even if recommendations moved.
- return prepareHeroClick({id:el.dataset.id,role:el.dataset.role,mode:'rift',...(action.readOnly?{readOnly:true}:{})});
+async function prepareCandidate(el,context={}){
+ const {id,role,combo,prepareClick,heroContext}=el.dataset;
+ if(!champ(id))throw Error('英雄资料已变化');
+ const selection={id,role,mode:'rift',...(combo?{comboId:combo}:{}),...context};
+ if(prepareClick!=='true'){
+  const preview=localConfigurationPreview({...selection,readOnly:selection.readOnly===true||el.dataset.readonly==='true'||renderedHeroAction(id,role).readOnly===true},client,taskOwnRole());
+  if(!windowLayout.docked)return showBuild(id,role,selection.mode,preview,{browseOnly:true});
+  companionPreview=preview;companionTab='plan';companionScroll.delete('plan');closeOverlay();render();return;
+ }
+ const action=renderedHeroAction(id,role);
+ if(el.isConnected===false||!action.prepare||!heroContext||action.stamp!==heroContext)throw Error('选人或英雄资格已变化，请重新选择');
+ return prepareHeroClick(selection);
 }
 
 function readOnlyPreparation(view,plan){return !!plan&&(configurationReadOnly(plan.selection,client,taskOwnRole())||view==='build'&&buildView?.readOnly||view==='companion'&&companionPreview?.readOnly);}
@@ -1341,7 +1510,7 @@ function returnToTeamAfterPreparation(selection,force=false){
  const current=companionPreparation()?.selection;
  if(windowLayout.docked&&(force||['id','role','mode'].every(field=>current?.[field]===selection[field]))){companionPreview=null;companionTab='plan';companionScroll.delete('plan');}
 }
-async function useClientPreparation(el,directClick=false,expected=null,preselectOnly=false){
+async function useClientPreparation(el,directClick=false,expected=null,preselectOnly=false,lobbyAction=null){
  if(pendingBuildSourceEpoch!==null)throw Error('配置来源正在切换，请稍后再应用');
  if(!api.prepareSelection)throw Error('客户端配置请在桌面版使用');
  const hexClick=directClick&&selectedClientPreparation(el.dataset.preparationView)?.selection.mode==='hex';
@@ -1379,9 +1548,9 @@ async function useClientPreparation(el,directClick=false,expected=null,preselect
   }
   if(snapshotChanged())throw Error('收藏预览或准备已变化，尚未操作；请重新核对');
   const dispatchPlan=selectedClientPreparation(view),dispatch=clientPreparationPlan(data,dispatchPlan),dispatchContext=runeWriteContext(client);
-  if(!dispatch||dispatch.fingerprint!==prepared.fingerprint||readOnlyPreparation(view,dispatchPlan)||preparationGameId(client)!==gameId||!sameClickContext(dispatchContext,clickedContext)||reviewStamp!==selectionReviewStamp(selection,saved,{includeSource:false})||pendingReviewChanged(selection)||expected&&expected.planId!==(activeCreativePlan?.id||''))throw Error('本人位置、选人或方案已变化，尚未操作；请重新核对');
-  if(directClick&&!memberHeroAction(selection.id,selection.role).prepare)throw Error('当前英雄或位置已由队友选择，请查看队友配置或选择另一位');
-  const choiceRevision=preparations.revision(selection),notice=saved.preferences.chatNotice===true?champSelectNoticePayload(selection.id,dispatchPlan.build):null;clientDispatched=true;const result=clientResult=await api.prepareSelection({...prepared.value,selection,reviewStamp,buildSource:data.buildSource,sourceEpoch:++buildSourceEpoch,sessionGameId:gameId,context:dispatchContext,notice,...(directClick?{waitForLock:true}:{}),...(snapshotView?{expectedPreparation:snapshotBefore}:{}),...(preselectOnly?{preselectOnly:true}:{})});
+  if(!dispatch||dispatch.fingerprint!==prepared.fingerprint||readOnlyPreparation(view,dispatchPlan)||preparationGameId(client)!==gameId||!sameClickContext(dispatchContext,clickedContext)||reviewStamp!==selectionReviewStamp(selection,saved,{includeSource:false})||pendingReviewChanged(selection)||expected&&expected.planId!==(activeCreativePlan?.id||'')||expected?.configurationCurrent&&!expected.configurationCurrent())throw Error('本人位置、选人或方案已变化，尚未操作；请重新核对');
+  if(directClick&&!memberHeroAction(selection.id,selection.role,true).prepare)throw Error('当前英雄或位置已由队友选择，请查看队友配置或选择另一位');
+  const choiceRevision=preparations.revision(selection),notice=saved.preferences.chatNotice===true?champSelectNoticePayload(selection.id,dispatchPlan.build):null;clientDispatched=true;const result=clientResult=await api.prepareSelection({...prepared.value,...lobbyAction,intent:preselectOnly?'preselect':'configure',selection,reviewStamp,buildSource:data.buildSource,sourceEpoch:++buildSourceEpoch,sessionGameId:gameId,context:dispatchContext,notice,...(directClick?{waitForLock:true}:{}),...(snapshotView?{expectedPreparation:snapshotBefore}:{}),...(preselectOnly?{preselectOnly:true}:{})});
   await guideSyncChain;
   await sync(false,{fresh:true});
   if(!client.connected||client.phase!=='ChampSelect'||preparationGameId(client)!==gameId||client.session?.localPlayerCellId!==clickedContext.cellId){
@@ -1437,25 +1606,32 @@ async function useHexQuickSelection(plan){
  toast(complete?'已切换英雄':result.steps?.hover?.message||'客户端未确认切换，请重试',!complete);render();
  return result;
 }
-async function claimPosition(role){
- if(pendingBuildSourceEpoch!==null)throw Error('配置来源正在切换，请稍后再选择位置');
- if(!role)return;
- if(!api.prepareSelection)throw Error('预选英雄请在桌面版使用');
- if(clientPreparing||runeApplying||itemSetPending)throw Error('当前配置正在处理，请完成后再选择位置');
+async function claimPosition(role,retainedChampion=null,reservation=null){
  const clickedGame=preparationGameId(client),clickedCell=client.session?.localPlayerCellId;
+ const lobbyContext=client.lobbyContext;
+ const revocation=reservation||revokeDraftConfiguration();
+ if(!role||clientPreparing||runeApplying||itemSetPending||pendingBuildSourceEpoch!==null||!api.prepareSelection){
+  await revocation;
+  if(!role)return;
+  if(pendingBuildSourceEpoch!==null)throw Error('配置来源正在切换，请稍后再选择位置');
+  if(!api.prepareSelection)throw Error('预选英雄请在桌面版使用');
+  throw Error('当前配置正在处理，请完成后再选择位置');
+ }
  const previousTarget=preparationTarget;preparationTarget=null;clientPreparing=true;render();
- try{await sync(false,{fresh:true});
- if(client.connected&&pregamePhase(client.phase)){await stagePregameIntent({role});return;}
- if(clickedGame&&clickedGame!==preparationGameId(client)||Number.isInteger(clickedCell)&&clickedCell!==client.session?.localPlayerCellId)throw Error('选人会话已变化，请重新选择位置');
- const choice=roleClaimChoice(client,role,data.champions,data),id=choice.champion;if(!id)throw Error(choice.reason);
+ try{
+ const revoked=await revocation;
+ if(revoked?.beforeDispatch&&revoked.preselection?.kind==='hero')retainedChampion=revoked.preselection.champion;
+ const lobbyAction=lobbyContext&&revoked?.lobbyActionRevision?{lobbyContext,lobbyActionRevision:revoked.lobbyActionRevision}:null;
+ await sync(false,{fresh:true});
+ if(!client.connected||client.phase!=='ChampSelect'||clickedGame!==preparationGameId(client)||clickedCell!==client.session?.localPlayerCellId||lobbyContext&&lobbyContext!==client.lobbyContext)throw Error('选人会话已变化，请重新选择位置');
+ const choice=roleClaimChoice(client,role,data.champions,data),id=retainedChampion||choice.champion;if(!id)throw Error(choice.reason);
  if(taskOwnRole()!==role)throw Error('位置已变化，请重新选择');
  const context=runeWriteContext(client),gameId=preparationGameId(client),cellId=client.session?.localPlayerCellId;
- const selection={id,role,mode:'rift'},prepared=clientPreparationPlan(data,{selection,build:getBuild(champ(id),role,data,selection)});
- if(!prepared)throw Error('占位英雄资料暂不可用，请直接选择英雄');
+ const selection={id,role,mode:'rift'};
  if(slots.some(s=>s.role!==role&&s.champion===id&&(Number.isInteger(s.clientCellId)||s.manualPosition)))throw Error('占位英雄已有手动位置，请直接选择其他英雄');
  preparationTarget=selection;
  positionClaim={gameId,cellId,championId:champ(id).key,role,pending:true};draftComparing=true;companionTab='recommend';companionPreview=null;lastTaskSelection=null;
- const result=await api.prepareSelection({...prepared.value,selection,buildSource:data.buildSource,sourceEpoch:++buildSourceEpoch,sessionGameId:gameId,context,claimPosition:true});
+ const result=await api.prepareSelection({champion:id,role,mode:'rift',sessionGameId:gameId,context,preselectOnly:true,claimPosition:true,...lobbyAction});
  if(result.steps?.hover?.status!=='done')throw Error(result.steps?.hover?.message||'预选未完成');
  positionClaim={gameId,cellId,championId:champ(id).key,role,pending:false};
  if(saved.draft?.preselection)saved.draft.preselection={...saved.draft.preselection,role,champion:id};
@@ -1464,7 +1640,7 @@ async function claimPosition(role){
  if(!client.connected||client.phase!=='ChampSelect'||preparationGameId(client)!==gameId||client.session?.localPlayerCellId!==cellId||taskOwnRole()!==role)throw Error('选人或位置已变化，请查看当前配置');
  if((own?.championId||own?.championPickIntent)===champ(id).key){
   slots=slots.map(s=>{
-   if(s.role===role)return {...s,champion:id,locked:!!own.championId,automaticPosition:true};
+   if(s.role===role)return {...s,champion:id,locked:localPickLocked(client.session),automaticPosition:true};
    if(s.champion!==id||Number.isInteger(s.clientCellId)||s.manualPosition)return s;
    const {automaticPosition,publicIntent,...rest}=s;return {...rest,champion:null,locked:false};
   });
@@ -1473,65 +1649,148 @@ async function claimPosition(role){
  companionTab=localPickLocked(client.session)?'plan':'recommend';draftComparing=!localPickLocked(client.session);companionPreview=null;creativePlanNotice='';toast('已预选'+champ(id).name+'占位，继续选择阵容');
  }finally{if(positionClaim?.pending)positionClaim=null;clientPreparing=false;preparationTarget=previousTarget;render();queueCompanionRecommendation();}
 }
+function revokeDraftConfiguration(){
+ if(client.connected&&client.phase!=='ChampSelect'&&!pregamePhase(client.phase))return;
+ ++riftHeroClickRevision;
+ ++pregameIntentRevision;
+ // During a temporary disconnect only the exact previous intent can be revoked.
+ return revokeStagedIntent(client.connected?client.lobbyContext:null,structuredClone(saved.draft?.preselection));
+}
 function displayedPreselection(){
  if(client.connected)return saved.draft?.preselection;
  const slot=slots.find(value=>value.role===taskOwnRole()&&value.champion&&!Number.isInteger(value.clientCellId));
  return slot?{role:slot.role,champion:slot.champion,kind:'hero'}:null;
 }
 async function cancelPregameHero(){
- pregameIntentRevision++;
+ const revision=++pregameIntentRevision;
  if(!client.connected){
   const role=taskOwnRole(),slot=slots.find(slot=>slot.role===role);
   if(slot?.champion){guardClientSlot(slot);slots=slots.map(value=>value===slot?{...value,champion:null,locked:false}:value);lastTaskSelection=null;companionPreview=null;closeOverlay();invalidate();}
   return;
  }
- const champion=saved.draft?.preselection?.champion;if(!champion){closeOverlay();return;}
+ const preselection=structuredClone(saved.draft?.preselection),champion=preselection?.champion;if(!champion){closeOverlay();return;}
  if(!api.cancelPreselection)throw Error('大厅预选请在桌面版使用');
+ const lobbyContext=client.lobbyContext;
+ if(api.revokeStagedConfiguration)await api.revokeStagedConfiguration(lobbyContext?{lobbyContext,preselection}:preselection);
  await saveChain;
+ if(revision!==pregameIntentRevision)return;
  // Keep the clicked hero bound to this request while the save queue drains.
- const response=await api.cancelPreselection({champion});
+ const response=await api.cancelPreselection({champion,preselection,...(lobbyContext?{lobbyContext}:{})});
+ if(revision!==pregameIntentRevision)return;
  if(response?.state)acceptSavedState(response.state,response.revision||stateRevision);
  closeOverlay();companionPreview=null;render();queueCompanionRecommendation();
 }
 let pregameIntentRevision=0,pregameIntentFlight=null;
-async function stagePregameIntent(change={}){
+function revokeStagedIntent(lobbyContext,preselection){
+ if(!api.revokeStagedConfiguration)return;
+ if(lobbyContext)return api.revokeStagedConfiguration({lobbyContext,replace:true,preselection});
+ if(preselection&&!preselection.attemptedGameId)return api.revokeStagedConfiguration(preselection);
+}
+async function stagePregameIntent(change={},pickerSelection=null){
  if(pendingBuildSourceEpoch!==null)throw Error('配置来源正在切换，请稍后再设置预选');
  if(rankedDraftPolicy(client).ranked)throw Error("排位请直接在客户端选人");
  if(!api.stageSelection)throw Error('大厅预选请在桌面版使用');
- const revision=++pregameIntentRevision,previous=pregameIntentFlight,layer=overlay.firstElementChild,page=route,docked=windowLayout.docked,tab=companionTab,lobby=pregameLobbyContext(client);
+ const revision=++pregameIntentRevision,previous=pregameIntentFlight,layer=overlay.firstElementChild,page=route,docked=windowLayout.docked,tab=companionTab,lobby=pregameLobbyContext(client),partyBinding=pregameLobbyContext(client,{partyOnly:true}),lobbyContext=client.lobbyContext;
  const ownsView=()=>overlay.firstElementChild===layer&&route===page&&windowLayout.docked===docked&&(!docked||companionTab===tab);
- let older=null;
- const retained=pregameHeroRoleChange(change,saved.draft?.preselection,client),retainedEpoch=buildSourceEpoch;
- const assertRetained=()=>{const intent=saved.draft?.preselection,known=older?.revision===stateRevision&&canonicalJSON(older.state?.draft?.preselection)===canonicalJSON(intent)&&intent?.kind==='hero'&&!intent.attemptedGameId&&intent.champion===retained?.champion&&pregameLobbyContext(client)===retained?.context;if(retained&&(buildSourceEpoch!==retainedEpoch||pregameHeroRoleChange(change,intent,client)?.stamp!==retained.stamp&&!known))throw Error('预选英雄或组队已变化，请按当前界面重新选择分路');};
- const role=change.role??(saved.draft?.preselection?.role||''),champion=retained?.champion??(Object.hasOwn(change,'champion')?change.champion:null),kind=champion?'hero':'position';
+ // Keep an avatar's default separate from an explicitly pinned loadout. The
+ // latter has different lane and recall rules when the lobby intent is consumed.
+ const clickedClient={...client},localIntent=structuredClone(saved.draft?.preselection),clickedEpoch=buildSourceEpoch,source=structuredClone(data.buildSource);
+ // "Keep current" resolves D/F only after the client supplies the local player.
+ // Compare the same preference across the wait, before resolving that key.
+ const lobbyData=()=>({...data,flashSlot:data.flashSlot,clientFlashSlot:undefined});
+ const expected=pickerSelection?riftConfigurationSnapshot(pickerSelection,lobbyData()):null;
+ const reservation=revokeStagedIntent(lobbyContext,localIntent),revocation=reservation?await reservation:null;
+ const priorIntent=revocation&&Object.hasOwn(revocation,'preselection')?revocation.preselection:localIntent;
+ if(revision!==pregameIntentRevision)return;
+ const retained=pregameHeroRoleChange(change,priorIntent,clickedClient);
+ const assertRetained=(enteredSelection=false)=>{
+  if(!retained)return;
+  const intent=saved.draft?.preselection,partyCurrent=enteredSelection?!!partyBinding&&pregameLobbyContext(client,{partyOnly:true})===partyBinding:pregameLobbyContext(client)===retained.context;
+  const known=older?.revision===stateRevision&&canonicalJSON(older.state?.draft?.preselection)===canonicalJSON(intent)&&intent?.kind==='hero'&&!intent.attemptedGameId&&intent.champion===retained.champion;
+  const {attemptedGameId,hoveredCellId,...unattempted}=intent||{};
+  const interrupted=enteredSelection&&revocation?.beforeDispatch&&!!attemptedGameId&&canonicalJSON(unattempted)===canonicalJSON(priorIntent);
+  const staleWindow=revocation?.stateRevision>=stateRevision&&canonicalJSON(intent)===canonicalJSON(localIntent);
+  if(buildSourceEpoch!==clickedEpoch||!partyCurrent||canonicalJSON(intent)!==canonicalJSON(priorIntent)&&!known&&!interrupted&&!staleWindow)throw Error('预选英雄或组队已变化，请按当前界面重新选择分路');
+ };
+ const role=change.role??(priorIntent?.role||''),champion=retained?.champion??(Object.hasOwn(change,'champion')?change.champion:null),kind=champion?'hero':'position';
  await sync(false,{fresh:true});
  if(revision!==pregameIntentRevision)return;
- older=previous?await previous.catch(()=>null):null;
+ const older=previous?await previous.catch(()=>null):null;
  if(revision!==pregameIntentRevision)return;
- assertRetained();
- if(change.reviewStamp&&(change.reviewStamp!==selectionReviewStamp(change.selection)||pendingReviewChanged(change.selection)))throw Error('组合或资料复核状态已变化，请重新选择配置');
+ const assertReview=()=>{
+  if(change.intent==='configure'&&(pendingBuildSourceEpoch!==null||buildSourceEpoch!==clickedEpoch||JSON.stringify(source)!==JSON.stringify(data.buildSource)))throw Error('配置来源已变化，请重新选择英雄');
+  if(expected){
+   if(role&&role!==expected.role)throw Error('预选分路已变化，请重新选择英雄');
+   assertRiftConfiguration(pickerSelection,expected,lobbyData());
+  }
+  if(change.reviewStamp&&(change.reviewStamp!==selectionReviewStamp(change.selection)||pendingReviewChanged(change.selection))||change.catalogChoiceToken&&change.catalogChoiceToken!==saved.draft?.catalogChoice?.token)throw Error('组合或资料复核状态已变化，请重新选择配置');
+ };
  // The phase may advance while a visible lobby control is being clicked.
  // Honor that explicit action using the current session, not the old screen.
- if(client.connected&&client.phase==='ChampSelect'){
-  if(Object.hasOwn(change,'champion')&&champion){await prepareHeroClick({id:champion,role:role||taskOwnRole()||profile(champ(champion)).roles[0],mode:'rift'});return;}
-  setCompanionRole(role);if(role&&!localPickLocked(client.session))await claimPosition(role);return;
- }
- await saveChain;if(revision!==pregameIntentRevision)return;assertRetained();
+ const enteredSelection=()=>client.connected&&client.phase==='ChampSelect';
+ const continueInSelection=async()=>{
+  if(!partyBinding||pregameLobbyContext(client,{partyOnly:true})!==partyBinding)throw Error('选人或组队已变化，请按当前界面重新选择');
+  if(!rankedDraftPolicy(client).consumePreselection)throw Error('本局队列不支持大厅预选');
+  assertRetained(true);assertReview();
+  if(change.intent==='configure'&&champion){
+   const selection=change.selection||pickerSelection||{id:champion,role:role||taskOwnRole()||profile(champ(champion)).roles[0],mode:'rift'};
+   const lobbyAction=lobbyContext&&revocation?.lobbyActionRevision?{lobbyContext,lobbyActionRevision:revocation.lobbyActionRevision}:null;
+   await prepareHeroClick(selection,null,false,null,{explicit:true,preserveConfiguration:!!change.selection,...(lobbyAction?{lobbyAction}:{})});return;
+  }
+  if(setCompanionRole(role)!==false&&role&&!localPickLocked(client.session))await claimPosition(role,champion,revocation);
+ };
+ if(enteredSelection()){await continueInSelection();return;}
+ if(pregameLobbyContext(client)!==lobby)throw Error('选人或组队已变化，请按当前界面重新选择');
+ assertRetained();assertReview();
+ await saveChain;if(revision!==pregameIntentRevision)return;
+ if(enteredSelection()){await continueInSelection();return;}
+ if(pregameLobbyContext(client)!==lobby)throw Error('选人或组队已变化，请按当前界面重新选择');
+ assertRetained();assertReview();
  const selection=retained?heroClickSelection(data,{id:champion,role,mode:'rift'}):null;
  const request=selection?{selection,selectionFields:[...CONFIGURATION_FIELDS],reviewStamp:selectionReviewStamp(selection)}:change;
  if(request.reviewStamp&&(request.reviewStamp!==selectionReviewStamp(request.selection)||pendingReviewChanged(request.selection)))throw Error('组合或资料复核状态已变化，请重新选择配置');const sourceEpoch=++buildSourceEpoch,ownsReply=()=>revision===pregameIntentRevision&&buildSourceEpoch===sourceEpoch&&pregameLobbyContext(client)===lobby&&ownsView();
- const pending=api.stageSelection({role,champion,kind,buildSource:data.buildSource,sourceEpoch,...(request.selection?{selection:request.selection}:{}),...(request.selectionFields?{selectionFields:request.selectionFields}:{}),...(request.reviewStamp?{reviewStamp:request.reviewStamp}:{}),...(request.catalogChoiceToken?{catalogChoiceToken:request.catalogChoiceToken}:{})});pregameIntentFlight=pending;
+ const pending=api.stageSelection({role,champion,kind,intent:change.intent==='configure'?'configure':'preselect',buildSource:source,sourceEpoch,
+  ...(lobbyContext?{lobbyContext}:{}),...(revocation?.lobbyActionRevision?{lobbyActionRevision:revocation.lobbyActionRevision}:{}),
+  ...(retained?{claimPosition:true}:{}),...(expected?{pickerSnapshot:expected}:{}),
+  ...(request.selection?{selection:request.selection}:{}),...(request.selectionFields?{selectionFields:request.selectionFields}:{}),
+  ...(request.reviewStamp?{reviewStamp:request.reviewStamp}:{}),...(request.catalogChoiceToken?{catalogChoiceToken:request.catalogChoiceToken}:{})});
+ pregameIntentFlight=pending;
  let response;try{response=await pending;}catch(error){if(!ownsReply())return;throw error;}
  if(!ownsReply()||response?.revision&&response.revision<stateRevision)return;
  if(response?.state)acceptSavedState(response.state,response.revision||stateRevision);
- if(kind==='hero'){companionPreview=null;companionTab='recommend';closeOverlay();render();}
+ if(kind==='hero'){companionPreview=null;companionTab='recommend';if(!layer?.querySelector?.('.task-members-dialog'))closeOverlay();render();}
  queueCompanionRecommendation();
+}
+async function changeOwnRole(role,{claim=false,members=false}={}){
+ const layer=overlay.firstElementChild;
+ if(client.connected&&pregamePhase(client.phase)&&client.mode?.id==='rift'&&!rankedDraftPolicy(client).ranked){
+  if(pendingBuildSourceEpoch!==null){
+   await revokeDraftConfiguration();
+   throw Error('配置来源正在切换，请稍后再设置预选');
+  }
+  await stagePregameIntent({role});
+ }else{
+  const applied=setCompanionRole(role);
+  if(applied!==false&&claim&&client.connected&&client.phase==='ChampSelect'&&!localPickLocked(client.session))await claimPosition(role);
+  else await revokeDraftConfiguration();
+ }
+ if(members&&overlay.firstElementChild===layer)renderTaskMembers();
+}
+function setLocalSoloRole(role){
+ if(role!==soloRole)revokeDraftConfiguration()?.catch(error=>toast(error.message,true));
+ soloRole=role;
 }
 function setCompanionRole(role){
  if(clientPreparing||runeApplying||itemSetPending)throw Error('配置应用中，完成后可换位');
  if(role&&!ROLES.some(r=>r.id===role))throw Error('请确认方案位置');
  const previousRole=taskOwnRole();
  const cellId=client.session?.localPlayerCellId;
+ if(role&&Number.isInteger(cellId)&&draftRoleOwnedByOther(slots,client.session,role,cellId)){
+  // Keep the declaration for review without moving either player.
+  saved.draft={...saved.draft,playerPosition:{role,cellId}};
+  invalidate();
+  return false;
+ }
  const own=currentPlayerSelection(client.session,data.champions,slots),slot=own&&slots.find(s=>s.champion===own.id);
  let followsPlayer=Number.isInteger(cellId)&&slot?.clientCellId===cellId;
  if(role&&own){
@@ -1543,7 +1802,7 @@ function setCompanionRole(role){
   else if(slot&&Number.isInteger(cellId))slots=slots.map(s=>s===slot?{...s,clientCellId:cellId,manualPosition:true}:s);
   else if(!slot){const pick=unassigned.find(p=>p.champion===own.id);slots=assignClientChampion(slots,pick,role);}
  }else if(role&&Number.isInteger(cellId)){
-  const target=slots.find(s=>s.role===role);if(Number.isInteger(target.clientCellId)&&target.clientCellId!==cellId)throw Error('这个位置已有其他玩家，请在阵容板交换位置');
+  const target=slots.find(s=>s.role===role);
   // Choosing who will play a proposed hero does not turn that proposal into
   // a public client pick. Keep the adopted lineup until the player chooses.
   const savedPosition=saved.draft?.playerPosition;
@@ -1557,7 +1816,7 @@ function setCompanionRole(role){
   });
   followsPlayer=!!reservation;
  }else if(!role&&Number.isInteger(cellId)){
-  const merged=mergeClientSession(clearManualPlayerPosition(slots,cellId),client.session,data.champions,clientSyncOptions());slots=merged.slots;unassigned=merged.unassigned;
+  const merged=mergeClientSession(clearManualPlayerPosition(slots,cellId),client.session,data.champions,{...clientSyncOptions(),playerPosition:null,ownRole:''});slots=merged.slots;unassigned=merged.unassigned;
  }
  // Bound players carry their range ownership through moveChampion. Moving
  // the mark again would undo an explicit exclusion or steal a teammate's mark.
@@ -1580,7 +1839,12 @@ function changeConfigurationRole(el){
  if(inBuild)showBuild(id,role,mode,{...selection,quickConfiguration:true});
  else{companionPreview=selection;companionTab='plan';render();}
 }
-function preservePlayerPosition(){const manual=manualPlayerSlot(slots,client.session?.localPlayerCellId);if(manual)saved.draft={...saved.draft,playerPosition:{role:manual.role,cellId:manual.clientCellId}};}
+function preservePlayerPosition(){
+ const cellId=client.session?.localPlayerCellId;
+ if(saved.draft?.playerPosition?.cellId===cellId)return;
+ const manual=manualPlayerSlot(slots,cellId);
+ if(manual)saved.draft={...saved.draft,playerPosition:{role:manual.role,cellId}};
+}
 async function loadCatalogCombo(combo,nextScope){
  if(client.connected&&client.phase==='ChampSelect'){await sync(false,{fresh:true});if(!client.connected||client.phase!=='ChampSelect'||!client.session)throw Error('无法确认本局选人，已保留阵容，请重新连接后载入组合');}
  const input=recommendationInput(),availability=localPickEligibility(client,slots,data.champions,{scope:nextScope,soloRole,playerPosition:saved.draft?.playerPosition}),publicCells=(client.connected&&client.phase==='ChampSelect'?client.session?.myTeam||[]:[]).map(p=>p.cellId).filter(Number.isInteger);
@@ -1618,7 +1882,7 @@ function currentPreparationHTML(){
  return `<section class="current-pick current-preparation" aria-label="我的自动准备"><div>${portrait(champ(own.id),'sm')}<span>你已选择 <b>${e(champ(own.id).name)}</b> · ${roleName(build.role)}${own.positionKnown?'':'（参考位置，可调整）'}</span></div><p><b>推荐出装</b> ${e(build.items.slice(0,3).map(i=>i.name).join(' → '))}</p><p><b>推荐符文</b> ${e(build.selectedRune?.name||'此模式不使用峡谷符文')} · ${applied?'本次已应用':'方案已选好'}</p><div class="current-preparation-actions">${button('my-build','查看 / 调整方案','arrow','small')}${build.runePage?button('my-runes',applied?'重新应用推荐符文':'替换为推荐符文','check','primary small',`data-id="${own.id}"`):''}</div><small>${saved.preferences.guideAutoShow!==false?'进入游戏后自动打开本局指引':'自动呼出已关闭，可手动打开指引'}${own.positionKnown?'':'；匹配未提供分路，请确认本局位置'}</small></section>`;
 }
 function draftTargetLabel(){const targets=draftTargets(slots,scope,soloRole);return targets.length?(scope==='solo'?'推荐我的英雄':'推荐'+targets.map(roleName).join(' / ')):'分析这套阵容';}
-function restrictionSummary(){const p=saved.preferences,labels=[];if(p.poolMode!=='off')labels.push((p.poolMode==='only'?'仅用':'优先')+'全局英雄池 '+p.pool.length+' 位');for(const r of ROLES){const pool=p.rolePools[r.id];if(pool.mode!=='off')labels.push(r.name+(pool.mode==='only'?'仅用':'优先')+' '+pool.heroes.length+' 位');}if(p.play.difficulty==='easy')labels.push('操作轻松');if(p.play.unusual===false)labels.push('仅常规位置');if(p.play.meleeBottom===false)labels.push('下路不推荐近战');if(clientBans.length)labels.push('公开禁选 '+clientBans.length+' 位');if(unassigned.length)labels.push('待安排已选 '+unassigned.length+' 位');if(client.session?.allowDuplicatePicks===false&&enemy.length)labels.push('不可镜像 '+enemy.length+' 位');if(saved.excluded.length)labels.push('排除 '+saved.excluded.length+' 位');return labels.join(' · ')||'全部英雄 · 允许娱乐搭配';}
+function restrictionSummary(){const p=saved.preferences,labels=[];if(p.poolMode!=='off')labels.push((p.poolMode==='only'?'仅用':'优先')+'全局英雄池 '+p.pool.length+' 位');for(const r of ROLES){const pool=p.rolePools[r.id];if(pool.mode!=='off')labels.push(r.name+(pool.mode==='only'?'仅用':'优先')+' '+pool.heroes.length+' 位');}if(p.play.difficulty==='easy')labels.push('操作轻松');if(p.play.unusual===false)labels.push('仅常规位置');if(p.play.meleeBottom===false)labels.push('下路不推荐近战');if(clientBans.length)labels.push('公开禁选 '+clientBans.length+' 位');if(unassigned.length)labels.push('待安排已选 '+unassigned.length+' 位');if(publicEnemyLocks().length)labels.push('不可镜像 '+publicEnemyLocks().length+' 位');if(saved.excluded.length)labels.push('排除 '+saved.excluded.length+' 位');return labels.join(' · ')||'全部英雄 · 允许娱乐搭配';}
 const bpPrivateSlotKey=(role,champion)=>'rift-buddy-bp-private-'+role+'-'+champion;
 function migrateBpPrivateSlots(previous,next,removeMissing=false){
  const storage=globalThis.localStorage;
@@ -1633,11 +1897,11 @@ function migrateBpPrivateSlots(previous,next,removeMissing=false){
 }
 
 function renderDraft(){
- if(client.mode?.id==='hex')return `<section class="hex-main-workspace recommendation-ui"><div class="draft-result-actions">${ownTaskPreparation()?.selection.mode==='hex'?button('task-configuration','我的配置','','small'):''}</div>${hexDraftView({data,client,slots,clickPrepare:saved.preferences.clickPrepare!==false})}</section>`;
+ if(client.mode?.id==='hex')return `<section class="hex-main-workspace recommendation-ui" data-scroll-key="hex-main"><div class="draft-result-actions">${ownTaskPreparation()?.selection.mode==='hex'?button('task-configuration','我的配置','','small'):''}</div>${hexDraftView({data,client,slots,clickPrepare:saved.preferences.clickPrepare!==false})}</section>`;
  const roster=`<div class="task-roster slots" data-ranked="${rankedDraftPolicy(client).ranked}">${slots.map(slotHTML).join('')}</div>`;
  const eligibility=localPickEligibility(client,slots,data.champions,{scope,soloRole,playerPosition:saved.draft?.playerPosition});
- const incoming=rankedCurveView(client,data,{slots,enemyRoles:saved.draft?.enemyRoles})+(rankedCurveReplacesProposals(client,data,{slots})?'':roomBallotView(room,publicDraftContext(),data.champions,{scope,soloRole:taskOwnRole(),clientSession:client.connected?client.session:null,party:currentParty(),includePreselected:includePublicPreselection(),patch:data.patch,catalogStatus:data.catalogInfo?.status,streamer:!!history.state.streamer}));
- const notice=creativePlanNotice?`<p class="callout warning" data-creative-plan-notice role="status">${e(creativePlanNotice)}</p>`:'';
+ const incoming=rankedCurveView(client,data,{slots,enemyRoles:saved.draft?.enemyRoles})+(rankedCurveReplacesProposals(client,data,{slots})?'':roomBallotView(room,publicDraftContext(),data.champions,{heroAction:renderedHeroAction,scope,soloRole:taskOwnRole(),clientSession:client.connected?client.session:null,party:currentParty(),...publicDraftOptions(),patch:data.patch,catalogStatus:data.catalogInfo?.status,streamer:!!history.state.streamer}));
+ const notice=(creativePlanNotice?`<p class="callout warning" data-creative-plan-notice role="status">${e(creativePlanNotice)}</p>`:'')+(draftPositionNotice()?`<p class="callout warning" role="status">${e(draftPositionNotice())}</p>`:'');
  if(rankedCurveReady(client,data,{slots}))return `<section class="draft-compare-workspace draft-curves-workspace"><header class="draft-compare-header"><h1>阵容走势</h1>${button('task-configuration','我的配置','','small')}</header>${notice}${incoming}<details class="curve-roster-details"><summary>阵容信息</summary>${roster}${rankedEnemyRoster(client,data,saved.draft?.enemyRoles)}</details></section>`;
  const plan=ownTaskPreparation(),ready=!!activeCreativePlan||!activeRoleClaim(positionClaim,client)&&(!!myPreparation()||!!currentPickIntent()||!!lastTaskSelection&&!!plan||!client.connected&&!!plan&&displayedPreselection()?.champion===plan.selection.id);
  if(ready&&!draftComparing&&!rankedCurveReady(client,data,{slots})){
@@ -1647,9 +1911,9 @@ function renderDraft(){
  }
  const availableResults=results.map((result,index)=>({result,index})),noRange=['party','context'].includes(scope)&&!slots.some(slot=>slot.party);
  const live=clientDraftStatus(client,slots,data.champions);
- const actions=(activeCreativePlan&&!(client.connected&&client.phase==='ChampSelect')?button('task-return','返回方案','','quiet small'):'')+(ready?button('task-configuration','我的配置','','small'):'');
+ const actions=(activeCreativePlan&&!(client.connected&&client.phase==='ChampSelect')?button('task-return','返回方案','','quiet small'):'')+(ready&&plan?button('task-configuration','我的配置','','small'):'');
  return `<section class="draft-compare-workspace" data-eligibility="${e(eligibility.status)}">${actions?`<header class="draft-compare-header actions-only">${actions}</header>`:''}
- ${roster}${rankedEnemyRoster(client,data,saved.draft?.enemyRoles)}
+ ${roster}${rankedEnemyRoster(client,data,saved.draft?.enemyRoles)}${draftPositionNotice()?`<p class="callout warning" role="status">${e(draftPositionNotice())}</p>`:''}
  ${pregameControls({scope,style,partyRangeMode:partyRangeMode(saved.draft?.partyRangeMode),ranked:rankedDraftPolicy(client).ranked,busy:clientPreparing||runeApplying||!!itemSetPending,includePreselected:includePublicPreselection(),ownRole:taskOwnRole(),slots,room,party:currentParty(),preselection:displayedPreselection(),preselectionHero:displayedPreselection()?.champion?portrait(champ(displayedPreselection().champion),'sm'):''})}
  ${eligibility.status==='checked'||eligibility.status==='manual'?'':pickEligibilityView(eligibility)}${recommendationError?`<section class="callout warning recommendation-error"><p>${e(recommendationError)}</p>${button('role-pools','调整位置英雄池','','small')}${button('exclusions','调整排除英雄','','small')}</section>`:''}
 
@@ -1664,9 +1928,14 @@ function slotHTML(s){
  <div class="champ-pick roster-display" draggable="${!!c}" data-drag-role="${s.role}" data-drag-owner="${Number.isInteger(s.clientCellId)?s.clientCellId:''}" ${c?`data-id="${c.id}"`:""} data-role="${s.role}" role="img" aria-label="${roleName(s.role)} · ${c?e(c.name):"尚未选定英雄"}${confirmedLock?" · 已锁定":""}"><span class="roster-portrait">${rosterPortrait(c)}${roleIcon(s.role,"roster-role-mark")}${confirmedLock?`<span class="roster-lock" title="英雄已锁定，可换位" aria-label="英雄已锁定">${icon("lock")}</span>`:""}</span><span class="champ-name">${c?e(c.name):"尚未选定"}</span></div>
  ${c?`<div class="slot-bottom"><span class="slot-meta">${selected?pick?.pickState==='locked'?'已锁定':'已预选':''}</span><button class="slot-move" data-action="move-slot" data-role="${s.role}" aria-label="移动${e(c.name)}的位置" title="也可拖动头像交换位置">换位</button>${!selected?`<button class="slot-clear" data-action="clear-slot" data-role="${s.role}" aria-label="清空${roleName(s.role)}">×</button>`:''}<button class="slot-lock ${s.locked?'on':''}" data-action="toggle-lock" data-role="${s.role}" aria-pressed="${!!s.locked}" ${selected?'disabled title="客户端已选英雄保留，可调整位置"':''} aria-label="${s.locked?'允许推荐替换':'推荐时保留'}${roleName(s.role)}">${icon(s.locked?'pin':'refresh')}</button></div>`:''}</article>`;
 }
-function resultCard(r,i=0){return renderResultCard(r,i,data,saved,style,room,publicDraftContext(),client.connected?client.session:null,room?.ballots?proposalKey(roomResultProposal(r)):'',taskOwnRole(),currentParty(),memberHeroAction,{displayScope:scope,visibleRoster:recommendationDraft(slots,client.connected?client.session:null,data.champions,{ownRole:taskOwnRole(),party:currentParty()}),includePreselected:includePublicPreselection()});}
+function resultCard(r,i=0){
+ const options=publicDraftOptions(),party=currentParty(),session=client.connected?client.session:null;
+ const visibleRoster=recommendationDraft(slots,session,data.champions,{...options,party});
+ return renderResultCard(r,i,data,saved,style,room,publicDraftContext(),session,room?.ballots?proposalKey(roomResultProposal(r)):'',options.ownRole,party,renderedHeroAction,
+  {displayScope:scope,visibleRoster,includePreselected:options.includePreselected,eligibleByRole:options.eligibleByRole});
+}
 function renderLibrary(){return '<div data-vue-route="builds"></div>';}
-function renderHex(){hexSelected=hexCurrentAugmentIds(data,hexSelected);if(!isCurrentHexData(data)&&!isReadableHexData(data))return `<section class="panel"><div class="panel-body"><p>${e(HEX_DATA_PENDING)}</p>${button('update','更新资料','refresh','small')}</div></section>`;const tabs=typeof renderHexRankingsTabs==='function'?renderHexRankingsTabs(hexTab,data.hexRankings):'';if(typeof hexTab!=='undefined'&&hexTab==='radar')return `<section class="hex-handbook">${tabs}${renderHexRadar({data,query:hexRadarQuery,source:hexRadarSource,statOnly:hexRadarStatOnly})}</section>`;if(typeof hexTab!=='undefined'&&hexTab==='champions')return `<section class="hex-handbook">${tabs}${renderHexChampionsRanking({data,query:hexRankQuery,sort:hexRankSort})}</section>`;if(typeof hexTab!=='undefined'&&hexTab==='augments')return `<section class="hex-handbook">${tabs}${renderHexAugmentsRanking({data,rarity:hexAugRarity,sort:hexAugSort,query:hexAugQuery,showCombos:hexShowCombos})}</section>`;const pool=hexHeroPool({data,hero:hexHero,round:hexPoolRound,mechanism:hexMechanism});return `<section class="hex-handbook">${tabs}<div class="hex-handbook-toolbar"><button class="btn hex-handbook-hero" data-action="pick-hex">${hexHero?portrait(champ(hexHero),'sm'):icon('team')}<b>${hexHero?e(champ(hexHero)?.name):'选择英雄'}</b>${icon('chevron')}</button>${hexHero?button('build','出装','sword','quiet small',`data-id="${hexHero}" data-role="${hexPreparedPlan(hexHero)?.selection.role||profile(champ(hexHero)).roles[0]}" data-mode="hex"`):''}${pool.round?'':`<div class="search-wrap">${icon('search')}<input id="hex-search" value="${e(hexQuery)}" placeholder="搜索强化名称或效果" aria-label="搜索海克斯强化" /></div><select class="select" id="hex-category" aria-label="强化效果分类"><option value="all">全部效果</option>${AUGMENT_CATEGORIES.map(([id,name])=>`<option value="${id}" ${hexCategory===id?'selected':''}>${name}</option>`).join('')}</select><select class="select" id="hex-rarity" aria-label="强化稀有度"><option value="all">全部稀有度</option>${Object.entries(rarityName).map(([id,n])=>`<option value="${id}" ${hexRarity===id?'selected':''}>${n}</option>`).join('')}</select>`}</div>${hexSelected.length?`<details class="hex-handbook-favorites" data-disclosure-key="hex-handbook-favorites" ${hexSelectedOnly?'open':''}><summary>我的备选 · ${hexSelected.length}</summary><div class="chips">${hexSelected.map(id=>`<button class="chip active" data-action="toggle-augment" data-id="${id}">${e(data.augments.find(a=>a.id===id)?.name||'')} ×</button>`).join('')}</div>${button('save-hex',saved.favorites.some(f=>f.id===hexFavoriteId())?'已收藏 · 点击取消':'收藏这套灵感','star','quiet small')}</details>`:''}${hexPoolView(pool,{filter:hexPoolFilter})}${pool.round?'':`${renderHexTools()}<div class="toolbar hex-handbook-count"><span class="muted">${hexHandbookAugments(data).length} 项资料 · 资料 ${e(data.augmentVersion||data.version)}</span><button class="chip ${hexSelectedOnly?'active':''}" data-action="hex-selected">只看备选${hexSelected.length?' · '+hexSelected.length:''}</button></div><div class="augment-grid" id="augment-grid">${augmentTiles(pool)}</div>`}</section>`;}
+function renderHex(){hexSelected=hexCurrentAugmentIds(data,hexSelected);if(!isCurrentHexData(data)&&!isReadableHexData(data))return `<section class="panel"><div class="panel-body"><p>${e(HEX_DATA_PENDING)}</p>${button('update','更新资料','refresh','small')}</div></section>`;const tabs=typeof renderHexRankingsTabs==='function'?renderHexRankingsTabs(hexTab,data.hexRankings):'';if(typeof hexTab!=='undefined'&&hexTab==='radar')return `<section class="hex-handbook">${tabs}${renderHexRadar({data,query:hexRadarQuery,source:hexRadarSource,statOnly:hexRadarStatOnly})}</section>`;if(typeof hexTab!=='undefined'&&hexTab==='champions')return `<section class="hex-handbook">${tabs}${renderHexChampionsRanking({data,query:hexRankQuery,sort:hexRankSort})}</section>`;if(typeof hexTab!=='undefined'&&hexTab==='augments')return `<section class="hex-handbook">${tabs}${renderHexAugmentsRanking({data,rarity:hexAugRarity,sort:hexAugSort,query:hexAugQuery,showCombos:hexShowCombos})}</section>`;const pool=hexHeroPool({data,hero:hexHero,round:hexPoolRound,mechanism:hexMechanism});return `<section class="hex-handbook">${tabs}<div class="hex-handbook-toolbar"><button class="btn hex-handbook-hero" data-action="pick-hex">${hexHero?portrait(champ(hexHero),'sm'):icon('team')}<b>${hexHero?e(champ(hexHero)?.name):'选择英雄'}</b>${icon('chevron')}</button>${hexHero?button('build','出装','sword','quiet small',`data-id="${hexHero}" data-role="${hexPreparedPlan(hexHero)?.selection.role||profile(champ(hexHero)).roles[0]}" data-mode="hex"`):''}${pool.round?'':`<div class="search-wrap">${icon('search')}<input id="hex-search" value="${e(hexQuery)}" placeholder="搜索强化名称或效果" aria-label="搜索海克斯强化" /></div><select class="select" id="hex-category" aria-label="强化效果分类"><option value="all">全部效果</option>${AUGMENT_CATEGORIES.map(([id,name])=>`<option value="${id}" ${hexCategory===id?'selected':''}>${name}</option>`).join('')}</select><select class="select" id="hex-rarity" aria-label="强化稀有度"><option value="all">全部稀有度</option>${Object.entries(rarityName).map(([id,n])=>`<option value="${id}" ${hexRarity===id?'selected':''}>${n}</option>`).join('')}</select>`}</div>${hexSelected.length?`<details class="hex-handbook-favorites" data-disclosure-key="hex-handbook-favorites" ${hexSelectedOnly?'open':''}><summary>我的备选 · ${hexSelected.length}</summary><div class="chips">${hexSelected.map(id=>`<button class="chip active" data-action="toggle-augment" data-id="${id}">${e(data.augments.find(a=>a.id===id)?.name||'')} ×</button>`).join('')}</div>${button('save-hex',hexFavoriteIndex()>=0?'已收藏 · 点击取消':'收藏这套灵感','star','quiet small')}</details>`:''}${hexPoolView(pool,{filter:hexPoolFilter})}${pool.round?'':`${renderHexTools()}<div class="toolbar hex-handbook-count"><span class="muted">${hexHandbookAugments(data).length} 项资料 · 资料 ${e(data.augmentVersion||data.version)}</span><button class="chip ${hexSelectedOnly?'active':''}" data-action="hex-selected">只看备选${hexSelected.length?' · '+hexSelected.length:''}</button></div><div class="augment-grid" id="augment-grid">${augmentTiles(pool)}</div>`}</section>`;}
 
 function renderHexReference(){return renderHexAdvice({data,hero:hexHero,owned:hexOwned,round:currentHexRound()})+`<details class="hex-source-details"><summary>来源清单与版本</summary>${renderHexSourceReference({data,hero:hexHero,filtered:hexForHero})}</details>`;}
 function hexPreparedPlan(id){
@@ -1685,7 +1954,31 @@ function obsoleteHexFavoriteControl(){const count=obsoleteHexFavorites().length;
 async function clearObsoleteHexFavorites(review){if(!isCurrentHexData(data)||!review||review.version!==data.version)throw Error('资料版本已变化，请重新核对');const targets=new Set();for(const target of review.targets){const matches=saved.favorites.filter(f=>f.id===target.id);if(matches.length!==1||JSON.stringify(matches[0])!==target.content||hexFavoriteIsCurrent(data,matches[0]))throw Error('待移除收藏已变化，请重新核对');targets.add(matches[0]);}await changeFavorites(saved.favorites.filter(f=>!targets.has(f)),'已移除旧版海克斯收藏');}
 function renderFavorites(){return `<div data-vue-route="favorites"></div>${obsoleteHexFavoriteControl()}`;}
 function renderSettings(){return renderSettingsView({data,saved,client,boot,appUpdate,manualSyncing,updating,updateMessage});}
-function openPicker(kind,role=null){picker={kind,role,query:'',filter:kind==='preselection'&&role?role:'all'};buildView=null;detailResult=null;renderPicker();requestAnimationFrame(()=>document.getElementById('picker-search')?.focus());}
+function openPicker(kind,role=null){
+ picker={kind,role,query:'',filter:kind==='preselection'&&role?role:'all'};
+ if(kind==='preselection'){
+  const mode=!client.connected?'local':pregamePhase(client.phase)?'lobby':'draft';
+  picker.binding={mode,party:pregameLobbyContext(client,{partyOnly:true}),context:selectionRequestContext(),epoch:buildSourceEpoch,manual:ownManualRole(),stagedRole:saved.draft?.preselection?.role||''};
+ }
+ buildView=null;detailResult=null;renderPicker();requestAnimationFrame(()=>document.getElementById('picker-search')?.focus());
+}
+async function pickPreselectionHero(id){
+ const {binding}=picker,role=picker.role||taskOwnRole()||profile(champ(id)).roles[0];
+ const changed=()=>{throw Error('选人、组队或配置已变化，请重新打开英雄选择器');};
+ if(!binding||binding.epoch!==buildSourceEpoch||binding.manual!==ownManualRole()||binding.stagedRole!==(saved.draft?.preselection?.role||''))changed();
+ if(binding.mode==='local'){
+  if(client.connected)changed();
+  slots=selectManualChampion(slots,role,id);setLocalSoloRole(role);lastTaskSelection={id,role,mode:'rift'};companionPreview=null;closeOverlay();invalidate();return;
+ }
+ if(!client.connected||client.mode?.id!=='rift')changed();
+ if(binding.mode==='lobby'){
+  if(!binding.party||binding.party!==pregameLobbyContext(client,{partyOnly:true}))changed();
+  if(pregamePhase(client.phase)){closeOverlay();await stagePregameIntent({champion:id,intent:'configure'},heroClickSelection(data,{id,role,mode:'rift'}));render();return;}
+  if(!rankedDraftPolicy(client).consumePreselection)changed();
+ }else if(binding.context!==selectionRequestContext())changed();
+ if(client.phase!=='ChampSelect'||!memberHeroAction(id,role,true).prepare)changed();
+ closeOverlay();await prepareHeroClick({id,role,mode:'rift'},null,false,null,{explicit:true});
+}
 function renderPicker(){renderPickerView({overlay,data,picker,saved,client,champ,roleName});}
 function pickerTiles(){return renderPickerTiles({data,picker,saved});}
 let overlayReturnFocus=null,overlayFocusRevision=0;
@@ -1739,7 +2032,7 @@ function showSnapshotPartner(id,role,reference={}){
  const conflict=favoriteSnapshotConflict(snapshotSource);
  showBuild(id,role,'rift',{...selection,...(!savedSelection||conflict?{readOnly:true}:{})},{exactSelection:true,snapshotSource});return true;
 }
-function showBuild(id,role,mode='rift',selection={},{exactSelection=false,snapshotSource=null,followOwn=false}={}){if(!champ(id))throw Error('当前资料没有这位英雄');const context={id,role,mode,...selection};if(!exactSelection&&selection.readOnly===undefined&&buildView?.readOnly)context.readOnly=true;if(detailResult)buildReturn={index:results.indexOf(detailResult),id:detailResult.id,signature:resultDraftSignature,scroll:overlay.querySelector('.drawer-content')?.scrollTop||0};picker=null;comboView=null;detailResult=null;buildView={variant:'default',conditions:[],coreIndex:0,...(exactSelection?{}:rememberedPreparation(context,{allowSavedCombo:slots.every(s=>!s.champion)&&!client.session?.myTeam?.some(p=>p.championId)})),...context};if(selection.coreId||selection.coreIndex!==undefined&&selection.coreAuto!==true)delete buildView.coreAuto;if(exactSelection){buildView.snapshotPreview=true;buildView.snapshotKey=buildChoiceKey(buildView);buildView.snapshotSource=structuredClone(snapshotSource);}if(followOwn&&!exactSelection&&selection.quickConfiguration&&selection.readOnly!==true){const own=ownQuickBuildIdentity();if(own&&own.id===id&&own.role===role&&own.mode===mode)Object.defineProperty(buildView,'ownQuickBinding',{value:{gameId:own.gameId,cellId:own.cellId,mode:own.mode},configurable:true});}renderBuild();maybeRefreshBuild(id,role,mode);}
+function showBuild(id,role,mode='rift',selection={},{exactSelection=false,snapshotSource=null,followOwn=false,browseOnly=false,recall=true}={}){if(!champ(id))throw Error('当前资料没有这位英雄');const context={id,role,mode,...selection};if(!exactSelection&&selection.readOnly===undefined&&buildView?.readOnly)context.readOnly=true;if(detailResult)buildReturn={index:results.indexOf(detailResult),id:detailResult.id,signature:resultDraftSignature,scroll:overlay.querySelector('.drawer-content')?.scrollTop||0};picker=null;comboView=null;detailResult=null;buildView={variant:'default',conditions:[],coreIndex:0,...(exactSelection||!recall?{}:rememberedPreparation(context,{allowSavedCombo:slots.every(s=>!s.champion)&&!client.session?.myTeam?.some(p=>p.championId)})),...context};if(selection.coreId||selection.coreIndex!==undefined&&selection.coreAuto!==true)delete buildView.coreAuto;if(browseOnly)buildView.browseKey=buildChoiceKey(buildView);if(exactSelection){buildView.snapshotPreview=true;buildView.snapshotKey=buildChoiceKey(buildView);buildView.snapshotSource=structuredClone(snapshotSource);}if(followOwn&&!exactSelection&&selection.quickConfiguration&&selection.readOnly!==true){const own=ownQuickBuildIdentity();if(own&&own.id===id&&own.role===role&&own.mode===mode)Object.defineProperty(buildView,'ownQuickBinding',{value:{gameId:own.gameId,cellId:own.cellId,mode:own.mode},configurable:true});}renderBuild();maybeRefreshBuild(id,role,mode);}
 // Only explicit own-task drawers follow accepted public state in this same draft.
 // The non-enumerable binding never becomes a preparation, export or IPC field.
 function ownQuickBuildIdentity(){
@@ -1767,7 +2060,7 @@ function editBuildSummoners(el,field,value){
 }
 function buildSelection(){return {readOnly:configurationReadOnly(buildView,client,taskOwnRole()),id:buildView.id,role:buildView.role,mode:buildView.mode,coreIndex:buildView.coreIndex,conditions:[...buildView.conditions],...selectedBuildFields(buildView,{preserveUnavailable:true,preparation:true}),...(buildView.mode==='hex'?{augmentIds:buildView.augmentIds||[],compareIds:buildView.compareIds||[],ownedAugmentIds:buildView.ownedAugmentIds||[]}:{})};}
 function buildSelectionContext(build){const own=currentPlayerSelection(client.session,data.champions,slots);return JSON.stringify([buildChoiceKey(buildSelection()),buildView.augmentIds||[],buildView.compareIds||[],buildView.ownedAugmentIds||[],data.patch,data.buildSource,build?.reference?.fetchedAt,client.connected,client.phase,client.game?.gameId,client.mode?.id,own?.id,own?.formalRole,own?.role,buildView.ownQuickBinding?ownQuickBuildIdentity():null,runeAppliedKeys.has(runeApplicationKey(build?.champion,build?.role,build?.runePage))]);}
-function acceptGuideSelection(selection){if(!selection)return;rememberPreparation(selection);guideSyncBase=selection;lastGuideSyncKey=buildChoiceKey(selection);if(buildView&&!buildView.snapshotPreview&&selection.id===buildView.id&&selection.role===buildView.role&&selection.mode===buildView.mode){for(const field of [...CONFIGURATION_FIELDS,'compareIds','ownedAugmentIds'])delete buildView[field];Object.assign(buildView,selection);renderBuild();}if(windowLayout.docked)render();}
+function acceptGuideSelection(selection){if(!selection)return;rememberPreparation(selection);guideSyncBase=selection;lastGuideSyncKey=buildChoiceKey(selection);if(buildView&&!buildView.snapshotPreview&&selection.id===buildView.id&&selection.role===buildView.role&&selection.mode===buildView.mode){for(const field of [...CONFIGURATION_FIELDS,'compareIds','ownedAugmentIds'])delete buildView[field];Object.assign(buildView,selection);if(buildView.browseKey)buildView.browseKey=buildChoiceKey(buildView);renderBuild();}if(windowLayout.docked)render();}
 function receiveGuideSelection(selection,revision=0){
  if(revision&&revision<=guideRevision)return;
  guideRevision=revision||guideRevision;guideSelection=selection;
@@ -1851,7 +2144,16 @@ async function refreshConfiguration(id,role,mode,silent=false){
 }
 const savedBuild=v=>findSavedBuild(saved.favorites.filter(f=>hexFavoriteIsCurrent(data,f)),v);
 const currentBuildFavoriteId=v=>(v.mode==='hex'?`hex-current:${data.patch}:`:'')+buildFavoriteId(v);
-const hexFavoriteId=()=>saved.favorites.find(f=>f.type==='hex'&&hexFavoriteIsCurrent(data,f)&&f.champion===hexHero&&[...f.augments].sort().join('-')===[...hexSelected].sort().join('-'))?.id||`hex:${data.patch}:${hexHero||'any'}:${[...hexSelected].sort().join('-')}`;
+const hexFavoriteIndex=()=>saved.favorites.findIndex(f=>f.type==='hex'&&hexFavoriteIsCurrent(data,f)&&(f.champion??null)===hexHero&&[...f.augments].sort().join('-')===[...hexSelected].sort().join('-'));
+function hexFavoriteId(){
+ const existing=saved.favorites[hexFavoriteIndex()];
+ if(existing)return existing.id;
+ const base=`hex:${data.patch}:${hexHero||'any'}:${[...hexSelected].sort().join('-')}`;
+ const used=new Set(saved.favorites.map(f=>f.id));
+ let id=base;
+ for(let i=1;used.has(id);i++)id=base+'-'+i;
+ return id;
+}
 async function openBuildHexWorkbench(){
  const view=buildView;
  if(!view||view.mode!=='hex'||configurationReadOnly(view,client,taskOwnRole()))throw Error('请回到本人海克斯配置比较强化');
@@ -1859,7 +2161,7 @@ async function openBuildHexWorkbench(){
  if(buildView!==view||configurationReadOnly(view,client,taskOwnRole()))throw Error('配置窗口已变化，请按当前页面重试');
  view.hexWorkbench=true;renderBuild();
 }
-function finishHexWorkbenchChange(){if(buildView?.hexWorkbench){renderBuild();return;}closeOverlay();if(!windowLayout.docked){hexTab='handbook';route='hex';}render();}
+function finishHexWorkbenchChange(){if(buildView?.hexWorkbench){renderBuild();return;}closeOverlay();if(!windowLayout.docked){hexTab='handbook';changeRoute('hex');}render();}
 function renderBuild(){
  if(!buildView)return;
  const binding=buildView.ownQuickBinding,own=binding&&ownQuickBuildIdentity();
@@ -1883,7 +2185,12 @@ function renderBuild(){
  if(activeOverlaySelect?.isConnected&&overlay.contains(activeOverlaySelect)&&renderedBuildContext===buildSelectionContext(b)&&currentMatchupSelect(activeOverlaySelect)){pendingBuildRender=true;return;}
  activeOverlaySelect=null;pendingBuildRender=false;
  const restoreOverlay=preserveOverlay(overlay),refreshing=refreshingBuilds.has(buildKey(buildView.id,buildView.role,buildView.mode));
- buildView.build=b;maybeRefreshBuild(b.champion,b.role,b.mode);if(!buildView.snapshotPreview&&!b.unavailable&&(!buildView.coreId||buildView.coreId===b.selectedCoreId)){buildView.coreIndex=b.selectedCoreIndex;if(buildView.coreAuto!==true&&!(buildView.mode==='rift'&&buildView.comboId&&(buildView.loadoutId===undefined||buildView.loadoutId==='auto')))buildView.coreId=b.selectedCoreId||undefined;}renderedBuildContext=buildSelectionContext(b);if(!followedOwn&&!buildView.readOnly&&!buildView.snapshotPreview&&!b.unavailable){rememberPreparation(buildSelection());syncPreparedGuide(buildSelection());}
+ // Ignore initial paint and automatic resolution of a default core. An edit
+ // to the displayed selection resumes the normal save and guide flow.
+ if(buildView.browseKey&&buildView.browseKey!==buildChoiceKey(buildView))delete buildView.browseKey;
+ buildView.build=b;maybeRefreshBuild(b.champion,b.role,b.mode);if(!buildView.snapshotPreview&&!b.unavailable&&(!buildView.coreId||buildView.coreId===b.selectedCoreId)){buildView.coreIndex=b.selectedCoreIndex;if(buildView.coreAuto!==true&&!(buildView.mode==='rift'&&buildView.comboId&&(buildView.loadoutId===undefined||buildView.loadoutId==='auto')))buildView.coreId=b.selectedCoreId||undefined;}
+ if(buildView.browseKey)buildView.browseKey=buildChoiceKey(buildView);
+ renderedBuildContext=buildSelectionContext(b);if(!buildView.browseKey&&!followedOwn&&!buildView.readOnly&&!buildView.snapshotPreview&&!b.unavailable){rememberPreparation(buildSelection());syncPreparedGuide(buildSelection());}
  if(b.unavailable){
   overlay.innerHTML=`<div class="modal-backdrop drawer-backdrop" data-backdrop="true"><section class="modal drawer configuration-drawer recommendation-ui" role="dialog" aria-modal="true" aria-label="英雄配置"><header class="modal-header"><h3>我的配置 · ${e(c.name)}</h3>${button('close','','close','quiet icon-only','aria-label="关闭"')}</header><div class="drawer-content">${companionPlanView(data,{selection:buildSelection(),build:b},saved.favorites,{surface:'build'})}</div></section></div>`;
   if(buildView.savedSnapshotConflict)overlay.querySelector('.drawer-content')?.insertAdjacentHTML('afterbegin','<p class="callout warning">收藏身份与当前阵容不一致，仅供查看；原配置未修改。</p>');if(buildView.savedSnapshotMissing)overlay.querySelector('.drawer-content')?.insertAdjacentHTML('afterbegin','<p class="callout">收藏未保存该成员的配置；这里展示当前资料参考，仅供查看。</p>');restoreOverlay();reflectRunePending();return;
@@ -1923,24 +2230,22 @@ function currentRoleEvidence(){
  return roleEvidenceCache.value;
 }
 function recommendationInput(refreshFamiliarity=false,operation=null){
- // A recommendation keeps the last range for this exact public draft. Its
- // display freshness and every client write still require a fresh read.
- const ownRole=taskOwnRole();
- const at=Date.parse(client.eligibility?.receivedAt),now=Date.now(),referenceTime=Number.isFinite(at)?Math.min(now,at+15000):now;
- const eligibility=localPickEligibility(client,slots,data.champions,{scope,soloRole,playerPosition:saved.draft?.playerPosition,now:referenceTime});
- const includePreselected=includePublicPreselection(),confirmed=clientRecommendationDraft(slots,client.connected?client.session:null,data.champions,{includePreselected,ownRole}),session=confirmed.session,claiming=activeRoleClaim(positionClaim,client),singleParty=['party','context'].includes(scope)&&slots.filter(s=>s.party).length===1&&slots.find(s=>s.party)?.role===ownRole;
+ const ownRole=taskOwnRole(),searchSoloRole=client.connected&&client.session?ownRole:soloRole;
+ const eligibility=localPickEligibility(client,slots,data.champions,{scope,soloRole:searchSoloRole,playerPosition:saved.draft?.playerPosition});
+ const draftOptions=publicDraftOptions(eligibility),{includePreselected}=draftOptions;
+ const confirmed=clientRecommendationDraft(slots,client.connected?client.session:null,data.champions,draftOptions),session=confirmed.session,claiming=activeRoleClaim(positionClaim,client),singleParty=['party','context'].includes(scope)&&slots.filter(s=>s.party).length===1&&slots.find(s=>s.party)?.role===ownRole;
  let contextSession=!includePreselected&&(scope==='solo'||draftComparing)&&session?{...session,myTeam:session.myTeam.map(p=>p.cellId===session.localPlayerCellId?{...p,championPickIntent:0}:p)}:session;
  const currentPlan=automaticCreativePlan(activeCreativePlan,data.catalogInfo?.status,data.patch);
  let base=draftComparing||scope==='solo'||singleParty?comparisonDraft(confirmed.slots,currentPlan,session,data.champions):confirmed.slots;
  if(!includePreselected&&(claiming||singleParty||scope==='solo'))({slots:base,session:contextSession}=editableLocalDraft(base,session,data.champions,ownRole));
- const contextSlots=recommendationDraft(base,contextSession,data.champions,{ownRole,party:currentParty(),confirmedOnly:true,includePreselected,bans:clientBans,disabled:client.eligibility?.disabled||[],eligibleByRole:eligibility.eligibleByRole});
+ const contextSlots=recommendationDraft(base,contextSession,data.champions,{...draftOptions,party:currentParty(),confirmedOnly:true});
  const own=currentPlayerSelection(contextSession,data.champions,base);
  const knownPicks=new Set((contextSession?.myTeam||[]).map(player=>data.champions.find(champion=>Number(champion.key)===Number(player.championId))?.id).filter(Boolean));
  const publicPicks=[...new Set([...unassigned.map(p=>p.champion),...unassignedPublicPicks(base,contextSession,data.champions).map(p=>p.champion)])].filter(id=>!contextSession||knownPicks.has(id));
- const liveFamiliarity=roomFamiliarityContext({client,room,slots:contextSlots,scope,ownRole,summary:championUsage,mass:saved.preferences.familiarityMass});
- const input={includePreselected,rankedDraft:resolvedRankedDraft(client,data,saved.draft?.enemyRoles),randomSeed:String(publicClientGameId(client)||recommendationSessionSeed)+(recommendationBatch?":batch:"+recommendationBatch:""),clientSession:contextSession,party:currentParty(),soloRole,soloChampion:scope==='solo'?(own?.id||base.find(s=>s.role===soloRole&&s.locked)?.champion||null):null,slots:contextSlots,champions:data.champions,builds:data.builds,pairStatistics:data.pairStatistics,buildSource:data.buildSource,patch:data.patch,sourceRoles:currentRoleEvidence(),style,scope,pool:saved.preferences.pool,poolMode:saved.preferences.poolMode,play:saved.preferences.play,rolePools:saved.preferences.rolePools,catalog:data.catalog,catalogStatus:data.catalogInfo?.status,linkReviewContext:{baseKind:data.catalogInfo?.baseKind,combinationOrigins:data.catalogInfo?.combinationOrigins,publicIds:data.catalogInfo?.linkOrigins,status:data.catalogInfo?.linkStatus},excluded:[...saved.excluded],publicBans:clientBans,eligibleByRole:eligibility.eligibleByRole,eligibilityStepsByRole:eligibility.eligibilityStepsByRole,confirmedPick:localPickLocked(session)?eligibility.confirmedPick:null,publicPicks,enemy:client.session?.allowDuplicatePicks===false?publicMatchupIds():[],visibleEnemies:publicMatchupIds(),creativePlan:draftComparing?null:currentPlan,catalogChoice:draftComparing?null:saved.draft?.catalogChoice,version:data.version,catalogVersion:data.catalog.version,limit:6,offset};
- input.ownRole=ownRole;
- input.fitSlots=recommendationDraft(slots,client.connected?client.session:null,data.champions,{ownRole,party:currentParty()});input.fitSession=client.connected?client.session:null;
+ const liveFamiliarity=roomFamiliarityContext({client,room,slots:contextSlots,scope,ownRole,playerPosition:draftOptions.playerPosition,summary:championUsage,mass:saved.preferences.familiarityMass});
+ const input={staticRevision:recommendationStaticRevision,includePreselected,rankedDraft:resolvedRankedDraft(client,data,saved.draft?.enemyRoles),randomSeed:String(publicClientGameId(client)||recommendationSessionSeed)+(recommendationBatch?":batch:"+recommendationBatch:""),clientSession:contextSession,party:currentParty(),soloRole:searchSoloRole,soloChampion:scope==='solo'?(own?.id||base.find(s=>s.role===searchSoloRole&&s.locked)?.champion||null):null,slots:contextSlots,champions:data.champions,builds:data.builds,pairStatistics:data.pairStatistics,buildSource:data.buildSource,patch:data.patch,sourceRoles:currentRoleEvidence(),style,scope,pool:saved.preferences.pool,poolMode:saved.preferences.poolMode,play:saved.preferences.play,rolePools:saved.preferences.rolePools,catalog:data.catalog,catalogStatus:data.catalogInfo?.status,linkReviewContext:{baseKind:data.catalogInfo?.baseKind,combinationOrigins:data.catalogInfo?.combinationOrigins,publicIds:data.catalogInfo?.linkOrigins,status:data.catalogInfo?.linkStatus},excluded:[...saved.excluded],publicBans:clientBans,eligibleByRole:eligibility.eligibleByRole,eligibilityStepsByRole:eligibility.eligibilityStepsByRole,confirmedPick:localPickLocked(session)?eligibility.confirmedPick:null,publicPicks,enemy:draftOptions.enemy,visibleEnemies:publicMatchupIds(),creativePlan:draftComparing?null:currentPlan,catalogChoice:draftComparing?null:saved.draft?.catalogChoice,version:data.version,catalogVersion:data.catalog.version,limit:6,offset};
+ input.ownRole=ownRole;input.playerPosition=draftOptions.playerPosition;
+ input.fitSlots=recommendationDraft(slots,client.connected?client.session:null,data.champions,{...draftOptions,party:currentParty()});input.fitSession=client.connected?client.session:null;
  const captured=operation?.captured===true;
  if(operation){
   const identity=recommendationConditionsKey(input),refs=RECOMMENDATION_FACTORY_FIELDS.map(field=>input[field]);
@@ -2009,7 +2314,7 @@ async function generate(next=false,automatic=false){
   }
   if(!result.length&&results.length){resultsSignature=signature;recommendationError=page.search?.preferenceConflict?'英雄偏好与所选玩法无匹配':page.search?.exhausted?'当前范围已搜索完，保留上一批':'暂无新候选，保留上一批';return;}
   results=result;showAllCandidates=false;resultsSignature=signature;
-  if(page.search?.fallback)recommendationError='暂无所选玩法，显示其他匹配';
+  if(page.search?.fallback)recommendationError='暂无符合所选玩法的达标组合，已展示其他高契合方案。';
   if(!result.length)recommendationError=page.search?.preferenceConflict?'英雄偏好与所选玩法无匹配':page.search?.exhausted?'当前范围已搜索完，可调整选人条件':'本批暂无达标候选，可继续查找';if(!results.length)toast(recommendationError,true);else reveal=true;
  }catch(err){if(run===recommendationRun){if(err.cancelled){autoRecommendationKey='';recommendationSearchActive=false;communityAfter='';markResultStale();results=[];resultsSignature='';retry=true;}else{recommendationError=err.message;toast(err.message,true);}}}finally{if(run===recommendationRun){generating=false;render();if(retry)queueCompanionRecommendation();else if(recommendationSearchActive&&prepareNextGuard())recommendationRunner.prepareNext();}}
 }
@@ -2022,8 +2327,20 @@ async function performSync(manual=true,fresh=false){
  try{
  syncing=true;manualSyncing=manual;const before=lastRenderedClient||clientRenderIdentity(client),previousMatchups=matchupContext(),previousPhase=client.phase,previousRecommendation=recommendationKey(recommendationInput());let changed=false,newGame=false;if(manual)render();
  try{
-   await saveChain;const incoming=sharedClient;sharedClient=null;const received=!manual&&!fresh&&incoming?incoming:await api.client(manual||fresh);
-   client=sharedClient||received;sharedClient=null;history.observeClient({...client,historySession:championUsage?.session||''});if(route==='history')history.autoLoadOwn(client,championUsage).catch(()=>{});ongoing.observeClient(client);drainExternalState();
+   await saveChain;const incoming=sharedClient;sharedClient=null;
+   let received;
+   try{received=!manual&&!fresh&&incoming?incoming:await api.client(manual||fresh);}
+   catch(error){
+    // A failed client read invalidates personal data. Later UI errors do not.
+    if(!sharedClient){
+     client={connected:false,phase:'Offline',message:error.message,...(lastClientRead?{receivedAt:lastClientRead}:{})};
+     history.observeClient(client);ongoing.observeClient(client);
+     throw error;
+    }
+   }
+   client=sharedClient||received;sharedClient=null;
+   const observed={...client,historySession:championUsage?.session||''};history.observeClient(observed);ongoing.observeClient(observed);
+   if(route==='history')history.autoLoadOwn(client,championUsage).catch(()=>{});drainExternalState();
   if(positionClaim&&!positionClaim.pending&&!activeRoleClaim(positionClaim,client)){
    if(localPickLocked(client.session)&&preparationGameId(client)===positionClaim.gameId)draftComparing=false;
    positionClaim=null;
@@ -2051,7 +2368,7 @@ async function performSync(manual=true,fresh=false){
    const ownIntentChanged=previousOwnIntent!==nextOwnIntent&&!expectedHover;
    if(ownIntentChanged)lastTaskSelection=null;
    // Recognizing a party updates its members, not an explicit recommendation scope.
-   const merged=mergeClientSession(slots,client.session,data.champions,clientSyncOptions());merged.slots=restorePlayerPosition(merged.slots,client.session,data.champions,saved.draft?.playerPosition);merged.unassigned=unassignedPublicPicks(merged.slots,client.session,data.champions);
+   const merged=mergeClientSession(slots,client.session,data.champions,clientSyncOptions());
    if(ownIntentChanged){
     const currentId=data.champions.find(c=>c.key===nextOwnIntent)?.id,role=taskOwnRole();
     merged.slots=merged.slots.map(s=>{
@@ -2063,11 +2380,11 @@ async function performSync(manual=true,fresh=false){
    changed=changed||canonicalJSON(slots)!==canonicalJSON(merged.slots)||JSON.stringify(unassigned)!==JSON.stringify(merged.unassigned);slots=merged.slots;changed=reconcileCreativePlan({ownIntentChanged})||changed||ownIntentChanged;unassigned=merged.unassigned;{
     const own=currentPlayerSelection(client.session,data.champions,slots),player=client.session.myTeam.find(p=>p.cellId===client.session.localPlayerCellId);
     // The client declares a lane before the player chooses a champion.
-    const role=manualPlayerSlot(slots,client.session.localPlayerCellId)?.role||(saved.draft?.playerPosition?.cellId===client.session.localPlayerCellId?saved.draft.playerPosition.role:null)||(own?.positionKnown?own.role:null)||CLIENT_POSITION_ROLES[String(player?.assignedPosition||'').toUpperCase()];
+    const role=ownManualRole()||(own?.positionKnown?own.role:null)||CLIENT_POSITION_ROLES[String(player?.assignedPosition||'').toUpperCase()];
     if(role&&soloRole!==role){soloRole=role;changed=true;}
    }
    const keys=new Map(data.champions.map(c=>[c.key,c.id]));
-   const nextEnemy=client.session.theirTeam.map(p=>keys.get(p.championId)).filter(Boolean),nextBans=client.session.bans.map(id=>keys.get(id)).filter(Boolean);
+   const nextEnemy=[...new Set(publicDraftTeam(client.session,'theirTeam').map(p=>keys.get(p.championId)).filter(Boolean))],nextBans=publicUnavailableChampions(client.session,data.champions).bans;
    if(JSON.stringify(enemy)!==JSON.stringify(nextEnemy)||JSON.stringify(clientBans)!==JSON.stringify(nextBans))changed=true;
    enemy=nextEnemy;clientBans=nextBans;if(changed)persist({derived:!manual});
    const matchupOwn=currentPlayerSelection(client.session,data.champions,slots),ownKey=matchupOwn?matchupTargetKey({...matchupOwn,mode:client.mode?.id}):'';
@@ -2084,13 +2401,14 @@ async function performSync(manual=true,fresh=false){
    if(enemy.length||clientBans.length||unassigned.length){enemy=[];clientBans=[];unassigned=[];changed=true;}
    if(manual)toast(client.message,!client.connected);
   }
- }catch(err){client={connected:false,phase:'Offline',message:err.message,...(lastClientRead?{receivedAt:lastClientRead}:{})};if(manual)toast(err.message,true);}
+ }catch(err){if(manual)toast(err.message,true);}
  finally{scheduleRoomPublish();if(previousPhase==='ChampSelect'&&client.phase!=='ChampSelect')cancelRecommendation();if(newGame||previousRecommendation!==recommendationKey(recommendationInput())){markResultStale();cancelRecommendation();results=[];offset=0;changed=true;}changed=runeAppliedKeys.observe(client)||changed;await saveChain;syncing=false;manualSyncing=false;if(manual||changed||before!==clientRenderIdentity(client)){
   // A background status tick must not replace an active search field while typing.
   if(dragPick)pendingDragRender=true;else if(manual||activeAppSelect||windowLayout.docked&&changed||!document.activeElement?.matches('input,select'))render();
   else if(!windowLayout.docked)refreshMainSidebar();
   if(buildView&&(renderedBuildContext!==buildSelectionContext(buildView.build)||previousMatchups!==matchupContext()))renderBuild();
  }}
+ if(api.roomBindMember)patchTaskRoomBindings();
  refreshClientClock();queueCompanionRecommendation();prefetchRankedDraft().catch(()=>{});if(sharedClient?.receivedAt&&sharedClient.receivedAt===client.receivedAt&&sharedClient.gameDisplay===client.gameDisplay&&sharedClient.gameDisplayPending===client.gameDisplayPending)sharedClient=null;if(sharedClient)setTimeout(()=>sync(false),0);
  }finally{syncing=false;manualSyncing=false;}
 }
@@ -2122,6 +2440,7 @@ async function useItemSet(action,el){
 }
 async function applyPreparedRunes(page,ticket,notice=null){
  const result=await api.applyRunes(page,runeWriteContext(client),notice);
+ if(result.complete===false||result.selected===false){runeAppliedKeys.clear();toast([result.message||'符文尚未确认选用，请在客户端核对。',result.followUpError].filter(Boolean).join(' '),true);return false;}
  await sync(false,{fresh:true});
  const confirmed=runeAppliedKeys.confirm(ticket)||runeAppliedKeys.confirmShared(ticket,result.preparationRevision,preparationRevision);
  toast(confirmed?'本次已应用：'+result.name:'符文写入已完成，但选人或连接已变化；请在客户端核对后重新应用',!confirmed);
@@ -2180,7 +2499,8 @@ async function installAppUpdate(){
  try{const r=await api.installAppUpdate();if(r?.dryRun){appUpdate=prev;render();toast('已记录安装演练，未真实拉起安装程序');}}
  catch(err){
   const error=String(err.message||'安装未启动').replace(/^Error invoking remote method '[^']+':(?: Error:)?\s*/,'');
-  appUpdate={...(appUpdate.phase==='installing'?prev:appUpdate),error};if(route==='settings')render();toast(error,true);
+  // Only the main process can confirm that the retained installer is still verified.
+  appUpdate=appUpdate.phase==='installing'?{phase:'error',error}:{...appUpdate,error};if(route==='settings')render();toast(error,true);
  }
 }
 async function updateData(silent=false){
@@ -2197,7 +2517,7 @@ async function changeFavorites(next,message){
  catch(error){throw Error('收藏未保存，已保留原收藏：'+error.message);}
  finally{favoriteSaving=false;render();if(buildView)renderBuild();}
 }
-async function addFavorite(fav){const index=saved.favorites.findIndex(f=>f.id===fav.id);if(index>=0){await changeFavorites(saved.favorites.filter((_,i)=>i!==index),'已取消收藏');}else{if(saved.favorites.length>=500)throw Error('收藏已达到 500 项，请先移出一项再收藏');await changeFavorites([{...fav,version:data.version,createdAt:new Date().toISOString()},...saved.favorites],'已收藏，下次就玩这套');}}
+async function addFavorite(fav){const index=fav.type==='hex'?hexFavoriteIndex():saved.favorites.findIndex(f=>f.id===fav.id);if(index>=0){await changeFavorites(saved.favorites.filter((_,i)=>i!==index),'已取消收藏');}else{if(saved.favorites.length>=500)throw Error('收藏已达到 500 项，请先移出一项再收藏');await changeFavorites([{...fav,version:data.version,createdAt:new Date().toISOString()},...saved.favorites],'已收藏，下次就玩这套');}}
 
 function finishDrag(){
  dragPick=null;document.querySelectorAll('.drop-ready,.drag-origin').forEach(el=>el.classList.remove('drop-ready','drag-origin'));
@@ -2270,7 +2590,7 @@ const roomActions=createRoomActionHandler({
   get activeCreativePlan(){return activeCreativePlan;},set activeCreativePlan(v){activeCreativePlan=v;},
   get soloRole(){return soloRole;},get results(){return results;},set results(v){results=v;},
   get resultsSignature(){return resultsSignature;},get offset(){return offset;},set offset(v){offset=v;},
-  get windowLayout(){return windowLayout;},get route(){return route;},set route(v){route=v;},
+ get windowLayout(){return windowLayout;},get route(){return route;},set route(v){changeRoute(v);},
   get companionTab(){return companionTab;},set companionTab(v){companionTab=v;},
   get companionPreview(){return companionPreview;},set companionPreview(v){companionPreview=v;},
   get roomBusy(){return roomBusy;},set roomBusy(v){roomBusy=v;},
@@ -2314,7 +2634,7 @@ const referenceActions=createReferenceActionHandler({
  state:{
   get data(){return data;},get saved(){return saved;},get slots(){return slots;},
   get activeCreativePlan(){return activeCreativePlan;},get windowLayout(){return windowLayout;},
-  get route(){return route;},set route(v){route=v;},
+ get route(){return route;},set route(v){changeRoute(v);},
   get rankingRole(){return rankingRole;},set rankingRole(v){rankingRole=v;},
   get rankingProvider(){return rankingProvider;},set rankingProvider(v){rankingProvider=v;},
   get rankingSort(){return rankingSort;},set rankingSort(v){rankingSort=v;},
@@ -2341,7 +2661,7 @@ const referenceActions=createReferenceActionHandler({
  resetCompanionRankingScroll:()=>resetCompanionRankingScroll(),render:()=>render(),closeOverlay:()=>closeOverlay(),
  champ:id=>champ(id),refreshRanking:()=>refreshRanking(),nationalState:()=>nationalState(),
  nationalRankInput:()=>nationalRankInput(),repaintNationalDetail:()=>repaintNationalDetail(),
- prepareHeroClick:input=>prepareHeroClick(input),
+ prepareCandidate:(el,input)=>prepareCandidate(el,input),
 });
 
 function historyChartAction(event){const el=event.target.closest?.('[data-history-chart][data-value]');if(!el)return false;const detail=history.current()?.details[el.dataset.historyChart];if(detail&&['chartFrame','chartPlayer','rawStatsMetric'].includes(el.dataset.chartField)){detail[el.dataset.chartField]=el.dataset.value;if(!updateHistoryCards())render();return true;}return false;}
@@ -2400,7 +2720,7 @@ document.addEventListener('click',async event=>{
  if(action==='companion-summoner'){editCompanionPlan(el,el.dataset.field,el.dataset.id);return;}
  if(action==='companion-core'){editCompanionPlan(el,'core',el.dataset.id);return;}
  if(action==='companion-shared-reset'){editCompanionPlan(el,'shared-reset');return;}
- if(action==='recovery-settings'){if(windowLayout.docked&&api.openMainPage){await api.openMainPage({route:'settings'});return;}route='settings';render();return;}
+ if(action==='recovery-settings'){if(windowLayout.docked&&api.openMainPage){await api.openMainPage({route:'settings'});return;}changeRoute('settings');render();return;}
  if(action==='dismiss-hero-click-hint'){saved.preferences.heroClickHintDismissed=true;await persist();render();return;}
  if(action==='dismiss-recovery'){stateRecovery=null;render();return;}
  if(action==='companion-start'||action==='companion-boots'){editCompanionPlan(el,action==='companion-start'?'start':'boots',el.dataset.id);return;}
@@ -2412,7 +2732,7 @@ document.addEventListener('click',async event=>{
  if(action==='task-return'){draftComparing=false;cancelRecommendation();results=[];offset=0;render();return;}
  if(action==='task-members'){renderTaskMembers();return;}
  if(action==='draft-filters'){overlay.innerHTML=renderDraftFiltersModal({data,saved,style,restrictionSummary,currentPairTargets,pairRefreshStatus});return;}
- if(action==='task-rankings'){rankingRole=taskOwnRole()||'top';if(windowLayout.docked)companionTab='rankings';else route='rankings';render();return;}
+ if(action==='task-rankings'){rankingRole=taskOwnRole()||'top';if(windowLayout.docked)companionTab='rankings';else changeRoute('rankings');render();return;}
  if(action==='task-edit'){const plan=ownTaskPreparation();if(!plan)throw Error('请先确认本人英雄与位置');if(windowLayout.docked){companionPreview=structuredClone(plan.selection);companionTab='plan';render();}else showBuild(plan.selection.id,plan.selection.role,plan.selection.mode,{...plan.selection,readOnly:false,quickConfiguration:true},{followOwn:true});return;}
  if(action==='companion-tab'){if(el.dataset.tab==='plan'&&companionPreview?.readOnly)companionPreview=null;companionTab=el.dataset.tab;closeOverlay();render();return;}
  if(action==='hex-quick-pick'){const hero=champ(el.dataset.id);if(!hero)throw Error('英雄资料已变化');await useHexQuickSelection({selection:{id:hero.id,mode:'hex'}});return;}
@@ -2420,27 +2740,35 @@ document.addEventListener('click',async event=>{
  if(action==='hex-reference-preview'){const hero=champ(el.dataset.id);if(!hero)throw Error('英雄资料已变化');showBuild(hero.id,profile(hero).roles[0],'hex',{readOnly:true});return;}
  if(action==='hex-bench-preview'){const hero=champ(el.dataset.id);if(!hero||!client.connected||client.phase!=='ChampSelect'||client.mode?.id!=='hex'||!client.session?.bench?.championIds.includes(hero.key)||client.session.myTeam.some(p=>p.championId===hero.key))throw Error('本局备选池已变化，请按当前页面查看');showBuild(hero.id,profile(hero).roles[0],'hex',{readOnly:true});return;}
  if(action==='companion-current'){companionPreview=null;companionTab='plan';closeOverlay();render();return;}
- if(action==='companion-preview'){await prepareCandidate(el);return;}
+ if(action==='companion-preview'||action==='companion-roster-plan'){await prepareCandidate(el);return;}
  if(action==='configuration-switch'){
   if(el.isConnected===false)throw Error('英雄已变化，请重新选择配置');
+  const localOnly=overlay.contains(el)?buildView?.localReference:companionPreview?.localReference;
   const binding=overlay.contains(el)&&buildView?.ownQuickBinding,own=binding&&ownQuickBuildIdentity();
   if(binding&&(!own||own.gameId!==binding.gameId||own.cellId!==binding.cellId||['id','role','mode'].some(field=>buildView[field]!==own[field])))throw Error('本人选人已变化，请等待当前配置同步');
   const plan=overlay.contains(el)&&buildView?{selection:buildSelection(),build:buildView.build}:companionPreparation();
   if(!plan||el.dataset.plan!==[plan.selection.id,plan.selection.role,plan.selection.mode].join(':'))throw Error('英雄已变化，请重新选择配置');
   assertConfigurationEditable(plan.selection);
   const choice=configurationChoices(data,plan.selection,plan.build).find(value=>value.id===el.dataset.config);
-  if(!choice)throw Error('配置已更新，请重新选择');
+  const shown=el.closest?.('[data-client-preparation-fingerprint]')?.dataset.clientPreparationFingerprint;
+  if(!choice||shown&&shown!==clientPreparationPlan(data,choice)?.fingerprint)throw Error('配置已更新，请重新选择');
   if(clientPreparing||runeApplying||itemSetPending)throw Error('正在应用配置，请稍候');
   const selected=structuredClone(choice.selection);if(choice.id!=='default'){delete selected.coreAuto;if(choice.build.reference&&choice.build.selectedCoreId){selected.coreId=choice.build.selectedCoreId;selected.coreIndex=choice.build.selectedCoreIndex;}}
+  const expected=shown&&selected.mode==='rift'?{id:selected.id,role:selected.role,mode:selected.mode,planId:activeCreativePlan?.id||'',fingerprint:shown,review:selectionReviewStamp(selected)}:null;
+  const unchanged=()=>!expected||expected.review===selectionReviewStamp(selected)&&!pendingReviewChanged(selected)&&expected.planId===(activeCreativePlan?.id||'')&&
+    expected.fingerprint===clientPreparationPlan(data,{selection:selected,build:getBuild(champ(selected.id),selected.role,data,selected)})?.fingerprint;
   const revision=++riftHeroClickRevision,context=selectionRequestContext(),manualRole=ownManualRole(),ownRole=taskOwnRole(),sourceEpoch=buildSourceEpoch,sourceSnapshot=JSON.stringify(normalizeBuildSource(data.buildSource));
   const ownPlayer=()=>client.session?.myTeam?.find(player=>player.cellId===client.session?.localPlayerCellId),assigned=()=>String(ownPlayer()?.assignedPosition||'').toUpperCase(),assignedRole=assigned();
   const publicHero=()=>{const player=ownPlayer(),picked=player?.championId||0,intent=player?.championPickIntent||0;return picked&&intent&&picked!==intent?null:picked||intent;},clickedPublicHero=publicHero();
-  const current=()=>revision===riftHeroClickRevision&&context===selectionRequestContext()&&manualRole===ownManualRole()&&ownRole===taskOwnRole()&&assignedRole===assigned()&&clickedPublicHero!==null&&clickedPublicHero===publicHero()&&sourceEpoch===buildSourceEpoch&&sourceSnapshot===JSON.stringify(normalizeBuildSource(data.buildSource));
+  const current=()=>revision===riftHeroClickRevision&&context===selectionRequestContext()&&manualRole===ownManualRole()&&ownRole===taskOwnRole()&&assignedRole===assigned()&&clickedPublicHero!==null&&clickedPublicHero===publicHero()&&sourceEpoch===buildSourceEpoch&&sourceSnapshot===JSON.stringify(normalizeBuildSource(data.buildSource))&&unchanged();
   reflectSwitchedConfiguration(selected);
   const next=rememberPreparation(selected);render();if(buildView)renderBuild();
   await saveChain;if(!current())throw Error('选人已变化，请重新选择配置');
   syncPreparedGuide(next,current);await guideSyncChain;if(!current())throw Error('选人已变化，请重新选择配置');
-  await prepareHeroClick(next,null,false,null,{preserveConfiguration:true});return;
+  if(next.mode==='rift'&&(!client.connected||client.phase!=='ChampSelect'||client.mode?.id!=='rift'||localOnly||plan.selection.localReference||!api.prepareSelection)){
+   toast('已保存到本机，未应用到客户端');return;
+  }
+  await prepareHeroClick(next,expected,false,null,{preserveConfiguration:true});return;
  }
  if(action==='companion-jump'){const section=document.querySelector(`[data-companion-section="${el.dataset.section}"]`);if(section){if(section.tagName==='DETAILS')section.open=true;section.scrollIntoView({block:'start'});}return;}
  if(action==='companion-refresh'){const plan=companionPreparation();if(!plan||el.dataset.plan!==[plan.selection.id,plan.selection.role,plan.selection.mode].join(':'))throw Error('选人已变化，请核对当前方案');await refreshConfiguration(plan.selection.id,plan.selection.role,plan.selection.mode);return;}
@@ -2462,7 +2790,7 @@ document.addEventListener('click',async event=>{
  if(action==='active-hero-prepare'){
   const currentPlan=automaticCreativePlan(activeCreativePlan,data.catalogInfo?.status,data.patch);
   if(!currentPlan?.members.some(m=>m.champion===el.dataset.id&&m.role===el.dataset.role))throw Error('原组合说明已保留；当前资格需重新核对，请重新推荐或查看本机配置。');
-  await prepareHeroClick({id:el.dataset.id,role:el.dataset.role,mode:'rift',...creativeComboContext(creativeMemberCombo(currentPlan,el.dataset.id,el.dataset.role))});return;
+  await prepareCandidate(el,{id:el.dataset.id,role:el.dataset.role,mode:'rift',...creativeComboContext(creativeMemberCombo(currentPlan,el.dataset.id,el.dataset.role))});return;
  }
  if(action==='player-flow-settings'){closeOverlay();overlay.innerHTML=playerFlowSettings(saved.preferences,windowLayout);return;}
  if(action==='window-fold'){await api.windowLayoutControl('fold');return;}
@@ -2471,19 +2799,19 @@ document.addEventListener('click',async event=>{
  if(action==='client-prepare'){await useClientPreparation(el);return;}
  if(await roomActions.handleAction(action,el))return;
  if(action.startsWith('catalog-')&&!boot.desktop)throw Error('组合库管理请在桌面版使用');
- if(action==='navigate'){if(route==='ongoing'&&el.dataset.route!=='ongoing')ongoing.stop();route=el.dataset.route;closeOverlay();render();if(route==='ongoing')ongoing.start();if(route==='history')history.autoLoadOwn(client,championUsage).catch(error=>toast(error.message,true));window.scrollTo(0,0);}
+ if(action==='navigate'){changeRoute(el.dataset.route);closeOverlay();render();if(route==='ongoing'&&!windowLayout.docked)ongoing.start();if(route==='history')history.autoLoadOwn(client,championUsage).catch(error=>toast(error.message,true));window.scrollTo(0,0);}
  else if(action==='catalog-import'||action==='catalog-check'){if(catalogBusy)return;catalogBusy=true;const request=++catalogRequest;try{const preview=action==='catalog-import'?await api.catalogPreview():await api.catalogCheck();if(preview&&request===catalogRequest){closeOverlay();catalogPreview=preview;overlay.innerHTML=catalogPreviewDialog(preview);}}finally{catalogBusy=false;}}
  else if(action==='catalog-source'){catalogRequest++;const result=await dataOperation(api.catalogSource(document.querySelector('#catalog-url').value.trim()));useCatalogResult(result);toast('组合库地址已保存');}
  else if(action==='catalog-apply'){if(catalogBusy)return;catalogBusy=true;const request=++catalogRequest;try{const result=await dataOperation(api.catalogApply(catalogPreview?.token));useCatalogResult(result);if(request===catalogRequest)closeOverlay();toast('组合库已更新，推荐与配置已同步');}finally{catalogBusy=false;}}
  else if(action==='catalog-rollback'){const request=++catalogRequest;useCatalogResult(await dataOperation(api.catalogRollback()));if(request===catalogRequest)closeOverlay();toast('已回退组合库，自定义组合保留');}
  else if(action==='catalog-export'){if(await api.catalogExport())toast('组合库已导出');}
- else if(action==='catalog-manage'){closeOverlay();route='settings';render();document.querySelector('.catalog-panel')?.scrollIntoView({block:'start'});}
+ else if(action==='catalog-manage'){closeOverlay();changeRoute('settings');render();document.querySelector('.catalog-panel')?.scrollIntoView({block:'start'});}
  else if(action==='catalog-edit'||action==='catalog-edit-entry'){const entry=action==='catalog-edit-entry'?[...TRIOS,...DUOS].find(c=>c.id===el.dataset.id):null;closeOverlay();catalogEditorKind=entry&&comboMembers(entry).length===2?'duo':'trio';overlay.innerHTML=catalogEditorDialog(data,catalogEditorKind,entry);}
  else if(action==='catalog-editor-kind'){catalogRequest++;catalogEditorKind=el.dataset.kind;overlay.innerHTML=catalogEditorDialog(data,catalogEditorKind);}
  else if(action==='catalog-save'){event.preventDefault();const form=document.querySelector('#catalog-form');if(!form||form.dataset.saving||!form.reportValidity())return;form.dataset.saving='true';const saveButton=overlay.querySelector('[data-action=catalog-save]');saveButton.disabled=true;try{const request=++catalogRequest;const values=Object.fromEntries(new FormData(form)),read=key=>String(values[key]||'').trim();const previous=[...TRIOS,...DUOS].find(c=>c.id===form.dataset.entry),entry=personalCombo({previous,kind:catalogEditorKind,values,patch:data.patch,today:new Date().toLocaleDateString('sv-SE'),id:form.dataset.entry||'local-'+crypto.randomUUID()});if(!previous||read('review-current')){entry.reviewBaseline=reviewBaseline(entry,data.catalog,data);if(data.mechanicSourceRevision===1)entry.reviewSourceAnchors=reviewSourceAnchors(entry,data.catalog,data);}useCatalogResult(await dataOperation(api.catalogPersonal(entry)));if(request===catalogRequest)closeOverlay();toast(data.catalogInfo?.status?.[entry.id]?.invalid?'自定义组合已保存，请先修正配置':data.catalogInfo?.status?.[entry.id]?.stale?'自定义组合已保存，待复核后参与推荐':'自定义组合已保存，并加入推荐');}finally{delete form.dataset.saving;saveButton.disabled=false;}}
  else if(action==='catalog-json'){closeOverlay();overlay.innerHTML=renderCatalogJsonModal(data.catalog);}
  else if(action==='catalog-validate'){const request=++catalogRequest,raw=document.querySelector('#catalog-json').value,preview=await api.catalogPreview(raw);if(request!==catalogRequest)return;catalogPreview=preview;overlay.innerHTML=catalogPreviewDialog(preview);}
- else if(action==='combo-member')showBuild(el.dataset.id,el.dataset.role,'rift',{comboId:el.dataset.combo});
+ else if(action==='combo-member')showBuild(el.dataset.id,el.dataset.role,'rift',{comboId:el.dataset.combo},{browseOnly:true});
  else if(action==='load-trio'){const t=TRIOS.find(t=>t.id===el.dataset.id);if(!t)throw Error('组合已变化');await loadCatalogCombo(t,'context');}
  else if(action==='role-pools')rolePoolsDialog();
  else if(action==='role-pool-edit')openPicker('rolepool',el.dataset.role);
@@ -2494,7 +2822,7 @@ document.addEventListener('click',async event=>{
    catch(error){if(!error.cancelled)toast(error.message+'；原方案已保留，可调整英雄池后重试',true);}
    finally{if(run===recommendationRun){generating=false;render();}}
   }
- else if(action==='go-draft'){route='draft';render();}
+ else if(action==='go-draft'){changeRoute('draft');render();}
  else if(action==='draft-scope'){scope=el.dataset.scope;saved.draft={...saved.draft,scopeSelection:scope};draftComparing=true;companionTab='recommend';invalidate();}
  else if(action==='draft-style'){if(!['balanced','fun','wild'].includes(el.dataset.style))return;style=el.dataset.style;invalidate();}
  else if(action==='more-candidates'){showAllCandidates=!showAllCandidates;render();}
@@ -2517,10 +2845,10 @@ document.addEventListener('click',async event=>{
  else if(action==='back-result'){const origin=buildReturn;closeOverlay();if(origin&&origin.signature===recommendationKey(recommendationInput())&&results[origin.index]?.id===origin.id){showResult(origin.index);overlay.querySelector('.drawer-content').scrollTop=origin.scroll;}else toast('原方案已变化，请重新推荐',true);}
   else if(action==='close')closeOverlay();
  else if(action==='picker-role'){picker.filter=el.dataset.role;renderPicker();document.getElementById('picker-search')?.focus();}
- else if(action==='ranked-curve'){acknowledgeRankedCurve(client,{companion:!!windowLayout.docked});closeOverlay();if(windowLayout.docked){companionTab='recommend';companionScroll.delete('recommend');}else route='draft';render();app.querySelector('.ranked-curve')?.scrollIntoView({block:'nearest'});return;}
- else if(action==='pick-champion'){const id=el.dataset.id;if(picker.kind==='rolepool'){const pool=saved.preferences.rolePools[picker.role];pool.heroes=pool.heroes.includes(id)?pool.heroes.filter(x=>x!==id):[...pool.heroes,id];invalidate();renderPicker();}else if(picker.kind==='pool'){saved.preferences.pool=saved.preferences.pool.includes(id)?saved.preferences.pool.filter(x=>x!==id):[...saved.preferences.pool,id];invalidate();renderPicker();}else if(picker.kind==='excluded'){saved.excluded=saved.excluded.includes(id)?saved.excluded.filter(x=>x!==id):[...saved.excluded,id];invalidate();renderPicker();}else if(picker.kind==='preselection'){const role=picker.role||taskOwnRole()||profile(champ(id)).roles[0];if(!client.connected){slots=selectManualChampion(slots,role,id);soloRole=role;lastTaskSelection={id,role,mode:'rift'};companionPreview=null;closeOverlay();invalidate();return;}if(pregamePhase(client.phase)){closeOverlay();await stagePregameIntent({champion:id});render();}else{closeOverlay();await prepareHeroClick({id,role,mode:'rift'});}return;}else if(picker.kind==='hex'){const sourcePicker=picker,layer=overlay.firstElementChild;if(!await chooseHexHero(id)||picker!==sourcePicker||overlay.firstElementChild!==layer)return;closeOverlay();render();maybeRefreshBuild(id,profile(champ(id)).roles[0],'hex');}}
- else if(action==='solo-role'){setCompanionRole(el.dataset.role);}
- else if(action==='position-auto'){setCompanionRole('');}
+ else if(action==='ranked-curve'){acknowledgeRankedCurve(client,{companion:!!windowLayout.docked});closeOverlay();if(windowLayout.docked){companionTab='recommend';companionScroll.delete('recommend');}else changeRoute('draft');render();app.querySelector('.ranked-curve')?.scrollIntoView({block:'nearest'});return;}
+ else if(action==='pick-champion'){const id=el.dataset.id;if(picker.kind==='rolepool'){const pool=saved.preferences.rolePools[picker.role];pool.heroes=pool.heroes.includes(id)?pool.heroes.filter(x=>x!==id):[...pool.heroes,id];invalidate();renderPicker();}else if(picker.kind==='pool'){saved.preferences.pool=saved.preferences.pool.includes(id)?saved.preferences.pool.filter(x=>x!==id):[...saved.preferences.pool,id];invalidate();renderPicker();}else if(picker.kind==='excluded'){saved.excluded=saved.excluded.includes(id)?saved.excluded.filter(x=>x!==id):[...saved.excluded,id];invalidate();renderPicker();}else if(picker.kind==='preselection'){await pickPreselectionHero(id);return;}else if(picker.kind==='hex'){const sourcePicker=picker,layer=overlay.firstElementChild;if(!await chooseHexHero(id)||picker!==sourcePicker||overlay.firstElementChild!==layer)return;closeOverlay();render();maybeRefreshBuild(id,profile(champ(id)).roles[0],'hex');}}
+ else if(action==='solo-role')await changeOwnRole(el.dataset.role);
+ else if(action==='position-auto')await changeOwnRole('');
  else if(action==='party-range-mode'){setPartyRangeMode(el.dataset.mode);}
  else if(action==='toggle-party'){const s=slots.find(s=>s.role===el.dataset.role);s.party=!s.party;s.partyManual=true;const count=markedPartyCount(slots);saved.draft={...saved.draft,partyRangeMode:'manual',partyAutoCount:count||saved.draft?.partyAutoCount||initialPartyCount(client.party),...(client.phase==='ChampSelect'||validPartyCount(saved.draft?.partyCount)?{partyCount:count}:{})};const rangeEdit=client.connected&&client.phase==='ChampSelect'?{role:s.role,checked:s.party,selectedRoles:slots.filter(slot=>slot.party).map(slot=>slot.role),gameId:publicClientGameId(client),cellId:client.session?.localPlayerCellId}:null;const membersOpen=!!overlay.querySelector('.task-members-dialog');invalidate({rangeEdit});if(membersOpen)renderTaskMembers();}
  else if(action==='toggle-lock'){const s=slots.find(s=>s.role===el.dataset.role);guardClientSlot(s);s.locked=!s.locked;invalidate();}
@@ -2531,7 +2859,7 @@ document.addEventListener('click',async event=>{
  else if(action==='recommend'||action==='reroll'){await generate(action==='reroll');}
  else if(action==='result-detail')showResult(Number(el.dataset.index));
  else if(action==='party-route'){const index=Number(el.dataset.index),result=results[index];if(!result||resultsSignature!==recommendationKey(recommendationInput()))throw Error('选人已变化，请重新推荐');const original=result.preparationOrigin||resultCreativePlan(result),plan=selectPartyRoute(resultCreativePlan(result),el.dataset.route),reopen=!!detailResult,strategy=plan.members.length===result.analysis.members.length?strategySummary(result.analysis,{tempo:plan.tempo,why:plan.why,risk:plan.caution},saved.preferences.play.tempo,summarizeEnemyTraits(publicMatchupIds(),data.champions)):result.strategy;results[index]={...result,preparationOrigin:original,title:plan.name,reason:plan.why,reasonPoints:[plan.why],strategy,creativePlan:plan,adaptive:plan.shared,trio:null,duo:null,creative:null,origin:'adaptive'};closeOverlay();render();if(reopen)showResult(index);toast('已切换方案内行动路线，点击“就试这套”采用');}
- else if(action==='use-result'){await adoptResult(Number(el.dataset.index));await publishRoomShare({force:true});toast('已采用；点自己的英雄准备配置');}
+ else if(action==='use-result'){await adoptResult(Number(el.dataset.index));await publishRoomShare({force:true});toast(!taskOwnRole()?'已采用，请先在「成员与位置」确认本人位置':ownTaskPreparation()?.selection?.id?'已采用，点「我的配置」查看或应用':'已采用，请先为自己的位置选择英雄');}
   else if(action==='open-guide'){if(buildView?.readOnly)throw Error('当前是只读配置，请回到本人的准备操作打开指引');const identity=preparationIdentity(buildSelection());await matchupFocusChain;await guideSyncChain;await saveChain;if(!buildView||preparationIdentity(buildSelection())!==identity)throw Error('配置窗口已变化，请重新打开当前英雄的指引');const selection={...buildSelection(),augmentIds:buildView.mode==='hex'&&hexHero===buildView.id?hexSelected:buildView.augmentIds||[],compareIds:buildView.mode==='hex'&&hexHero===buildView.id?hexOptions:buildView.compareIds||[],ownedAugmentIds:buildView.mode==='hex'&&hexHero===buildView.id?hexOwned:buildView.ownedAugmentIds||[]};await openPreparedGuide(selection);if(buildView)renderBuild();toast('指引已打开；游戏中 Ctrl + Shift + H 切换穿透与交互');}
   else if(action==='guide-current'){await matchupFocusChain;await guideSyncChain;await saveChain;const prepared=myPreparation();await openPreparedGuide(prepared?.selection);}
  else if(action==='my-runes'){
@@ -2544,11 +2872,10 @@ document.addEventListener('click',async event=>{
  else if(action==='build'){
   if(el.hasAttribute('data-result-index')){await prepareCandidate(el);return;}
   const selection=el.dataset.combo?{comboId:el.dataset.combo}:{};
-  if(el.dataset.prepareClick==='true'||(el.dataset.mode||'rift')==='rift'&&client.connected&&client.phase==='ChampSelect'){const task=ownTaskPreparation()?.selection;await prepareHeroClick(task?.id===el.dataset.id&&task.role===el.dataset.role?task:{id:el.dataset.id,role:el.dataset.role,mode:'rift',...selection});}
-  else showBuild(el.dataset.id,el.dataset.role,el.dataset.mode||'rift',localConfigurationPreview({id:el.dataset.id,role:el.dataset.role,mode:el.dataset.mode||'rift',...selection},client,taskOwnRole()));
+  showBuild(el.dataset.id,el.dataset.role,el.dataset.mode||'rift',localConfigurationPreview({id:el.dataset.id,role:el.dataset.role,mode:el.dataset.mode||'rift',...selection},client,taskOwnRole()),{browseOnly:true});
  }
- else if(action==='build-partner'&&el.dataset.id){const plan=buildView?.build?.combo?.creativePlan,reference={...(plan?.id===el.dataset.combo?creativeComboContext(creativeMemberCombo(plan,el.dataset.id,el.dataset.role)):{comboId:el.dataset.combo}),...localConfigurationPreview({role:el.dataset.role},client,taskOwnRole())};if(!showSnapshotPartner(el.dataset.id,el.dataset.role,reference))showBuild(el.dataset.id,el.dataset.role,'rift',reference);}
- else if(action==='build-partner'){const d=DUOS.find(d=>d.id===el.dataset.combo);if(d){const partner=comboMembers(d).find(m=>m.champion!==buildView.id);if(partner){const reference={comboId:d.id,...localConfigurationPreview({role:partner.role},client,taskOwnRole())};if(!showSnapshotPartner(partner.champion,partner.role,reference))showBuild(partner.champion,partner.role,'rift',reference);}}}
+ else if(action==='build-partner'&&el.dataset.id){const plan=buildView?.build?.combo?.creativePlan,reference={...(plan?.id===el.dataset.combo?creativeComboContext(creativeMemberCombo(plan,el.dataset.id,el.dataset.role)):{comboId:el.dataset.combo}),...localConfigurationPreview({role:el.dataset.role},client,taskOwnRole())};if(!showSnapshotPartner(el.dataset.id,el.dataset.role,reference))showBuild(el.dataset.id,el.dataset.role,'rift',reference,{browseOnly:true});}
+ else if(action==='build-partner'){const d=DUOS.find(d=>d.id===el.dataset.combo);if(d){const partner=comboMembers(d).find(m=>m.champion!==buildView.id);if(partner){const reference={comboId:d.id,...localConfigurationPreview({role:partner.role},client,taskOwnRole())};if(!showSnapshotPartner(partner.champion,partner.role,reference))showBuild(partner.champion,partner.role,'rift',reference,{browseOnly:true});}}}
  else if(action==='build-shared-reset'){delete buildView.sharedEquipment;renderBuild();}
  else if(action==='build-loadout'){buildView.loadoutId=el.dataset.id;buildView.coreIndex=0;if(el.dataset.id==='default'&&buildView.mode==='rift')buildView.coreAuto=true;delete buildView.sharedEquipment;delete buildView.runeId;delete buildView.customRunePage;delete buildView.skillId;delete buildView.customSkillOrder;delete buildView.coreId;delete buildView.laterIds;renderBuild();}
  else if(action==='build-quest-plan'){const next=changeCompanionPlan(data,buildSelection(),'quest-plan');delete buildView.sharedEquipment;buildView.bottomQuestPlan=next.bottomQuestPlan;buildView.laterIds=next.laterIds;renderBuild();}
@@ -2581,7 +2908,7 @@ document.addEventListener('click',async event=>{
  else if(action==='sync'){if(el.hasAttribute('data-client-connect')&&saved.preferences.autoSync===false){saved.preferences.autoSync=true;await persist({throwOnError:true});}await sync(true);}
  else if(action==='pin'){pinned=await api.togglePin();render();}
  else if(action==='assign-import'){overlay.innerHTML=renderAssignImportModal({id:el.dataset.id,slots,champ,roleName});}
- else if(action==='assign-confirm'){const pick=unassigned.find(p=>p.champion===el.dataset.id);slots=assignClientChampion(slots,pick,el.dataset.role);unassigned=unassigned.filter(p=>p!==pick);closeOverlay();invalidate();}
+ else if(action==='assign-confirm'){const previousRole=taskOwnRole(),pick=unassigned.find(p=>p.champion===el.dataset.id);slots=assignClientChampion(slots,pick,el.dataset.role);unassigned=unassigned.filter(p=>p!==pick);afterPositionChange(previousRole);closeOverlay();invalidate();}
  else if(action==='hex-tab'){hexTab=el.dataset.tab;render();}
  else if(action==='hex-rank-sort'){hexRankSort=el.dataset.sort;render();}
  else if(action==='hex-aug-rarity'){hexAugRarity=el.dataset.rarity;render();}
@@ -2596,7 +2923,7 @@ document.addEventListener('click',async event=>{
  else if(action==='augment-detail')showAugment(Number(el.dataset.id));
  else if(action==='compare-augment'){await changeHexRound('compare',Number(el.dataset.id),el);finishHexWorkbenchChange();}
  else if(action==='clear-compare'){await changeHexRound('clear',undefined,el);render();}
- else if(action==='own-augment'){await changeHexRound('own',Number(el.dataset.id),el);finishHexWorkbenchChange();toast('已标记为本局已选');}
+ else if(action==='own-augment'){if(await changeHexRound('own',Number(el.dataset.id),el)){finishHexWorkbenchChange();toast('已标记为本局已选');}}
  else if(action==='remove-owned'){await changeHexRound('remove',Number(el.dataset.id),el);render();}
  else if(action==='scan-hex-cards'){if(!api?.scanHexCards)throw Error('识卡仅在桌面客户端中可用');const activeHero=windowLayout.docked?currentHexRound()?.hero||hexHero:hexHero;el.disabled=true;try{const res=await api.scanHexCards({hero:activeHero});if(res?.error)toast(res.error,true);else if(res?.verdict?.summary)toast(res.verdict.summary);}finally{el.disabled=false;}}
  else if(action==='scan-hex-file'){if(!api?.scanHexFile)throw Error('截图测试仅在桌面客户端中可用');const activeHero=windowLayout.docked?currentHexRound()?.hero||hexHero:hexHero;el.disabled=true;try{const res=await api.scanHexFile({hero:activeHero});if(res?.error)toast(res.error,true);else if(res?.verdict?.summary)toast(res.verdict.summary);}finally{el.disabled=false;}}
@@ -2613,7 +2940,12 @@ document.addEventListener('click',async event=>{
  else if(action==='hex-hero-filter'){hexForHero=!hexForHero;hexSelectedOnly=false;render();}
  else if(action==='refresh-hex'){el.disabled=true;try{await refreshConfiguration(hexHero,profile(champ(hexHero)).roles[0],'hex');}finally{el.disabled=false;}}
  else if(action==='hex-selected'){hexSelectedOnly=!hexSelectedOnly;render();}
- else if(action==='save-hex'){hexSelected=hexCurrentAugmentIds(data,hexSelected);if(!hexSelected.length)throw Error('先挑选强化再收藏');await addFavorite({id:hexFavoriteId(),type:'hex',champion:hexHero,title:`${hexHero?champ(hexHero).name:'我的'} · 海克斯灵感`,augments:[...hexSelected],compareIds:[...hexOptions],ownedAugmentIds:[...hexOwned]});}
+ else if(action==='save-hex'){
+  if(!hexSelected.length)throw Error('先挑选强化再收藏');
+  const favorite={type:'hex',champion:hexHero,version:data.version,augments:[...hexSelected]};
+  if(!hexFavoriteIsCurrent(data,favorite))throw Error('备选强化或英雄资料已变化，请重新核对后收藏');
+  await addFavorite({...favorite,id:hexFavoriteId(),title:`${hexHero?champ(hexHero).name:'我的'} · 海克斯灵感`});
+ }
  else if(action==='review-obsolete-hex'){const review=captureObsoleteHexFavorites(),count=review.targets.length;if(!count)return;closeOverlay();obsoleteHexFavoriteReview=review;overlay.innerHTML=renderObsoleteHexModal(count);}
  else if(action==='clear-obsolete-hex'){await clearObsoleteHexFavorites(obsoleteHexFavoriteReview);closeOverlay();render();}
  else if(action==='delete-favorite'){await changeFavorites(saved.favorites.filter((_,i)=>i!==Number(el.dataset.index)),'已移出收藏');}
@@ -2622,15 +2954,15 @@ document.addEventListener('click',async event=>{
  else if(action==='open-favorite'){const f=saved.favorites[Number(el.dataset.index)];if(!hexFavoriteIsCurrent(data,f))throw Error('这套海克斯收藏不适用于当前版本');if(f.type==='team'){
    const connectedDraft=client.connected&&client.phase==='ChampSelect';
    if(connectedDraft){await sync(false,{fresh:true});if(!client.connected||client.phase!=='ChampSelect'||!client.session)throw Error('无法确认本局选人，已保留当前阵容，请重新连接后载入');}
-   preservePlayerPosition();const availability=localPickEligibility(client,slots,data.champions,{scope:f.scope,soloRole:f.soloRole,playerPosition:saved.draft?.playerPosition});const restored=restoreTeamFavorite(f,slots,data.champions,client.connected&&client.phase==='ChampSelect'?client.session:null,{eligibleByRole:availability.eligibleByRole,confirmedPick:availability.confirmedPick,catalogStatus:data.catalogInfo?.status,patch:data.patch});
+   preservePlayerPosition();const availability=localPickEligibility(client,slots,data.champions,{scope:f.scope,soloRole:f.soloRole,playerPosition:saved.draft?.playerPosition});const restored=restoreTeamFavorite(f,slots,data.champions,client.connected&&client.phase==='ChampSelect'?client.session:null,{eligibleByRole:availability.eligibleByRole,confirmedPick:availability.confirmedPick,playerPosition:saved.draft?.playerPosition,catalogStatus:data.catalogInfo?.status,patch:data.patch});
    slots=restored.slots;unassigned=restored.unassigned;activeCreativePlan=restored.creativePlan;if(saved.draft)delete saved.draft.catalogChoice;lastTaskSelection=null;
    creativePlanNotice=restored.conflicts.some(conflict=>conflict.kind==='plan')?'收藏配合与本局成员不一致，原说明仍可在收藏中查看。':restored.creativePlan&&!automaticCreativePlan(restored.creativePlan,data.catalogInfo?.status,data.patch)?'收藏中的原配合说明已保留；当前资格需重新核对，可重新推荐以查看可用子组。':'';
    for(const selection of restored.configurations)preparations.remember(selection);
-   if(f.scope==='solo')soloRole=restored.markedLocalRole||f.soloRole;else if(f.soloRole)soloRole=f.soloRole;
-   style=f.style||'fun';scope=f.scope||'context';route='draft';invalidate();
+   if(f.scope==='solo'||f.soloRole)setLocalSoloRole(f.scope==='solo'?restored.markedLocalRole||f.soloRole:f.soloRole);
+   style=f.style||'fun';scope=f.scope||'context';changeRoute('draft');invalidate();
    const conflicts=restored.conflicts.filter(conflict=>conflict.role).map(conflict=>roleName(conflict.role)+'的'+(champ(conflict.champion)?.name||conflict.champion)+(conflict.reason==='unavailable'?'本局不可选':conflict.reason==='locked'?'与锁定英雄冲突':'与当前安排冲突'));
    toast('已载入 '+restored.loadedMembers+' 位开黑成员 · '+restored.configurations.length+' 套配置'+(conflicts.length?'；'+conflicts.join('、')+'，已保留当前安排；替换手动锁定英雄前请先解锁，公开禁选与敌方占用需另选英雄':'')+(restored.skippedConfigurations?'；'+restored.skippedConfigurations+' 套配置因成员或配合不匹配未载入':''),!!restored.conflicts.length);
-  }else if(f.type==='build'){showBuild(f.champion,f.role,f.mode,{conditions:f.conditions||[],coreIndex:f.coreIndex||0,loadoutId:f.loadoutId||'default',runeId:f.runeId||undefined,...(f.customRunePage?{customRunePage:structuredClone(f.customRunePage)}:{}),skillId:f.skillId||undefined,...(f.customSkillOrder?{customSkillOrder:structuredClone(f.customSkillOrder)}:{}),coreId:f.coreId||undefined,startId:f.startId||undefined,bootsId:f.bootsId||undefined,summonerIds:f.summonerIds?[...f.summonerIds]:undefined,sourceOpponent:f.sourceOpponent,sharedEquipment:f.sharedEquipment?structuredClone(f.sharedEquipment):undefined,comboId:f.comboId,...(f.creativePlan?{creativePlan:f.creativePlan}:{}),...(f.bottomQuestPlan?{bottomQuestPlan:true}:{}),...(f.mode==='rift'&&f.laterIds!==undefined?{laterIds:[...f.laterIds]}:{}),...(f.mode==='hex'?{augmentIds:(f.augmentIds||[]).filter(id=>data.augments.some(a=>a.id===id)),compareIds:(f.compareIds||[]).filter(id=>data.augments.some(a=>a.id===id)),ownedAugmentIds:(f.ownedAugmentIds||[]).filter(id=>data.augments.some(a=>a.id===id))}:{})});}else{const ownsView=hexChoiceOwner();if(champ(f.champion)){if(!await chooseHexHero(f.champion)||!ownsView())return;}else{hexHeroSelectionRevision++;hexHero=null;refreshHexNotes();}hexSelected=hexCurrentAugmentIds(data,f.augments);hexSelectedOnly=true;hexForHero=false;hexQuery='';hexRarity='all';hexTab='handbook';route='hex';render();}}
+  }else if(f.type==='build'){showBuild(f.champion,f.role,f.mode,{conditions:f.conditions||[],coreIndex:f.coreIndex||0,loadoutId:f.loadoutId||'default',runeId:f.runeId||undefined,...(f.customRunePage?{customRunePage:structuredClone(f.customRunePage)}:{}),skillId:f.skillId||undefined,...(f.customSkillOrder?{customSkillOrder:structuredClone(f.customSkillOrder)}:{}),coreId:f.coreId||undefined,startId:f.startId||undefined,bootsId:f.bootsId||undefined,summonerIds:f.summonerIds?[...f.summonerIds]:undefined,sourceOpponent:f.sourceOpponent,sharedEquipment:f.sharedEquipment?structuredClone(f.sharedEquipment):undefined,comboId:f.comboId,...(f.creativePlan?{creativePlan:f.creativePlan}:{}),...(f.bottomQuestPlan?{bottomQuestPlan:true}:{}),...(f.mode==='rift'&&f.laterIds!==undefined?{laterIds:[...f.laterIds]}:{}),...(f.mode==='hex'?{augmentIds:(f.augmentIds||[]).filter(id=>data.augments.some(a=>a.id===id)),compareIds:(f.compareIds||[]).filter(id=>data.augments.some(a=>a.id===id)),ownedAugmentIds:(f.ownedAugmentIds||[]).filter(id=>data.augments.some(a=>a.id===id))}:{})});}else{const ownsView=hexChoiceOwner();if(champ(f.champion)){if(!await chooseHexHero(f.champion,{preview:true})||!ownsView())return;}else{hexHeroSelectionRevision++;hexHero=null;refreshHexNotes();}hexSelected=hexCurrentAugmentIds(data,f.augments);hexSelectedOnly=true;hexForHero=false;hexCategory='all';hexPoolRound=0;hexPoolFilter='all';hexQuery='';hexRarity='all';hexTab='handbook';changeRoute('hex');render();}}
  else if(action==='auto-sync'){saved.preferences.autoSync=saved.preferences.autoSync===false;persist();render();}
  else if(action==='auto-check'){saved.preferences.autoCheck=!saved.preferences.autoCheck;persist();render();}
  else if(action==='refresh-statistics'){if(!api.checkDataFeed)throw Error('请在桌面版中更新资料');const info=await dataOperation(api.checkDataFeed());if(!hasDataRevision(info))dataState.local({dataFeed:info});render();toast(data.dataFeed?.message||info.message,data.dataFeed?.phase==='offline');}
@@ -2662,16 +2994,37 @@ document.addEventListener('submit',event=>{if(event.target.id==='history-search'
 document.addEventListener('input',event=>{if(event.target.id==='history-query')history.state.query=event.target.value;});
 document.addEventListener('change',async event=>{const el=event.target;if(!el.matches('[data-hex-option-input]')||!el.value.trim())return;try{const inBuild=overlay.contains(el)&&buildView?.hexWorkbench,id=resolveHexAugmentInput(el.value,hexManualAugments(data,{includeDisabled:true})),context=el.closest('[data-hex-context]')?.dataset.hexContext,record=[hexRoundSnapshot.live,hexRoundSnapshot.manual].find(row=>row?.context===context);if(!record?.options.includes(id))await changeHexRound('compare',id,el);if(inBuild)renderBuild();else render();const host=inBuild?overlay:document; (host.querySelector('[data-hex-option-input]:not(:disabled)')||host.querySelector('.hex-workspace-options [data-augment="'+id+'"] [data-action=augment-detail]')||host.querySelector('.hex-comparison [data-augment="'+id+'"] summary'))?.focus();}catch(error){toast(error.message,true);}});
 document.addEventListener('change',event=>{const el=event.target,tab=history.current();if(tab&&el.dataset.historyTool==='mastery-query'&&!history.state.streamer){tab.masteryQuery=String(el.value).slice(0,96);render();}});
-document.addEventListener('input',event=>{const el=event.target,tab=history.current(),detail=tab?.details[el.dataset.historyChart];if(!detail||el.dataset.chartField!=='rawStatsQuery')return;detail.rawStatsQuery=String(el.value).slice(0,96);if(!updateHistoryCards())render();});
+const historyTableCompositions=new WeakMap();
+function historyTableQuery(event){
+ const el=event.target;
+ if(el.dataset?.chartField!=='rawStatsQuery')return;
+ const composition=historyTableCompositions.get(el);
+ if(event.type==='compositionend'||event.type==='focusout')historyTableCompositions.delete(el);
+ if(event.type==='focusout'||route!=='history'||!el.isConnected||!app.contains(el)||document.activeElement!==el)return;
+ const tab=history.current(),id=el.dataset.historyChart,detail=tab?.details[id];
+ if(!detail?.open||tab.loading&&!tab.collecting||el.closest('[data-history-tab]')?.dataset.historyTab!==String(tab.id)||el.closest('[data-history-match]')?.dataset.historyMatch!==id)return;
+ if(event.type==='compositionstart'){
+  historyTableCompositions.set(el,{tab,ticket:tab.ticket,detail,id});return;
+ }
+ if(event.type==='compositionend'){
+  if(!composition||composition.tab!==tab||composition.ticket!==tab.ticket||composition.detail!==detail||composition.id!==id)return;
+ }else if(composition||event.isComposing)return;
+ const query=String(el.value).slice(0,96);
+ if(query===(detail.rawStatsQuery||''))return;
+ detail.rawStatsQuery=query;
+ if(updateHistoryCards()===false)render();
+}
+for(const event of ['compositionstart','compositionend','focusout','input'])document.addEventListener(event,historyTableQuery);
 document.addEventListener('change',event=>{const tab=history.current(),field=event.target.dataset.historyPage;if(!tab?.page||!['count','queue'].includes(field))return;const change=field==='count'?{count:Number(event.target.value),start:0}:{queue:event.target.value?Number(event.target.value):'',start:0};if(field==='queue')history.filter('queue',change.queue);history.load(tab,change).catch(error=>toast(error.message,true));});
 document.addEventListener('change',event=>{const el=event.target,tab=history.current();if(!tab||!el.hasAttribute('data-history-tree-path'))return;try{const advanced=tab.filter.advanced||{mode:'all',rules:[]},tree=updateHistoryFilterTree(advanced.tree,{action:'set',path:el.dataset.historyTreePath,field:el.dataset.historyTreeField,value:el.value});history.filter('advanced',{...advanced,tree});}catch(error){toast(error.message,true);render();}});
 document.addEventListener('change',event=>{
  const el=event.target;if(el.dataset.historyTool==='streamer'||el.dataset.ongoingField==='streamer'){setStreamerPreference(el.checked).catch(error=>toast(error.message,true));return;}
  const field=el.dataset.ongoingField,tag=el.dataset.ongoingTag;if(!field&&!tag)return;
  const value=tag?{tags:el.checked?[...ongoing.state.settings.tags,tag]:ongoing.state.settings.tags.filter(v=>v!==tag)}:{[field]:el.type==='checkbox'?el.checked:el.type==='number'?Number(el.value):el.value};
- ongoing.configure(value).then(()=>{history.state.streamer=ongoing.state.settings.streamer;if(route==='ongoing'&&ongoing.state.settings.enabled)ongoing.start();saved.preferences.ongoing=ongoing.state.settings;return persist();}).catch(error=>toast(error.message,true));
+ if(field==='enabled'&&value.enabled===false)clearOngoingPresentation();
+ ongoing.configure(value).then(()=>{if(route==='ongoing'&&!windowLayout.docked&&ongoing.state.settings.enabled)ongoing.start();saved.preferences.ongoing=ongoing.state.settings;return persist();}).catch(error=>toast(error.message,true));
 });
-document.addEventListener('change',event=>{const field=event.target.dataset.historyField,tab=history.current();if(event.target.dataset.historyChart&&tab){const detail=tab.details[event.target.dataset.historyChart];if(detail){detail[event.target.dataset.chartField]=event.target.multiple?[...event.target.selectedOptions].map(option=>option.value):event.target.value;if(!updateHistoryCards())render();}return;}if(event.target.hasAttribute('data-history-rule')&&tab){const advanced=tab.filter.advanced,index=Number(event.target.dataset.historyRule);history.filter('advanced',{...advanced,rules:advanced.rules.map((r,i)=>i===index?{...r,[event.target.dataset.ruleField]:event.target.value}:r)});return;}if(!field)return;if(field==='source'||field==='server'){if(history.state[field]!==event.target.value){history.state[field]=event.target.value;historySearchIntent=null;history.state.error='';history.cancelSearch();}return;}if(field==='advanced-mode'&&tab){history.filter('advanced',{...tab.filter.advanced,mode:event.target.value});return;}if(field.startsWith('filter-'))history.filter(field.slice(7),event.target.type==='checkbox'?event.target.checked:event.target.value);});
+document.addEventListener('change',event=>{const field=event.target.dataset.historyField,tab=history.current();if(event.target.dataset.historyChart&&tab){if(event.target.dataset.chartField==='rawStatsQuery')return;const detail=tab.details[event.target.dataset.historyChart];if(detail){detail[event.target.dataset.chartField]=event.target.multiple?[...event.target.selectedOptions].map(option=>option.value):event.target.value;if(updateHistoryCards()===false)render();}return;}if(event.target.hasAttribute('data-history-rule')&&tab){const advanced=tab.filter.advanced,index=Number(event.target.dataset.historyRule);history.filter('advanced',{...advanced,rules:advanced.rules.map((r,i)=>i===index?{...r,[event.target.dataset.ruleField]:event.target.value}:r)});return;}if(!field)return;if(field==='source'||field==='server'){if(history.state[field]!==event.target.value){history.state[field]=event.target.value;historySearchIntent=null;history.state.error='';history.cancelSearch();}return;}if(field==='advanced-mode'&&tab){history.filter('advanced',{...tab.filter.advanced,mode:event.target.value});return;}if(field.startsWith('filter-'))history.filter(field.slice(7),event.target.type==='checkbox'?event.target.checked:event.target.value);});
 function updateHexRankSearch(event){
  const {id,value}=event.target;
  if(id==='hex-rank-search')hexRankQuery=value;
@@ -2682,7 +3035,7 @@ function updateHexRankSearch(event){
 }
 document.addEventListener('compositionend',updateHexRankSearch);
 document.addEventListener('input',event=>{updateHexRankSearch(event);const el=event.target;if(el.id==='combo-search'&&comboView){comboView.query=el.value;document.getElementById('combo-list').innerHTML=combinationRows(data,comboView,slots);}if(el.id==='picker-search'){picker.query=el.value;document.getElementById('picker-grid').innerHTML=pickerTiles();}if(el.id==='library-search'){libraryQuery=el.value;if(!vueRoutes.update('builds',{data,query:libraryQuery,role:libraryRole}))render();}if(el.id==='hex-search'){hexQuery=el.value;document.getElementById('augment-grid').innerHTML=augmentTiles();}if(el.id==='room-invite')roomInvite=el.value;if(el.id==='room-pin')roomPin=el.value;if(el.id==='room-relay-room')roomRelayRoom=el.value;if(el.id==='room-relay-url')roomRelayUrl=el.value;});
-document.addEventListener('change',event=>{const el=event.target;if(el.id==='hex-mechanism'){hexMechanism=el.value;hexPoolRound=0;render();return;}if(el.id==='hex-pool-filter'){if(['all','observed','unobserved','reference','disabled','special','unknown'].includes(el.value))hexPoolFilter=el.value;document.getElementById('augment-grid').innerHTML=augmentTiles();return;}if(el.id==='familiarity-mass'){saved.preferences.familiarityMass=Number(el.value)/100;invalidate();return;}if(el.id==='include-preselected'){saved.preferences.includePreselected=el.checked;invalidate();return;}if(el.id==='flash-slot'){saved.preferences.flashSlot=el.value;persist();render();if(buildView)renderBuild();return;}if(el.id==='room-auto'){saved.preferences.roomAuto=el.checked;persist();render();return;}if(el.hasAttribute('data-matchup-target')){try{changeMatchupTarget(el);}catch(error){toast(error.message,true);render();if(buildView)renderBuild();}return;}if(el.dataset.buildSourceField){try{const source=requireBuildSource({...normalizeBuildSource(buildSourceDraft||data.buildSource),[el.dataset.buildSourceField]:el.value});changeWindowBuildSource(source);}catch(error){toast(error.message,true);}return;}if(el.dataset.presentationModule){const panel=overlay.firstElementChild;api.presentation({field:'toggleModule',value:el.dataset.presentationModule}).then(value=>{saved.preferences.presentation=value;render();if(panel&&overlay.firstElementChild===panel)updatePresentationDialog(overlay,value);}).catch(error=>toast(error.message,true));return;}if(el.id==='companion-width'){saved.preferences.companionWidth=Number(el.value);persist().then(()=>api.windowLayoutControl('follow')).then(acceptWindowLayout).catch(error=>toast(error.message,true));return;}if(el.id==='party-ids'){saved.preferences.partyIds=normalizePartyIds(el.value);persist().then(()=>sync(false,{fresh:true}));return;}if(el.id==='configuration-role'){try{changeConfigurationRole(el);}catch(error){toast(error.message,true);if(overlay.contains(el))renderBuild();else render();}return;}if(el.id==='solo-role'||el.id==='task-own-role'){if(el.id==='solo-role'&&client.connected&&pregamePhase(client.phase)){stagePregameIntent({role:el.value}).catch(error=>{toast(error.message,true);render();});return;}try{setCompanionRole(el.value);if(el.id==='solo-role'&&client.connected&&client.phase==='ChampSelect'&&!localPickLocked(client.session))claimPosition(el.value).catch(error=>toast(error.message,true));if(el.id==='task-own-role')renderTaskMembers();}catch(error){toast(error.message,true);render();}return;}if(el.dataset.buildSummoner){try{editBuildSummoners(el,'summoner-'+el.dataset.buildSummoner,el.value);}catch(error){toast(error.message,true);renderBuild();}return;}if(el.dataset.companionField){try{editCompanionPlan(el,el.dataset.companionField,el.value);}catch(error){toast(error.message,true);render();}return;}if(el.id==='companion-scope'){scope=el.value;invalidate();}if(el.id==='companion-style'){style=el.value;invalidate();}if(el.id==='guide-after-game'){saved.preferences.guideAfterGame=el.value;persist();}if(el.id==='update-mirror'){if(replacingApp||el.isConnected===false)return;el.restoredChangeDraft=false;try{const value=normalizeMirrorBase(el.value);el.value=value;saveUpdateMirror(value).catch(error=>toast(error.message,true));}catch(error){toast(error.message,true);}render();}if(['play-difficulty','play-tempo','play-unusual','play-meleeBottom'].includes(el.id)){saved.preferences.play[el.id.slice(5)]=el.type==='checkbox'?el.checked:el.value;invalidate();}if(el.dataset.rolePoolMode){saved.preferences.rolePools[el.dataset.rolePoolMode].mode=el.value;invalidate();}if(el.matches('[data-catalog-member],#catalog-form select[name^="role-"]')){const i=el.dataset.catalogMember??el.name.split('-')[1],form=el.closest('form'),id=form.querySelector('[name="hero-'+i+'"]').value,role=form.querySelector('[name="role-'+i+'"]').value;form.querySelector('[name="loadout-'+i+'"]').innerHTML=editorLoadouts(data,id,role);}if(comboView&&['combo-style','combo-fit','combo-source','combo-configured','combo-tempo'].includes(event.target.id)){if(event.target.id==='combo-tempo')comboView.tempo=event.target.value;else if(event.target.id==='combo-style')comboView.style=event.target.value;else if(event.target.id==='combo-source')comboView.source=event.target.value;else if(event.target.id==='combo-configured')comboView.configured=event.target.checked;else comboView.fit=event.target.checked;document.getElementById('combo-list').innerHTML=combinationRows(data,comboView,slots);}if(event.target.id==='pool-mode'){saved.preferences.poolMode=event.target.value;invalidate();}if(event.target.id==='hex-category'){hexCategory=event.target.value;document.getElementById('augment-grid').innerHTML=augmentTiles();}if(event.target.id==='build-role'&&event.target.value!==buildView.role){if(scope==='solo'&&currentPlayerSelection(client.session,data.champions,slots)?.id===buildView.id){soloRole=event.target.value;persist();}showBuild(buildView.id,event.target.value,buildView.mode);}if(event.target.id==='hex-rarity'){hexRarity=event.target.value;document.getElementById('augment-grid').innerHTML=augmentTiles();}if(el.id==='room-nick'){if(replacingApp||el.isConnected===false)return;el.restoredChangeDraft=false;const clean=sanitizeNick(el.value)||'队友';el.value=clean;if(saved.preferences.roomNick!==clean){saved.preferences.roomNick=clean;persist();}}if(el.id==='room-relay-url'){if(replacingApp||el.isConnected===false)return;el.restoredChangeDraft=false;roomRelayUrl=el.value;const clean=normalizeRelayUrl(el.value);if(clean){el.value=clean;if(saved.preferences.relayUrl!==clean){saved.preferences.relayUrl=clean;persist();}}}});
+document.addEventListener('change',event=>{const el=event.target;if(el.id==='hex-mechanism'){hexMechanism=el.value;hexPoolRound=0;render();return;}if(el.id==='hex-pool-filter'){if(['all','observed','unobserved','reference','disabled','special','unknown'].includes(el.value))hexPoolFilter=el.value;document.getElementById('augment-grid').innerHTML=augmentTiles();return;}if(el.id==='familiarity-mass'){saved.preferences.familiarityMass=Number(el.value)/100;invalidate();return;}if(el.id==='include-preselected'){saved.preferences.includePreselected=el.checked;invalidate();return;}if(el.id==='flash-slot'){saved.preferences.flashSlot=el.value;persist();render();if(buildView)renderBuild();return;}if(el.id==='room-auto'){saved.preferences.roomAuto=el.checked;persist();render();return;}if(el.hasAttribute('data-matchup-target')){try{changeMatchupTarget(el);}catch(error){toast(error.message,true);render();if(buildView)renderBuild();}return;}if(el.dataset.buildSourceField){try{const source=requireBuildSource({...normalizeBuildSource(buildSourceDraft||data.buildSource),[el.dataset.buildSourceField]:el.value});changeWindowBuildSource(source);}catch(error){toast(error.message,true);}return;}if(el.dataset.presentationModule){const panel=overlay.firstElementChild;api.presentation({field:'toggleModule',value:el.dataset.presentationModule}).then(value=>{saved.preferences.presentation=value;render();if(panel&&overlay.firstElementChild===panel)updatePresentationDialog(overlay,value);}).catch(error=>toast(error.message,true));return;}if(el.id==='companion-width'){saved.preferences.companionWidth=Number(el.value);persist().then(()=>api.windowLayoutControl('follow')).then(acceptWindowLayout).catch(error=>toast(error.message,true));return;}if(el.id==='party-ids'){saved.preferences.partyIds=normalizePartyIds(el.value);persist().then(()=>sync(false,{fresh:true}));return;}if(el.id==='configuration-role'){try{changeConfigurationRole(el);}catch(error){toast(error.message,true);if(overlay.contains(el))renderBuild();else render();}return;}if(el.id==='solo-role'||el.id==='task-own-role')return changeOwnRole(el.value,{claim:el.id==='solo-role',members:el.id==='task-own-role'}).catch(error=>{toast(error.message,true);render();});if(el.dataset.buildSummoner){try{editBuildSummoners(el,'summoner-'+el.dataset.buildSummoner,el.value);}catch(error){toast(error.message,true);renderBuild();}return;}if(el.dataset.companionField){try{editCompanionPlan(el,el.dataset.companionField,el.value);}catch(error){toast(error.message,true);render();}return;}if(el.id==='companion-scope'){scope=el.value;invalidate();}if(el.id==='companion-style'){style=el.value;invalidate();}if(el.id==='guide-after-game'){saved.preferences.guideAfterGame=el.value;persist();}if(el.id==='update-mirror'){if(replacingApp||el.isConnected===false)return;el.restoredChangeDraft=false;try{const value=normalizeMirrorBase(el.value);el.value=value;saveUpdateMirror(value).catch(error=>toast(error.message,true));}catch(error){toast(error.message,true);}render();}if(['play-difficulty','play-tempo','play-unusual','play-meleeBottom'].includes(el.id)){saved.preferences.play[el.id.slice(5)]=el.type==='checkbox'?el.checked:el.value;invalidate();}if(el.dataset.rolePoolMode){saved.preferences.rolePools[el.dataset.rolePoolMode].mode=el.value;invalidate();}if(el.matches('[data-catalog-member],#catalog-form select[name^="role-"]')){const i=el.dataset.catalogMember??el.name.split('-')[1],form=el.closest('form'),id=form.querySelector('[name="hero-'+i+'"]').value,role=form.querySelector('[name="role-'+i+'"]').value;form.querySelector('[name="loadout-'+i+'"]').innerHTML=editorLoadouts(data,id,role);}if(comboView&&['combo-style','combo-fit','combo-source','combo-configured','combo-tempo'].includes(event.target.id)){if(event.target.id==='combo-tempo')comboView.tempo=event.target.value;else if(event.target.id==='combo-style')comboView.style=event.target.value;else if(event.target.id==='combo-source')comboView.source=event.target.value;else if(event.target.id==='combo-configured')comboView.configured=event.target.checked;else comboView.fit=event.target.checked;document.getElementById('combo-list').innerHTML=combinationRows(data,comboView,slots);}if(event.target.id==='pool-mode'){saved.preferences.poolMode=event.target.value;invalidate();}if(event.target.id==='hex-category'){hexCategory=event.target.value;document.getElementById('augment-grid').innerHTML=augmentTiles();}if(event.target.id==='build-role'&&event.target.value!==buildView.role){if(scope==='solo'&&currentPlayerSelection(client.session,data.champions,slots)?.id===buildView.id&&soloRole!==el.value){setLocalSoloRole(el.value);persist();}showBuild(buildView.id,el.value,buildView.mode);}if(event.target.id==='hex-rarity'){hexRarity=event.target.value;document.getElementById('augment-grid').innerHTML=augmentTiles();}if(el.id==='room-nick'){if(replacingApp||el.isConnected===false)return;el.restoredChangeDraft=false;const clean=sanitizeNick(el.value)||'队友';el.value=clean;if(saved.preferences.roomNick!==clean){saved.preferences.roomNick=clean;persist();}}if(el.id==='room-relay-url'){if(replacingApp||el.isConnected===false)return;el.restoredChangeDraft=false;roomRelayUrl=el.value;const clean=normalizeRelayUrl(el.value);if(clean){el.value=clean;if(saved.preferences.relayUrl!==clean){saved.preferences.relayUrl=clean;persist();}}}});
 document.addEventListener('keydown',event=>{if(event.key==='Escape'&&!event.defaultPrevented){if(activeOverlaySelect?.isConnected){deferOverlaySelect();return;}if(!activeAppSelect){if(!overlay.firstElementChild&&closeRecommendationMenus({restoreFocus:true}))event.preventDefault();else closeOverlay();}}if(event.key==='Tab'&&overlay.firstElementChild){const focusable=[...overlay.querySelectorAll('button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled),a[href],summary')].filter(el=>el.getClientRects().length&&el.checkVisibility({visibilityProperty:true}));const first=focusable[0],last=focusable.at(-1);if(!first){event.preventDefault();const dialog=overlay.querySelector('[role="dialog"]')||overlay.firstElementChild;if(!dialog.hasAttribute('tabindex'))dialog.tabIndex=-1;dialog.focus();}else if(!overlay.contains(document.activeElement)){event.preventDefault();(event.shiftKey?last:first)?.focus();}else if(event.shiftKey&&document.activeElement===first){event.preventDefault();last?.focus();}else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first?.focus();}}});
 document.addEventListener('change',event=>{
  const el=event.target;
@@ -2721,30 +3074,50 @@ document.addEventListener('keydown',event=>{
  for(const tip of tips){dismissedFitTooltip=tip.closest('.lineup-fit-number');tip.hidePopover();}
  event.preventDefault();
 },true);
+document.addEventListener('change',async event=>{
+ const el=event.target;
+ if(!el.dataset?.roomMemberBind||!api.roomBindMember||!el.isConnected)return;
+ const {roomId,sessionGen,gameId,memberBindingRevision,roomMemberBind:memberId}=el.dataset;
+ const target={roomId,sessionGen:Number(sessionGen),gameId,memberBindingRevision:Number(memberBindingRevision),memberId,cellId:el.value===''?null:Number(el.value)};
+ el.disabled=true;
+ try{
+  const snapshot=await api.roomBindMember(target);
+  if(room?.sessionGen!==target.sessionGen||room.room!==roomId||publicClientGameId(client)!==gameId)return;
+  applyRoomSnapshot(snapshot);refreshPartyRange();patchTaskRoomBindings();render();
+ }catch(error){
+  toast(error.message,true);
+  if(el.isConnected)el.value=String(room?.memberBindings?.find(binding=>binding.memberId===memberId)?.cellId??'');
+ }finally{if(el.isConnected)el.disabled=false;}
+});
 document.addEventListener('change',event=>{referenceActions.handleRankingChange(event);});
 document.addEventListener('input',event=>{referenceActions.handleReferenceInput(event);});
 document.addEventListener('error',event=>{const img=event.target;if(img.tagName!=='IMG')return;if(img.dataset.fallback){const url=img.dataset.fallback;delete img.dataset.fallback;img.src=url;}else{img.style.visibility='hidden';}},true);
 window.addEventListener('unhandledrejection',event=>{toast(event.reason?.message||'操作失败，请重试',true);event.preventDefault();});
 let stopDataUpdates;
 window.addEventListener('pagehide',()=>{if(appUpdateStart?.waitingSource)appUpdateStart=null;stopDataUpdates?.();dataState.dispose();});
-try{api.onHexRound?.(acceptHexRound);api.onHexScanResult?.(res=>{if(res?.slots?.length)render();});stopDataUpdates=api.onData?.(acceptSharedData);boot=await api.bootstrap();if(boot.appUpdate)appUpdate={...boot.appUpdate,incrementalFailed:Boolean(boot.appUpdate.incrementalFailed)};saved=boot.state;try{dataState.bootstrap({data:boot.data,revision:boot.dataRevision||0});}finally{boot.data=null;}savedBase=structuredClone(saved);stateRevision=boot.stateRevision||0;stateRecovery=saved.recovery||null;
+try{api.onHexRound?.(acceptHexRound);stopDataUpdates=api.onData?.(acceptSharedData);boot=await api.bootstrap();if(boot.appUpdate)appUpdate={...boot.appUpdate,incrementalFailed:Boolean(boot.appUpdate.incrementalFailed)};saved=boot.state;try{dataState.bootstrap({data:boot.data,revision:boot.dataRevision||0});}finally{boot.data=null;}savedBase=structuredClone(saved);stateRevision=boot.stateRevision||0;stateRecovery=saved.recovery||null;
  history.state.streamer=saved.preferences.ongoing?.streamer===true;
  ongoing.configure(saved.preferences.ongoing||{}).catch(()=>{});
-  acceptHexRound(boot.hexRound);client=boot.client||client;championUsage=boot.championUsage||null;history.observeClient({...client,historySession:championUsage?.session||''});runeAppliedKeys.observe(client);windowLayout=boot.windowLayout||{docked:false};api.onWindowLayout?.(acceptWindowLayout);
+ acceptHexRound(boot.hexRound);client=boot.client||client;championUsage=boot.championUsage||null;
+ const observed={...client,historySession:championUsage?.session||''};history.observeClient(observed);ongoing.observeClient(observed);
+ runeAppliedKeys.observe(client);windowLayout=boot.windowLayout||{docked:false};api.onWindowLayout?.(acceptWindowLayout);
  room=await api.roomStatus?.()||null;if(room?.mode==='host')roomAddresses=await api.roomAddresses?.()||[];
  applyRoomSnapshot(room);
  roomRelayUrl=initialRelayUrl(saved.preferences.relayUrl);roomTransport=room&&room.mode!=='idle'?(room.transport==='relay'?'relay':'lan'):'relay';
  api.onRoomUpdate?.(snapshot=>{
   const count=sidebarRoomCount(room);
   applyRoomSnapshot(snapshot);refreshPartyRange();
+  if(api.roomBindMember)patchTaskRoomBindings();
+  const nextCount=sidebarRoomCount(room);
+  if(count!==nextCount){const status=overlay.querySelector('[data-task-members-room]');if(status)status.textContent=taskMembersRoomText(nextCount);}
   if(windowLayout.docked||route==='draft'||route==='room')render();
-  else if(count!==sidebarRoomCount(room))refreshMainSidebar();
+  else if(count!==nextCount)refreshMainSidebar();
  });
   preparations.restore(saved.preparations);guideSelection=saved.guide?.selection||null;if(guideSelection){if(!preparations.recall(guideSelection))preparations.remember(guideSelection);guideSyncBase=guideSelection;lastGuideSyncKey=buildChoiceKey(guideSelection);}
  api.onPresentation?.(value=>{saved.preferences.presentation=value;applyPresentation(value);if(overlay.querySelector('.theme-settings'))updateThemeDialog(overlay,value);else if(overlay.querySelector('.presentation-settings'))updatePresentationDialog(overlay,value);});
  api.onGuideSelection?.((selection,meta={})=>receiveGuideSelection(selection,meta.revision));
  api.onOpenBuild?.(selection=>{showBuild(selection.id,selection.role,selection.mode,selection);});
- api.onMainPage?.(destination=>{if(windowLayout.docked)return;if(destination?.route==='reference'&&champ(destination.id)){referenceKind='champions';referenceHero=destination.id;referenceTab=destination.tab==='changes'?'changes':'skills';referenceSkill='Q';referenceVariant=0;route='reference';}else if(destination?.route==='hex-source'&&champ(destination.id)){hexHeroSelectionRevision++;hexHero=destination.id;refreshHexNotes();hexTab='handbook';route='hex';}else if(destination?.route==='settings')route='settings';else if(destination?.route==='history'){route='history';history.openOwnGame(destination.gameId).catch(error=>toast(error.message,true));}else return;closeOverlay();render();if(destination.route==='hex-source'){const linked=destination.routeId?.match(/^([A-Za-z][A-Za-z0-9]{0,39})-item-(\d+)$/);if(linked?.[1]===destination.id&&data.augments.some(a=>a.id===Number(linked[2]))){showAugment(Number(linked[2]));return;}const details=[...document.querySelectorAll('.hex-route-details')].find(row=>row.dataset.guideSection==='hex-route-'+destination.routeId);if(details){details.open=true;details.scrollIntoView({block:'nearest'});details.querySelector('summary')?.focus({preventScroll:true});}}});
+ api.onMainPage?.(destination=>{if(windowLayout.docked)return;if(destination?.route==='reference'&&champ(destination.id)){referenceKind='champions';referenceHero=destination.id;referenceRole='all';referenceTab=destination.tab==='changes'?'changes':'skills';referenceSkill='Q';referenceVariant=0;changeRoute('reference');}else if(destination?.route==='hex-source'&&champ(destination.id)){hexHeroSelectionRevision++;hexHero=destination.id;refreshHexNotes();hexTab='handbook';changeRoute('hex');}else if(destination?.route==='settings')changeRoute('settings');else if(destination?.route==='history')changeRoute('history');else return;if(destination.route==='history')history.openOwnGame(destination.gameId).catch(error=>toast(error.message,true));closeOverlay();render();if(destination.route==='hex-source'){const linked=destination.routeId?.match(/^([A-Za-z][A-Za-z0-9]{0,39})-item-(\d+)$/);if(linked?.[1]===destination.id&&data.augments.some(a=>a.id===Number(linked[2]))){showAugment(Number(linked[2]));return;}const details=[...document.querySelectorAll('.hex-route-details')].find(row=>row.dataset.guideSection==='hex-route-'+destination.routeId);if(details){details.open=true;details.scrollIntoView({block:'nearest'});details.querySelector('summary')?.focus({preventScroll:true});}}});
  api.onProgress?.(message=>{updateMessage=message;const status=document.getElementById('update-message');if(status)status.textContent=message;});
  api.onPreselection?.(value=>{if(value?.message)toast(value.message,true);});
  api.onAppUpdate?.(snapshot=>{if(appUpdateStart?.waitingSource){if(!['downloading','verifying','ready','installing','pausing','cancelling'].includes(snapshot.phase))return;appUpdateStart=null;}appUpdate={incrementalFailed:Boolean(snapshot.incrementalFailed),phase:snapshot.phase||'idle',release:snapshot.release||null,received:snapshot.received||0,total:snapshot.total??null,error:snapshot.error||'',via:snapshot.via||null,kind:snapshot.kind||snapshot.record?.kind||'full',fallbackNotice:snapshot.fallbackNotice||false,...(snapshot.record?{record:snapshot.record}:{}),...(snapshot.dismissed?{dismissed:true}:{})};if(route==='settings'&&!patchAppUpdateProgress(document,appUpdate))render();});
@@ -2757,7 +3130,8 @@ try{api.onHexRound?.(acceptHexRound);api.onHexScanResult?.(res=>{if(res?.slots?.
  api.onState?.(value=>{if(value?.state&&value.revision>Math.max(stateRevision,externalState?.revision||0)){externalState=value;drainExternalState();}});
  dataReady=true;api.onPreparation?.(event=>{acceptSharedPreparation(event).catch(error=>toast('另一窗口的配置结果尚未同步：'+error.message,true));});
   await restorePreparationSnapshot(boot.preparationSnapshot);render();api.onChampionUsage?.(acceptChampionUsage);api.championUsage?.().then(acceptChampionUsage).catch(()=>{});api.onClient?.(value=>{
-   acceptOngoingClient(value);
+   if(value?.connected===false)history.observeClient(value);
+   acceptOngoingClient({...value,historySession:championUsage?.session||''});
   if(value?.connecting&&syncing){client={...client,...value};render();return;}
   if(value?.connected===false&&!value.connecting||value?.receivedAt&&(value.receivedAt!==client.receivedAt||value.gameDisplay!==client.gameDisplay||value.gameDisplayPending!==client.gameDisplayPending))sharedClient=value;
   if(!syncing&&(saved.preferences.autoSync!==false||sharedClient))sync(false);

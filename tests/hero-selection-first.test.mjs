@@ -7,6 +7,8 @@ const implementation=source.slice(source.indexOf('let riftHeroClickRevision='),s
 function setup({busy=false}={}){
  let manualRole='';const calls=[],notices=[],champions=[{id:'Ashe',key:22},{id:'Jinx',key:222}],client={connected:true,phase:'ChampSelect',mode:{id:'rift'},session:{gameId:'777',localPlayerCellId:1,myTeam:[{cellId:1,championId:0,championPickIntent:0,assignedPosition:'BOTTOM'}]}},context=vm.createContext({
   client,setTimeout,data:{champions},champ:id=>champions.find(h=>h.id===id),ownManualRole:()=>manualRole,runeWriteContext,preparationGameId:()=>client.session.gameId,heroClickSelection,CLIENT_POSITION_ROLES,
+  pendingBuildSourceEpoch:null,buildSourceEpoch:0,activeCreativePlan:null,selectionReviewStamp:()=>'',pendingReviewChanged:()=>false,
+  getBuild:()=>({}),clientPreparationPlan:(_data,{selection})=>({fingerprint:JSON.stringify(selection)}),
   api:{prepareSelection:async value=>{calls.push(value);client.session.myTeam[0].championPickIntent=champions.find(h=>h.id===value.champion).key;return {complete:true,steps:{hover:{status:'done'}}};}},
   clientPreparing:busy,runeApplying:false,itemSetPending:null,lastTaskSelection:null,companionPreview:null,
   closeOverlay(){},render(){},sync:async()=>{},toast:(...notice)=>notices.push(notice),prepareHeroClick:async(s,_expected,selectedFirst)=>{calls.push({configuration:s,selectedFirst});return {complete:true};}

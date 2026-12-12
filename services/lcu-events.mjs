@@ -286,7 +286,7 @@ function parseEvent(raw) {
 }
 
 export function createLcuEventSubscriber({
-  onEvent = () => {}, onStateChange = () => {}, diagnostic = () => {},
+  onEvent = () => {}, onPhaseEvent = () => {}, onStateChange = () => {}, diagnostic = () => {},
   webSocketFactory = (url, options) => new LoopbackWebSocket(url, options), debounceMs = 40,
 } = {}) {
   let auth = null;
@@ -373,6 +373,8 @@ export function createLcuEventSubscriber({
       if (socket !== candidate || !connected || isBinary) return;
       const event = parseEvent(raw);
       if (!event) return;
+      // Never wait for the debounced read to withdraw a previous idle permit.
+      if (event.uri !== '/lol-lobby/v2/lobby') notify(onPhaseEvent, event);
       clearTimeout(eventTimer);
       eventTimer = setTimeout(() => {
         eventTimer = null;

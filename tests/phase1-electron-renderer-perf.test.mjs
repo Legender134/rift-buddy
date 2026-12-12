@@ -1,3 +1,4 @@
+import {createFeedObservation} from '../services/data-feed.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import {createRequire} from 'node:module';
@@ -271,7 +272,7 @@ test('main reads the exact manual-base metadata during preparation and installs 
   const context=vm.createContext({path,root:'bundle',storeRoot:'profile',data:initial,catalogCore,guide:null,publishData(){},
    createGameDataPreparer:async()=>async data=>{assert.equal(data,initial);started.resolve();return prepared.promise;},
    readManualBase:async root=>{assert.equal(root,path.join('profile','data'));manualReads++;return manual;},
-   generationBaseIdentity:()=> 'fixture-base',createDataFeedActivationGate:()=>()=>false,
+   generationBaseIdentity:()=> 'fixture-base',createFeedObservation,
    createDataGenerationCache:async options=>{generation=options;}});
   const booting=vm.runInContext('(async()=>{'+source+'})()',context);
   await started.promise;
@@ -352,7 +353,7 @@ test('Hex capture bounds fullscreen thumbnails and crops windowed games against 
  };
  const context={module,require:name=>name==='electron'?electron:{},clearTimeout,clearInterval};
  vm.runInNewContext(source.replace(' async function recognizeFallbackIconSlots',' globalThis.capture=captureGameImage;\n async function recognizeFallbackIconSlots'),context);
- const scanner=module.exports({getGameBounds:()=>game,isQuitting:()=>false});
+ const scanner=module.exports({getGameBounds:()=>game,getCaptureBounds:()=>game,isQuitting:()=>false});
  try{
   for(const [width,height,scaleFactor,window,expectedSize,shownSize,expectedCrop] of [
    [3840,2160,1,[0,0,3840,2160],[1920,1080],[1920,1080],[0,0,1920,1080]],
@@ -383,9 +384,8 @@ test('Hex capture bounds fullscreen thumbnails and crops windowed games against 
   request=null;
   game={x:-500,y:100,width:800,height:600};assert.equal(await context.capture(),null);assert.equal(request,null);
   game=null;
-  const fullscreen=await context.capture();
-  assert.deepEqual({...fullscreen,captureBounds:{...fullscreen.captureBounds}},{image:full,displayId:'8',captureBounds:display.bounds,gameBounds:null});
-  assert.deepEqual([request.thumbnailSize.width,request.thumbnailSize.height],[1920,1080]);
+  assert.equal(await context.capture(),null);
+  assert.equal(request,null,'Missing game bounds must never capture the full screen');
   request=null;
   assert.deepEqual({...await context.capture('selected.png')},{image:selected,displayId:null,captureBounds:null,gameBounds:null});
   assert.equal(request,null);

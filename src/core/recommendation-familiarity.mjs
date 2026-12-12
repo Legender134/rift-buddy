@@ -1,5 +1,6 @@
 import {cleanChampionUsage,championUsageWeights,familiarMass} from './champion-usage.mjs';
 import {seededFraction} from './recommendation-diversity.mjs';
+import {draftRoleOwnedByOther,localDraftPosition} from './draft.mjs';
 const roles=['top','jungle','mid','bottom','support'];
 
 // This canonical shape is also the worker/cache boundary. Timing, scan progress
@@ -13,17 +14,18 @@ export function canonicalFamiliarity(value={}){
  });
 }
 
-export function localChampionFamiliarity({client,slots,scope,ownRole,summary,mass}){
+export function localChampionFamiliarity({client,slots,scope,ownRole,playerPosition,summary,mass}){
  if(!client?.connected||!summary?.session||!['loading','ready','partial'].includes(summary.status)||!summary.usage?.sampled)return {};
  const cell=client.session?.localPlayerCellId,bound=Number.isInteger(cell)?slots.filter(slot=>slot.clientCellId===cell):[];
  if(Number.isInteger(cell)&&client.session?.myTeam?.filter(player=>player.cellId===cell).length>1)return {};
  const planned=slots.filter(slot=>slot.party),single=['party','context'].includes(scope)&&Number.isInteger(cell)&&cell>=0&&cell<30&&client.session?.myTeam?.filter(player=>player.cellId===cell).length===1&&planned.length===1&&!planned[0].locked&&(!Number.isInteger(planned[0].clientCellId)||planned[0].clientCellId===cell)?planned[0].role:'';
- const mine=roles.includes(ownRole)?ownRole:bound.length===1?bound[0].role:single;
- const targets=scope==='solo'?roles:mine?[mine]:[];
+ const position=localDraftPosition(slots,client.session,playerPosition,ownRole);
+ const mine=position.role||(!Number.isInteger(cell)&&roles.includes(ownRole)?ownRole:bound.length===1?bound[0].role:single);
+ const targets=scope==='solo'&&!position.conflictRole?roles:mine?[mine]:[];
  const member={member:'local:'+summary.session,mass:familiarMass(mass),usage:cleanChampionUsage(summary.usage)};
  // A lone prospective local candidate may use own preferences before its lane
  // is confirmed. This is a search preference, never a client lane binding.
- return Object.fromEntries(targets.filter(role=>{const slot=slots.find(s=>s.role===role);return slot&&(scope==='solo'||!Number.isInteger(slot.clientCellId)||slot.clientCellId===cell);}).map(role=>[role,member]));
+ return Object.fromEntries(targets.filter(role=>slots.some(s=>s.role===role)&&!draftRoleOwnedByOther(slots,client.session,role,cell)).map(role=>[role,member]));
 }
 
 export function roleFamiliarityWeights(targets,candidates,profiles){

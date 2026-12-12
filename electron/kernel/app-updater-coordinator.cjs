@@ -199,7 +199,7 @@ function createAppUpdaterCoordinator({
      }
     } catch (error) {
      if (silent) {
-      publish(prev);
+      publish(prev.phase === 'ready' ? {phase: 'error', error: error.message} : prev);
      } else {
       publish({phase: 'error', error: error.message});
       throw error;
@@ -387,7 +387,11 @@ function createAppUpdaterCoordinator({
       return record;
      } catch (error) {
       const kept = await updater().pending().catch(() => null);
-      publish(kept ? {...prev, error: error.message} : {phase: 'error', error: error.message});
+      const sameRecord = kept && prev.record &&
+       ['version', 'sha256', 'kind', 'bytes'].every(key => kept[key] === prev.record[key]);
+      const verified = !error.releaseSignature && sameRecord &&
+       await Promise.resolve().then(() => updater().verify(kept)).catch(() => false);
+      publish(verified ? {...prev, error: error.message} : {phase: 'error', error: error.message});
       throw error;
      }
     })

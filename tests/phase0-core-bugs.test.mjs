@@ -57,7 +57,7 @@ test('Back to Basics conflicts with all ten ultimate augments in offers and comm
     const {bestId, cards} = offers([id,1048,1058]);
     assert.ok(cards[0].conflicts.length, String(id));
     assert.equal(cards[0].recommended, false);
-    assert.ok([1048,1058].includes(bestId));
+    assert.equal(bestId, null);
     assert.equal(tiers.byId.get(id).tierLabel, '冲突');
     assert.equal(compatibleRadarPlay({evidenceTier:'community-trending',augmentIds:[id]}, [1004]), false);
     const radar = verifyCommunityCandidate({...candidate, augmentIds:[1004,id]}, hex, {now:Date.parse(candidate.publishedAt)});
@@ -66,6 +66,11 @@ test('Back to Basics conflicts with all ten ultimate augments in offers and comm
   const allConflict = offers([1349,1413,2134]);
   assert.equal(allConflict.bestId, null);
   assert.equal(allConflict.rerollSuggested, true);
+  const unverified=evaluateHexOffers({data:hex, hero:'Ahri', owned:[1004,1047], offers:[1011,1048,1058]});
+  assert.equal(unverified.bestId,null);
+  assert.equal(unverified.cards[0].tierLabel,'冲突');
+  assert.equal(unverified.cards[1].supported,false);
+  assert.equal(unverified.rerollSuggested,false);
 });
 
 test('the Hex HUD fills its fifth and sixth slots from later item rows and boots', () => {

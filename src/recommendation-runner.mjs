@@ -43,7 +43,7 @@ export function createRecommendationRunner(createWorker,{setTimer=setTimeout,cle
    // The renderer advances its revision when it replaces a factory snapshot.
    // Unmanaged requests still compare content, including in-place edits.
    const sameCapturedFactory=managed&&snapshotRevision===factoryRevision&&factoryReferences&&RECOMMENDATION_FACTORY_FIELDS.every(field=>factory[field]===factoryReferences[field]);
-   const identity=sameCapturedFactory?factoryIdentity:JSON.stringify(factory);
+   const identity=managed?(sameCapturedFactory?factoryIdentity:Symbol()):JSON.stringify(factory);
    const nextCondition=sliceOnly&&search?conditionIdentity:recommendationConditionsKey(input);
    const resume=!!(worker&&search&&identity===factoryIdentity&&nextCondition===conditionIdentity&&(sliceOnly||input.continueSearch));
    const initialize=identity!==factoryIdentity;if(initialize)factoryToken++;

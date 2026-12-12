@@ -55,3 +55,43 @@ test('an explicit guide reset invalidates old clicks and leaves the other contex
  change(store,'own',2005,next);assert.deepEqual(store.snapshot().manual.owned,[2005]);
  assert.throws(()=>store.reset({...next,revision:next.revision+100}),/已变化/);
 });
+
+test('RB-04 locks a recorded offer across OCR refreshes and restores candidates only on current-round undo',()=>{
+ const store=fixture();store.observe({...active,phase:'InProgress'},data);
+ const result=store.replaceOptions('Ashe',[1002,1047,1048],data,{trackOffer:true});
+ change(store,'own',1048,result.live);
+ const recorded=store.snapshot();
+ assert.equal(recorded.live.recordedId,1048);
+ assert.deepEqual(recorded.live.options,[]);
+ assert.deepEqual(recorded.live.owned,[1048]);
+ assert.throws(()=>change(store,'own',1002),/本轮已记录/);
+ assert.throws(()=>change(store,'compare',1002),/本轮已记录/);
+ assert.deepEqual(store.replaceOptions('Ashe',[1047,2005],data,{trackOffer:true}),recorded);
+ change(store,'remove',1048);
+ assert.deepEqual(store.snapshot().live.options,[1002,1047,1048]);
+ change(store,'own',1047);
+ store.closeOffer('Ashe');
+ change(store,'remove',1047);
+ assert.deepEqual(store.snapshot().live.options,[]);
+ assert.equal(store.snapshot().live.recordedId,undefined);
+ store.replaceOptions('Ashe',[1002,1141,2005],data,{trackOffer:true});
+ change(store,'own',2005);
+ assert.deepEqual(store.snapshot().live.owned,[2005]);
+});
+
+test('RB-04 an old game close cannot unlock the same hero’s new round or erase unrelated manual notes',()=>{
+ const store=fixture();
+ store.select('Ashe',data);
+ store.replaceOptions('Ashe',[1002,1047,1048],data,{trackOffer:true,gameId:'99'});
+ change(store,'own',1048);
+ store.observe({...active,phase:'InProgress'},data);
+ store.replaceOptions('Ashe',[1002,1047,2005],data,{trackOffer:true,gameId:'100'});
+ change(store,'own',2005);
+ assert.equal(store.closeOffer('Ashe','99'),true);
+ assert.deepEqual(store.snapshot().manual.owned,[1048]);
+ assert.equal(store.snapshot().manual.recordedId,undefined);
+ assert.equal(store.snapshot().live.recordedId,2005);
+ assert.equal(store.closeOffer('Ashe','99'),false);
+ assert.equal(store.closeOffer('Ashe','100'),true);
+ assert.deepEqual(store.snapshot().live.owned,[2005]);
+});

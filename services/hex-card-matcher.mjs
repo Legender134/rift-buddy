@@ -819,9 +819,12 @@ function buildOcrSlot(slotIdx,hit){
 // with pixel bounding boxes. Independent of resolution, DPI, aspect ratio, or HUD scale.
 // Returns exact pixel + normalized card geometry so overlays anchor pixel-perfectly above
 // the real in-game cards and targeted icon rescue can fill any single OCR-missed slot.
-export function detectAugmentOffersFromOcrLines(lines,augments,{imageWidth=1920,imageHeight=1080,preferIds=null}={}){
+export function detectAugmentOffersFromOcrLines(lines,augments,{imageWidth=1920,imageHeight=1080,preferIds=null,unchangedOffer=false}={}){
  const W=Math.max(1,Number(imageWidth)||1920),H=Math.max(1,Number(imageHeight)||1080);
- const empty={visible:false,slots:[],missingSlots:[0,1,2],geometry:null};
+ // Without two aligned titles there is no card geometry to reuse. A single
+ // title, or no titles on the unchanged hand, cannot confirm disappearance.
+ const uncertain={visible:null,slots:[],missingSlots:[0,1,2],geometry:null};
+ const empty=unchangedOffer?uncertain:{...uncertain,visible:false};
  if(!Array.isArray(lines)||!lines.length||!Array.isArray(augments)||!augments.length)return empty;
 
  const validLines=lines
@@ -860,7 +863,7 @@ export function detectAugmentOffersFromOcrLines(lines,augments,{imageWidth=1920,
    }
   }
  }
- if(rawHits.length<2)return empty;
+ if(rawHits.length<2)return rawHits.length?uncertain:empty;
 
  // Deduplicate spatially overlapping hits (prefer higher score, then single-line hit).
  rawHits.sort((a,b)=>b.score-a.score||a.span-b.span);
@@ -869,7 +872,7 @@ export function detectAugmentOffersFromOcrLines(lines,augments,{imageWidth=1920,
   if(hits.some(k=>Math.abs(k.cx-h.cx)<H*0.09&&Math.abs(k.cy-h.cy)<H*0.055))continue;
   hits.push(h);
  }
- if(hits.length<2)return empty;
+ if(hits.length<2)return uncertain;
 
  // Cluster hits by horizontal row (card titles sit on the same baseline within ~4.5% H).
  const rowTol=H*0.05,minStep=H*0.18,maxStep=H*0.48,centerTol=H*0.15;
@@ -941,7 +944,7 @@ export function detectAugmentOffersFromOcrLines(lines,augments,{imageWidth=1920,
   }
  }
 
- if(!best)return empty;
+ if(!best)return uncertain;
  const [c0,c1,c2]=best.centersX;
  const spacing=(c2-c0)/2;
  return {

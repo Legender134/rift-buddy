@@ -25,8 +25,9 @@ test('room protocol rebuilds anonymous bounded summary and rejects malformed cou
 
 test('main publisher overrides renderer-forged usage, coalesces batches, applies latest mass and revokes immediately',()=>{
  let state=summary(usage()),mass=.85,own=null,cap=true,pending=null,cleared=0;const sent=[];
- const service={snapshot:()=>({mode:'host',championUsage:cap,members:[{self:true,share:own}]}),publish:value=>{own=structuredClone(value);sent.push(own);return service.snapshot();}};
- const publisher=createRoomUsagePublisher({getService:()=>service,getSummary:()=>state,getMass:()=>mass,setTimer:fn=>{pending=fn;return 1;},clearTimer:()=>{pending=null;cleared++;}});
+ const service={snapshot:()=>({mode:'host',room:'123456',championUsage:cap,members:[{self:true,memberId:'a'.repeat(16),share:own}]}),publish:value=>{own=structuredClone(value);sent.push(own);return service.snapshot();}};
+ const publisher=createRoomUsagePublisher({getService:()=>service,getSummary:()=>state,getAccount:()=>({key:'a'.repeat(64),generation:1}),getMass:()=>mass,setTimer:fn=>{pending=fn;return 1;},clearTimer:()=>{pending=null;cleared++;}});
+ publisher.begin(service,1);
  publisher.publish({lineup:[],pick:null,championUsage:usage({Lux:500})});assert.deepEqual(sent.at(-1).championUsage,usage());
  for(let n=1;n<=25;n++){state=summary(usage({Ashe:n}));publisher.sync();}assert.equal(sent.length,1);assert.equal(typeof pending,'function');mass=.6;pending();assert.deepEqual(sent.at(-1).championUsage,usage({Ashe:25},.6));
  state=summary(usage({Ashe:26}));publisher.sync();state={status:'offline'};publisher.sync();assert.equal(cleared,1);assert.equal(pending,null);assert.equal(sent.at(-1).championUsage,null);
@@ -34,17 +35,17 @@ test('main publisher overrides renderer-forged usage, coalesces batches, applies
 });
 
 function binding(){
- const slots=createSlots().map(s=>({...s,party:['mid','support'].includes(s.role),...(s.role==='mid'?{clientCellId:0}:s.role==='support'?{clientCellId:1}:{})})),client={connected:true,phase:'ChampSelect',session:{localPlayerCellId:0,myTeam:[{cellId:0,assignedPosition:'MIDDLE'},{cellId:1,assignedPosition:'UTILITY'}]},party:{status:'known',members:[{local:true,cellId:0,publicRiotId:'本人#CN1'},{local:false,cellId:1,publicRiotId:'阿青#CN1'}]}},room={room:'482913',mode:'client',transport:'relay',link:'connected',championUsage:true,members:[{self:true,nick:'本人#CN1'},{self:false,online:true,nick:'阿青#CN1',share:{pick:{role:'support',champion:'Nami'},championUsage:usage({Nami:40,Lulu:10})}}]};
+ const slots=createSlots().map(s=>({...s,party:['mid','support'].includes(s.role),...(s.role==='mid'?{clientCellId:0}:s.role==='support'?{clientCellId:1}:{})})),client={connected:true,phase:'ChampSelect',session:{gameId:'101',localPlayerCellId:0,myTeam:[{cellId:0,assignedPosition:'MIDDLE'},{cellId:1,assignedPosition:'UTILITY'}]},party:{status:'known',members:[{local:true,cellId:0,publicRiotId:'本人#CN1'},{local:false,cellId:1,publicRiotId:'阿青#CN1'}]}},room={room:'482913',mode:'client',transport:'relay',link:'connected',championUsage:true,memberBindingGameId:'101',memberBindings:[{memberId:'b'.repeat(16),cellId:1}],members:[{self:true,nick:'Alias1',memberId:'a'.repeat(16)},{self:false,online:true,nick:'Alias2',memberId:'b'.repeat(16),share:{pick:{role:'support',champion:'Nami'},championUsage:usage({Nami:40,Lulu:10})}}]};
  return {client,room,slots,scope:'party',ownRole:'mid',summary:summary(usage({Ahri:500})),mass:.85};
 }
-test('exact public RiotID and unambiguous role retain member ownership; equal room mass ignores500 versus50 history lengths',()=>{
+test('local member confirmation retains role ownership and room weighting stays equal despite five hundred versus fifty games',()=>{
  const f=binding(),result=roomFamiliarityContext(f);assert.deepEqual(Object.keys(result.familiarityByRole).sort(),['mid','support']);assert.deepEqual(result.familiarityByRole.support.usage.counts,{Lulu:10,Nami:40});assert.equal(result.roomFamiliarity.length,2);
  const weights=roomChampionUsageWeights(['Ahri','Nami','Lulu','Ashe'],result.roomFamiliarity);assert.ok(Math.abs(weights.Ahri-(.85+.15/2)/2)<1e-9);
  const counts={Nami:400,Lulu:100};f.room.members[1].share.championUsage=usage(counts);assert.deepEqual(roomChampionUsageWeights(['Ahri','Nami','Lulu','Ashe'],roomFamiliarityContext(f).roomFamiliarity),weights);
  assert.notEqual(recommendationKey({slots:f.slots,...result}),recommendationKey({slots:f.slots,...roomFamiliarityContext({...f,room:{mode:'idle'}})}));
 });
-test('different tags, missing or hidden proof, duplicated identities and conflicting positions never bind another profile',()=>{
- for(const mutate of [f=>f.room.members[1].nick='阿青#TW2',f=>delete f.client.party.members[1].publicRiotId,f=>f.client.session.myTeam[1].nameVisibilityType='HIDDEN',f=>f.room.members.push({...f.room.members[1]}),f=>f.client.party.members.push({...f.client.party.members[1]}),f=>f.room.members[1].share.pick.role='mid',f=>f.room.members[1].online=false,f=>f.room.link='reconnecting',f=>f.client.party.status='unknown']){
+test('unconfirmed, stale and conflicting member bindings never assign another profile',()=>{
+ for(const mutate of [f=>{f.room.members[1].nick='阿青#CN1';f.room.memberBindings=[];},f=>f.room.memberBindingGameId='102',f=>f.client.session.myTeam[1].nameVisibilityType='HIDDEN',f=>f.room.members.push({...f.room.members[1]}),f=>f.client.party.members.push({...f.client.party.members[1]}),f=>f.room.members[1].share.pick.role='mid',f=>f.room.members[1].online=false,f=>f.room.link='reconnecting',f=>f.client.party.status='unknown',f=>f.room.memberBindings[0].cellId=0]){
   const f=binding();mutate(f);assert.equal(roomFamiliarityContext(f).familiarityByRole.support,undefined);
  }
  const f=binding(),before=structuredClone(f);roomFamiliarityContext(f);assert.deepEqual(f,before,'preferences cannot create or mutate real client bindings');
@@ -52,7 +53,7 @@ test('different tags, missing or hidden proof, duplicated identities and conflic
 
 test('a local lane remains reserved before any own history is available, while another peer lane can still contribute',()=>{
  for(const status of ['loading','ready','partial']){
-  const f=binding();f.client.phase='Lobby';delete f.client.session;f.client.party.status='lobby';f.slots=createSlots();f.summary={status,session:'a'.repeat(32),usage:{sampled:0,counts:{}}};f.room.members[1].share={intent:{role:'mid',champion:null},championUsage:usage({Ahri:500})};
+  const f=binding();delete f.client.session.myTeam[1].assignedPosition;f.slots=createSlots();f.summary={status,session:'a'.repeat(32),usage:{sampled:0,counts:{}}};f.room.members[1].share={intent:{role:'mid',champion:null},championUsage:usage({Ahri:500})};
   assert.equal(roomFamiliarityContext(f).familiarityByRole.mid,undefined,'A peer must never fill the missing local profile');f.room.members[1].share.intent.role='support';assert.ok(roomFamiliarityContext(f).familiarityByRole.support);
  }
 });
@@ -74,7 +75,7 @@ test('case and NFKC nickname aliases cannot bind one public player to two provis
 test('unavailable own history retry cycles do not change room recommendation inputs or restart the actual app worker',async()=>{
  const source=fs.readFileSync(new URL('../src/app.mjs',import.meta.url),'utf8'),extract=(a,b)=>source.slice(source.indexOf(a),source.indexOf(b,source.indexOf(a))),f=binding();
  let cancelled=0,queued=0;f.summary={revision:1,status:'error',session:'a'.repeat(32),usage:{sampled:0,counts:{}}};
- const context=vm.createContext({data:{},client:f.client,room:f.room,championUsage:f.summary,saved:{preferences:{familiarityMass:.85}},history:{observeClient(){}},windowLayout:{docked:false},route:'draft',recommendationKey,recommendationRunner:null,recommendationSearchActive:false,communityAfter:'',
+ const context=vm.createContext({data:{},client:f.client,room:f.room,championUsage:f.summary,saved:{preferences:{familiarityMass:.85}},history:{observeClient(){}},ongoing:{observeClient(){}},windowLayout:{docked:false},route:'draft',recommendationKey,recommendationRunner:null,recommendationSearchActive:false,communityAfter:'',
   results:[{id:'existing'}],offset:0,generating:true,recommendationRun:0,autoRecommendationKey:'existing',activeRecommendation:{cancel(){cancelled++;}},cancelRecommendationReveal(){},clearTimeout,markResultStale(){},render(){},queueCompanionRecommendation(){queued++;},
   recommendationInput(){return {slots:f.slots,...roomFamiliarityContext({...f,summary:context.championUsage})};}});
  vm.runInContext(extract('function acceptChampionUsage(','const historyTooltips=')+source.split('\n').find(line=>line.startsWith('function cancelRecommendation(')),context);

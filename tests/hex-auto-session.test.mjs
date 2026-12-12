@@ -68,3 +68,18 @@ test('reset drops a previous game’s offers and cursor pick when the next game 
  assert.equal(session.onDetection({visible:false,foreground:true,now:1200}).action,'noop');
  assert.equal(session.onDetection({visible:true,slots,foreground:true,now:1300}).action,'show');
 });
+
+test('RB-04 observes a round close only after consecutive foreground negative frames across a pause',()=>{
+ const session=createHexAutoSession();
+ const slots=[{id:1156},{id:1030}];
+ assert.equal(session.onDetection({visible:true,slots:[]}).action,'noop');
+ assert.equal(session.onDetection({visible:true,slots}).action,'show');
+ assert.equal(session.onDetection({visible:false}).action,'noop');
+ assert.deepEqual(session.onDetection({foreground:false}),{action:'hide',reason:'background'});
+ assert.equal(session.onDetection({visible:false}).action,'noop');
+ assert.equal(session.onDetection({visible:true,slots:[{id:1048},{id:1030}]}).action,'show');
+ assert.equal(session.onDetection({visible:false}).action,'noop');
+ assert.equal(session.onDetection({visible:false}).action,'noop');
+ assert.deepEqual(session.onDetection({visible:false}),{action:'hide',reason:'closed'});
+ assert.equal(session.onDetection({visible:true,slots}).action,'show');
+});

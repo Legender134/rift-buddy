@@ -31,7 +31,7 @@ test('public declared picks replace prospective recommendations in their own lan
  assert.equal(corrected[0].champion,null);assert.equal(corrected[1].champion,'Rengar');assert.equal(corrected[1].manualPosition,undefined);
 });
 test('five public picks always enter the board, inferred conflicts remain movable and public changes remain fixed',()=>{
- const heroes=['Lux','Ahri','Ashe','Jhin','Nami'],session={localPlayerCellId:0,myTeam:heroes.map((id,cellId)=>({cellId,championId:key(id),assignedPosition:''}))};
+ const heroes=['Lux','Ahri','Ashe','Jhin','Nami'],session={localPlayerCellId:0,myTeam:heroes.map((id,cellId)=>({cellId,championId:key(id),assignedPosition:'',pickState:'locked'}))};
  let result=mergeClientSession(createSlots(),session,data.champions,{roleOrder:{Lux:['mid','support'],Ahri:['mid']},autoParty:true,party:{status:'known',members:[{cellId:0,local:true},{cellId:1},{cellId:2}]}});
  assert.deepEqual(result.unassigned,[]);assert.deepEqual(result.slots.map(s=>s.champion).sort(),[...heroes].sort());assert.ok(result.slots.every(s=>s.locked));assert.equal(result.slots.filter(s=>s.party).length,3);
  const from=result.slots.find(s=>s.clientCellId===0).role,to=result.slots.find(s=>s.clientCellId===4).role;
@@ -84,7 +84,7 @@ test('selected group members use champion role evidence while manual and locked 
  assert.deepEqual(chosen.slots.filter(s=>s.party).map(s=>s.role),['bottom','support']);
  assert.equal(chosen.slots.find(s=>s.role==='top').champion,null);assert.equal(chosen.unassigned[0].champion,'Lux');
  const protectedSlots=slots.map(s=>s.role==='mid'?{...s,champion:'Ahri',locked:true,manualPosition:true,clientCellId:2}:s.role==='support'?{...s,champion:'Nami',locked:true}:s);
- const protectedSession={...session,myTeam:[...session.myTeam,{cellId:2,championId:key('Ahri'),assignedPosition:'MIDDLE'}]};
+ const protectedSession={...session,myTeam:[...session.myTeam,{cellId:2,championId:key('Ahri'),assignedPosition:'MIDDLE',pickState:'locked'}]};
  const protectedResult=mergeClientSession(protectedSlots,protectedSession,data.champions,{autoArrange:false,autoParty:true,party});
  assert.deepEqual(protectedResult.slots.find(s=>s.role==='mid'),{...protectedSlots.find(s=>s.role==='mid'),party:false});
  assert.deepEqual(protectedResult.slots.find(s=>s.role==='support'),{...protectedSlots.find(s=>s.role==='support'),party:true});

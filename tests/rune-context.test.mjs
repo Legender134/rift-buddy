@@ -33,5 +33,8 @@ test('an already stale click or failed final phase read cannot mutate pages',asy
 });
 test('unchanged context selects verified content while a post-dispatch change reports partial save',async()=>{
  const client=mock();const result=await writeRunePage({page,context:runeWriteContext(initial),trees:data.runes},client);assert.equal(result.pageId,12);assert.equal(client.pages().find(p=>p.id===12).current,true);
- const late=mock({afterWrite:true,change:c=>c.session.myTeam[0].championId=99});await assert.rejects(writeRunePage({page,context:runeWriteContext(initial),trees:data.runes},late),/已保存.*对象.*尚未选用/);assert.equal(late.calls.filter(c=>c.method!=='GET').length,1);assert.equal(late.pages().find(p=>p.id===12).current,false);
+ const late=mock({afterWrite:true,change:c=>c.session.myTeam[0].championId=99});
+ const partial=await writeRunePage({page,context:runeWriteContext(initial),trees:data.runes},late);
+ assert.equal(partial.complete,false);assert.equal(partial.savedPageId,12);assert.equal(partial.selected,false);assert.equal(partial.preparationAbort,true);assert.match(partial.message,/已保存.*对象.*尚未选用/);
+ assert.equal(late.calls.filter(c=>c.method!=='GET').length,1);assert.equal(late.pages().find(p=>p.id===12).current,false);
 });

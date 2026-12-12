@@ -1,6 +1,7 @@
 import {isCurrentHexData,isReadableHexData} from './hex-data-current.mjs';
 import {hexDraftProfile,HEX_DRAFT_TRAITS as traits} from './hex-draft-profiles.mjs';
 import {pickEligibilityContext,normalizeChampionIds} from './pick-eligibility.mjs';
+import {unavailableDraftKeys} from './ranked-draft.mjs';
 
 // Compare only the public bench against the current team. No lane assignment,
 // Rift combination catalogue, imagined rerolls or unobserved augment effects.
@@ -15,7 +16,8 @@ export function hexDraft({data,client}){
   return Object.fromEntries(traits.map(([key])=>[key,{count:selected.filter(p=>p?.traits[key]===true).length,uncertain:selected.filter(p=>p?.traits[key]===null).length}]));
  },current=reviewed?coverage(team):{},benchKnown=!!session?.bench&&Array.isArray(session.bench.championIds),occupied=new Set(known.map(p=>p.hero.key));
  const read=client?.eligibility,age=Date.now()-Date.parse(read?.receivedAt),fresh=!!session&&read?.context===pickEligibilityContext(session)&&read.localPlayerCellId===session.localPlayerCellId&&age>=-5000&&age<=15000,pickable=fresh?normalizeChampionIds(read.pickable):null,disabled=fresh?normalizeChampionIds(read.disabled):null;
- const ids=benchKnown&&own?[...new Set(session.bench.championIds)].slice(0,50):[],candidates=ids.map(id=>lookup.get(id)).filter(c=>c&&!occupied.has(c.key)&&(pickable===null||pickable.includes(c.key))&&!disabled?.includes(c.key)).map(hero=>{
+ const {bans,enemy}=unavailableDraftKeys(session),unavailable=new Set([...(disabled||[]),...bans,...enemy]);
+ const ids=benchKnown&&own?[...new Set(session.bench.championIds)].slice(0,50):[],candidates=ids.map(id=>lookup.get(id)).filter(c=>c&&!occupied.has(c.key)&&(pickable===null||pickable.includes(c.key))&&!unavailable.has(c.key)).map(hero=>{
   const lineup=team.map(p=>p.self?{...p,hero}:p),sourcePending=!reviewed||!heroCurrent(hero),complete=!sourcePending&&!!own?.hero&&known.length===5,after=complete?coverage(lineup):{},compared=complete?traits.filter(([key])=>!current[key].uncertain&&!after[key].uncertain):[],comparable=compared.length>0,pending=sourcePending||(complete&&!comparable);
   const added=compared.filter(([key])=>!current[key].count&&after[key].count>0),lost=compared.filter(([key])=>current[key].count>0&&!after[key].count);
   return {hero,lineup,added:added.map(([,label])=>'补'+label),lost:lost.map(([,label])=>'少'+label),priority:added.reduce((n,[,,weight])=>n+weight,0)-lost.reduce((n,[,,weight])=>n+weight*1.25,0),comparable,pending,evidence:getProfile(hero)?.evidence||null,removedEvidence:lost.length?{hero:own.hero,traits:getProfile(own.hero).evidence}:null};

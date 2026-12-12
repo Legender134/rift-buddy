@@ -201,3 +201,11 @@ test('isolated application profiles never sweep the real updater cache',async()=
  const options=env=>buildAppUpdateBase({app:{getVersion:()=> '2.0.0',isPackaged:false,getPath:()=>globalTemp},storeRoot:profile,env,execPath:process.execPath});
  assert.equal(options({RIFT_BUDDY_USER_DATA:profile}).tempDir,path.join(profile,'update-tmp'));assert.equal(options({}).tempDir,path.join(globalTemp,'rift-buddy-update'));assert.equal(options({RIFT_BUDDY_USER_DATA:profile,RIFT_BUDDY_UPDATE_TEMPDIR:path.join(profile,'custom')}).tempDir,path.join(profile,'custom'));
 });
+
+test('an invalid retained installer cannot reappear as ready after a failed launch or silent check',async()=>{
+ const service={pending:async()=>({version:'2.0.0'}),verify:async()=>false,install:async()=>{throw Error('invalid signature');},check:async()=>{throw Error('offline');}};
+ const f=await mainFixture({serviceOverride:service});f.ready();
+ await assert.rejects(f.handlers.get('app-update-install')(),/signature/);
+ assert.equal(f.snapshots.at(-1).phase,'error');
+ f.ready();await f.handlers.get('app-update-check')(true);assert.notEqual(f.snapshots.at(-1).phase,'ready');
+});

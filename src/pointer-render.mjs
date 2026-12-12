@@ -1,11 +1,16 @@
 // A status/recommendation arriving between pointerdown and click must not
 // replace the button under the player. This delays painting, never the action.
 export function holdRenderDuringPointer({document,root,render,selector='button[data-action="build"][data-id],button[data-action="companion-preview"][data-id],button[data-action="room-ballot-hero"],button[data-action="room-vote"],button[data-action="hex-quick-pick"],button[data-action="configuration-switch"],.game-display-notice button,[data-drag-role],[data-drag-cell],#familiarity-mass',compositionSelector='',compositionContext=()=>null,setTimer=setTimeout,clearTimer=clearTimeout}){
- let pressed=null,composing=null,composingScope=null,pending=false,timer=null;
+ let pressed=null,composing=null,composingScope=null,compositionTimer=null,pending=false,timer=null;
  const validComposition=()=>composing?.isConnected&&root.contains(composing)&&document.activeElement===composing&&compositionContext()===composingScope;
- const clearComposition=()=>{if(composing){composing.removeEventListener('compositionend',endComposition,true);composing.removeEventListener('blur',endComposition,true);}composing=null;composingScope=null;};
+ const clearComposition=()=>{clearTimer(compositionTimer);compositionTimer=null;if(composing){composing.removeEventListener('compositionend',endComposition,true);composing.removeEventListener('blur',endComposition,true);}composing=null;composingScope=null;};
  const flush=()=>{if(composing&&!validComposition())clearComposition();if(!pressed&&!composing&&pending){pending=false;render();}};
- const endComposition=event=>{if(!composing||event&&event.target!==composing)return;clearComposition();queueMicrotask(flush);};
+ const endComposition=event=>{
+  if(!composing||event&&event.target!==composing)return;
+  // Native IME events can run microtasks between capture and bubbling.
+  // Keep the input connected through the final commit and its input event.
+  if(compositionTimer===null)compositionTimer=setTimer(()=>{clearComposition();flush();},0);
+ };
  const release=()=>{clearTimer(timer);timer=null;pressed=null;flush();};
  const afterClick=()=>{if(!pressed)return;clearTimer(timer);timer=setTimer(release,0);};
  document.addEventListener('pointerdown',event=>{

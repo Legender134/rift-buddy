@@ -34,6 +34,7 @@ function configurationFixture(docked,choice){
   slots:[{role:'bottom',champion:'Ashe',clientCellId:1}],windowLayout:{docked},companionTab:'plan',
   companionPreview:structuredClone(previous),buildView:docked?null:{...structuredClone(previous),quickConfiguration:true,build:{}},overlay:{contains:()=>!docked},
   lastTaskSelection:null,clientPreparing:false,runeApplying:false,itemSetPending:'',clickedHeroPreparation:null,
+  pendingBuildSourceEpoch:null,activeCreativePlan:null,clientPreparationPlan:(_data,{selection})=>({fingerprint:JSON.stringify(selection)}),
   api:{prepareSelection:async value=>{hovered.push(value);return {complete:true,steps:{hover:{status:'done'}}};}},sync:async()=>{},
   toast:(...args)=>notices.push(args),
   closeOverlay(){drawerOpen=false;context.buildView=null;},showBuild(id,role,mode,selection){drawerOpen=true;context.buildView={id,role,mode,...selection};},render(){},renderBuild(){},
@@ -162,4 +163,48 @@ test('the actual main drawer renderer defers work while its configuration button
  assert.equal(built,0,'The production drawer renderer must consult its pointer gate before replacing controls');
  f.emit('click');try{f.flush();}catch(error){if(error.message!=='drawer paint started')throw error;}
  assert.equal(built,1,'Release must repaint the deferred drawer exactly once');
+});
+
+test('RB-01 explicit reapply and switch reach the actual client dispatcher even with avatar shortcuts off',async()=>{
+ const {companionHeroAction}=await import('../src/core/companion-action.mjs');
+ const {clientPreparationKey,clientPreparationPlan}=await import('../src/client-preparation-view.mjs');
+ const {getBuild}=await import('../src/core/builds.mjs');
+ const data=JSON.parse(await fs.readFile(new URL('../data/game.json',import.meta.url),'utf8'));
+ for(const docked of [true,false])for(const id of ['current','alternative']){
+  const choice={id:'Ashe',role:'bottom',mode:'rift',loadoutId:'default'},f=configurationFixture(docked,choice),c=f.context;
+  const sent=[],champion=data.champions.find(hero=>hero.id==='Ashe'),build=getBuild(champion,'bottom',data,choice);
+  Object.assign(c,{data,champ:()=>champion,companionHeroAction,clientPreparationPlan,clientPreparationKey,activeCreativePlan:null,
+   getBuild:()=>({...build,reference:{}}),configurationChoices:()=>[{id,selection:choice,build}],
+   pendingBuildSourceEpoch:null,preparationTarget:null,preparationPendingKey:'',clientPreparationStatuses:new Map(),readOnlyPreparation:()=>false,
+   selectedClientPreparation:()=>c.clickedHeroPreparation,preparations:{revision:()=>1},preparationRevision:0,
+   persist:async()=>{},scheduleRoomPublish(){},reconcileCreativePlan(){},currentPickIntent:()=>null});
+  c.saved.preferences.clickPrepare=false;
+  c.api.prepareSelection=async value=>{sent.push(value);return {complete:false,steps:{hover:{status:'done'},runes:{status:'failed',message:'mock failure'}}};};
+  vm.runInContext(extract('function memberHeroAction(','let riftHeroClickRevision=')+extract('async function useClientPreparation(','async function useHexQuickSelection('),c);
+  await c.switchConfiguration({dataset:{plan:'Ashe:bottom:rift',config:id}});
+  assert.equal(sent.filter(v=>!v.preselectOnly).length,1);assert.equal(sent.at(-1).intent,'configure');
+  assert(sent.at(-1).page);assert.equal([...c.clientPreparationStatuses.values()][0].steps.runes.message,'mock failure');
+  assert.match(f.notices.at(-1)[0],/部分步骤未完成/);
+ }
+});
+
+test('RB-01 a local-only drawer carried into champion select cannot apply a client configuration',async()=>{
+ const f=configurationFixture(false,{id:'Ashe',role:'bottom',mode:'rift'}),c=f.context;
+ c.buildView.localReference=true;
+ c.buildSelection=()=>({id:'Ashe',role:'bottom',mode:'rift'});
+ f.finish();
+ await c.switchConfiguration({dataset:{plan:'Ashe:bottom:rift',config:'alternative'}});
+ assert.equal(f.hovered.length,0);assert.equal(f.configured.length,0);
+ assert.match(f.notices.at(-1)[0],/已保存到本机，未应用/);
+});
+
+for(const boundary of ['guide','hover'])test('RB-01 rechecks the original configuration after '+boundary+' waits',async()=>{
+ const f=configurationFixture(false,{id:'Ashe',role:'bottom',mode:'rift',runeId:'explicit'}),c=f.context;
+ const gate=Promise.withResolvers();let version='first';
+ c.clientPreparationPlan=()=>({fingerprint:version});c.selectionReviewStamp=()=>version;c.activeCreativePlan=null;
+ if(boundary==='guide')c.guideSyncChain=gate.promise;
+ else c.api.prepareSelection=async value=>{f.hovered.push(value);await gate.promise;return {steps:{hover:{status:'done'}}};};
+ const pending=c.switchConfiguration({dataset:{plan:'Ashe:bottom:rift',config:'alternative'},closest:()=>({dataset:{clientPreparationFingerprint:'first'}})});
+ await turn();version='changed';gate.resolve();f.finish();
+ await assert.rejects(pending,/变化|更新/);assert.equal(f.configured.length,0);assert.equal(f.hovered.length,boundary==='hover'?1:0);
 });

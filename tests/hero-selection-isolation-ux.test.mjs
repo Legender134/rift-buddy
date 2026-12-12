@@ -52,6 +52,7 @@ function choiceViewFixture(){
  Object.assign(f.context,{route:'draft',windowLayout:{docked:false},companionTab:'recommend',overlay:{firstElementChild:null},requestContext:'game-101',
   selectionRequestContext:()=>f.context.requestContext,champ:id=>id?{id}:null,profile:()=>({roles:['mid']}),heroClickSelection:(_data,selection)=>selection,data:{},
   companionScroll:new Map(),closeOverlay(){closed++;f.context.overlay.firstElementChild=null;},render:()=>f.paints.push('app'),showBuild:id=>builds.push(id)});
+ vm.runInContext(extract('function changeRoute(', 'let ongoingObservedPhase='),f.context);
  return {...f,builds,closed:()=>closed};
 }
 

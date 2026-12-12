@@ -123,6 +123,40 @@ function optionalFeedFixtures(){
  return {data,feeds};
 }
 
+test('all optional feeds bind the staged write to an epoch and re-read the active helper before promotion',async t=>{
+ const {createFeedObservation}=await import('../services/data-feed.mjs');
+ const signing=await feedSigningFixture(t),{data,feeds}=optionalFeedFixtures();
+ for(const feed of feeds)await t.test(feed.field,async()=>{
+  await feed.publish({...signing,data,clock:feedClock});
+  const root=await fs.mkdtemp(path.join(signing.root,'phase-')),game=structuredClone(data);
+  const lobby={connected:true,phase:'Lobby'};
+  let mode='event',updates=0,reads=0,writes=0;
+  const gate=createFeedObservation({helperActive:()=>true,readStatus:async()=>{
+   reads++;
+   return mode==='draft'?{connected:true,phase:'ChampSelect'}:lobby;
+  }});
+  const canActivate=Object.assign(()=>gate.signed(),{capture:()=>gate.capture()});
+  const sync=feed.create({root,getData:()=>game,keys:signing.keys,clock:feedClock,canActivate,
+   fetcher:signing.fetcher,onUpdate:()=>updates++,
+   write:async(file,value)=>{
+    writes++;await atomicJSON(file,value);
+    if(mode==='event'){gate.revoke();gate.observe(lobby,gate.epoch());}
+   },
+  });
+  gate.observe(lobby,gate.epoch());
+  assert.equal(await sync.check(),null);
+  assert.equal(writes,1);assert.equal(updates,0);assert.equal(reads,0);
+  assert.deepEqual(await fs.readdir(root),[]);
+  mode='draft';assert.equal(await sync.flushPending(),null);
+  assert.equal(writes,2);assert.equal(updates,0);assert.equal(reads,1);
+  assert.equal(game[feed.field],undefined);assert.deepEqual(await fs.readdir(root),[]);
+  mode='idle';gate.observe(lobby,gate.epoch());
+  assert.ok(await sync.flushPending());
+  assert.equal(writes,3);assert.equal(updates,1);assert.equal(reads,2);
+  assert.deepEqual(await fs.readdir(root),[feed.file]);
+ });
+});
+
 test('optional signed feeds defer activation at download and at disk promotion',async t=>{
  const signing=await feedSigningFixture(t);
  const {data,feeds}=optionalFeedFixtures();
@@ -627,6 +661,7 @@ test('package filters and inspection agree on server and creator modules for bot
  for(const file of ['abilities-feed.mjs','client-helper.mjs','community-radar-feed.mjs','live-client.mjs']){
   assert.equal(isExcludedServiceFile('services/'+file),false);
  }
+ for(const name of ['services/champion-usage.json','src/core/CHAMPION-USAGE.JSON','data/champion-usage.json'])assert.ok(isExcludedServiceFile(name));
  const packaging=await sourceText('scripts/package.mjs');
  assert.match(packaging,/ignore:\[[^\]]*excludedServicePattern/);
  assert.match(packaging,/filter:source=>!isExcludedServiceFile\(path.relative\(root,source\)\)/);
@@ -675,6 +710,12 @@ test('package inspection rejects excluded files and leaking scripts in a real AS
  await fs.writeFile(path.join(appRoot,'package.json'),'{}');
  for(const [name,value] of [['game',{champions:[]}],['builds',{entries:{}}],['hex-builds',{entries:{}}]]){
   await fs.writeFile(path.join(appRoot,'data',name+'.json'),JSON.stringify(value));
+ }
+ for(const [dir,name] of [[path.join(appRoot,'data'),'champion-usage.json'],[resources,'CHAMPION-USAGE.JSON']]){
+  const cache=path.join(dir,name);
+  await fs.writeFile(cache,'{}');await asar.createPackage(appRoot,archive);
+  const checked=run();assert.equal(checked.status,1);assert.match(checked.stderr,/champion-usage/i);
+  await fs.unlink(cache);
  }
  const excluded=path.join(appRoot,'services','server-fixture-collector.mjs');
  await fs.writeFile(excluded,'export {};');

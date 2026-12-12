@@ -98,7 +98,7 @@ test('painted owner zero remains a live identity while blank owners stay unbound
  }
 });
 
-function compositionFixture({tag='INPUT',type=null,inside=true,enabled=true}={}){
+function compositionFixture({tag='INPUT',type=null,inside=true,enabled=true,detachOnPaint=false}={}){
  const listeners=new Map(),windowListeners=new Map(),timers=new Map();let serial=0,paints=0,actions=0,lastPaintValue;
  // Interpret the actual binding's simple CSS selectors, including type presence
  // and :not; unsupported syntax fails instead of silently matching a known ID.
@@ -112,16 +112,23 @@ function compositionFixture({tag='INPUT',type=null,inside=true,enabled=true}={})
  });
  const makeNode=(nodeTag,attrs={})=>{const events=new Map();return {tagName:nodeTag,attrs,isConnected:true,disabled:false,value:'',closest(selector){return matches(this,selector)?this:null;},addEventListener:(name,fn)=>events.set(name,fn),removeEventListener:(name,fn)=>{if(events.get(name)===fn)events.delete(name);},direct(name){events.get(name)?.({target:this});},focus(){assert.fail('The paint gate must not focus controls');}};};
  const input=makeNode(tag,type===null?{}:{type}),next=makeNode('INPUT',{type:'text'}),hero=makeNode('BUTTON',{'data-action':'build','data-id':'Lux'});
- const document={activeElement:input,addEventListener:(name,fn)=>{const list=listeners.get(name)||[];list.push(fn);listeners.set(name,list);},defaultView:{addEventListener:(name,fn)=>windowListeners.set(name,fn),focus(){assert.fail('The paint gate must not activate its window');}}};
- const app={contains:node=>inside&&[input,next,hero].includes(node)},state={route:'builds',windowLayout:{docked:false}},options={document,root:app,render:()=>{paints++;lastPaintValue=input.value;},setTimer:fn=>{timers.set(++serial,fn);return serial;},clearTimer:key=>timers.delete(key)};
+ const document={activeElement:input,addEventListener:(name,fn,capture=false)=>{const list=listeners.get(name)||[];list.push({fn,capture});listeners.set(name,list);},defaultView:{addEventListener:(name,fn)=>windowListeners.set(name,fn),focus(){assert.fail('The paint gate must not activate its window');}}};
+ const app={contains:node=>inside&&[input,next,hero].includes(node)},state={route:'builds',windowLayout:{docked:false}},options={document,root:app,render:()=>{paints++;lastPaintValue=input.value;if(detachOnPaint)input.isConnected=false;},setTimer:fn=>{timers.set(++serial,fn);return serial;},clearTimer:key=>timers.delete(key)};
  const binding=appSource.match(/const renderInteraction=holdRenderDuringPointer\([^\n]+/)[0];
  const context={...state,document,app,render:options.render,holdRenderDuringPointer:captured=>holdRenderDuringPointer({...captured,setTimer:options.setTimer,clearTimer:options.clearTimer})};
  const gate=enabled?vm.runInNewContext(binding+'\nrenderInteraction',context):holdRenderDuringPointer(options);
- const emit=(name,target=input)=>{for(const fn of listeners.get(name)||[])fn({target,button:0,isPrimary:true});};
- return {gate,input,next,hero,document,state:context,emit,start(node=input){document.activeElement=node;emit('compositionstart',node);},windowBlur(){windowListeners.get('blur')?.();},flush(){const due=[...timers.values()];timers.clear();due.forEach(fn=>fn());},click(){emit('click',hero);actions++;},get paints(){return paints;},get actions(){return actions;},get lastPaintValue(){return lastPaintValue;}};
+ const emit=(name,target=input,properties={})=>{for(const {fn} of listeners.get(name)||[])fn({type:name,target,button:0,isPrimary:true,...properties});};
+ // Native event dispatch can run microtasks after each individual listener.
+ async function endWithCheckpoints(){
+  const event={type:'compositionend',target:input},handlers=listeners.get(event.type);
+  for(const {fn,capture} of handlers)if(capture){fn(event);await Promise.resolve();}
+  input.direct(event.type);await Promise.resolve();
+  for(const {fn,capture} of handlers)if(!capture){fn(event);await Promise.resolve();}
+ }
+ return {gate,input,next,hero,document,state:context,emit,endWithCheckpoints,start(node=input){document.activeElement=node;emit('compositionstart',node);},windowBlur(){windowListeners.get('blur')?.();},flush(){const due=[...timers.values()];timers.clear();due.forEach(fn=>fn());},click(){emit('click',hero);actions++;},get paints(){return paints;},get actions(){return actions;},get lastPaintValue(){return lastPaintValue;}};
 }
 for(const [name,options] of [['default input',{}],['text',{type:'text'}],['search',{type:'search'}],['url',{type:'url'}],['textarea',{tag:'TEXTAREA'}]])test(`the actual main binding preserves a composing ${name} until final input has run`,async()=>{
- const f=compositionFixture(options);f.start();assert.equal(f.gate.defer(),true);assert.equal(f.gate.defer(),true);f.emit('compositionend');f.input.value='你';assert.equal(f.paints,0);await Promise.resolve();assert.equal(f.paints,1);assert.equal(f.lastPaintValue,'你');assert.equal(f.gate.defer(),false);
+ const f=compositionFixture(options);f.start();assert.equal(f.gate.defer(),true);assert.equal(f.gate.defer(),true);f.emit('compositionend');f.input.value='你';assert.equal(f.paints,0);await Promise.resolve();f.flush();assert.equal(f.paints,1);assert.equal(f.lastPaintValue,'你');assert.equal(f.gate.defer(),false);
 });
 for(const type of ['number','date','range','checkbox'])test(`the actual main composition selector excludes ${type} inputs`,()=>{
  const f=compositionFixture({type});f.start();assert.equal(f.gate.defer(),false);
@@ -134,7 +141,7 @@ test('composition end keeps the independently pressed hero connected until its a
  const f=compositionFixture();f.start();f.gate.defer();f.emit('pointerdown',f.hero);f.emit('compositionend');await Promise.resolve();assert.equal(f.paints,0);assert.equal(f.gate.defer(),true);f.emit('pointerup',f.hero);f.click();assert.equal(f.actions,1);assert.equal(f.paints,0);f.flush();assert.equal(f.paints,1);assert.equal(f.gate.defer(),false);
 });
 test('pointer release does not clear a still-active composition',async()=>{
- const f=compositionFixture();f.start();f.emit('pointerdown',f.hero);f.gate.defer();f.emit('pointercancel',f.hero);f.flush();assert.equal(f.paints,0);assert.equal(f.gate.defer(),true);f.emit('compositionend');await Promise.resolve();assert.equal(f.paints,1);
+ const f=compositionFixture();f.start();f.emit('pointerdown',f.hero);f.gate.defer();f.emit('pointercancel',f.hero);f.flush();assert.equal(f.paints,0);assert.equal(f.gate.defer(),true);f.emit('compositionend');await Promise.resolve();f.flush();assert.equal(f.paints,1);
 });
 for(const release of ['focusout','node-blur','window-blur'])test(`${release} releases composing state without focus calls or a stuck paint`,async()=>{
  const f=compositionFixture();f.start();f.gate.defer();if(release==='node-blur')f.input.direct('blur');else if(release==='window-blur')f.windowBlur();else {f.document.activeElement=f.hero;f.emit('focusout');}await Promise.resolve();f.flush();assert.equal(f.paints,1);assert.equal(f.gate.defer(),false);f.emit('pointerdown',f.hero);assert.equal(f.gate.defer(),true);f.click();f.flush();assert.equal(f.paints,2);
@@ -143,11 +150,36 @@ test('window blur releases composing and pressed state using the existing pointe
  const f=compositionFixture();f.start();f.emit('pointerdown',f.hero);f.gate.defer();f.windowBlur();await Promise.resolve();assert.equal(f.paints,0);f.flush();assert.equal(f.paints,1);assert.equal(f.gate.defer(),false);
 });
 test('an old node end cannot release the new composing node',async()=>{
- const f=compositionFixture();f.start();f.gate.defer();f.start(f.next);f.emit('compositionend',f.input);f.input.direct('blur');await Promise.resolve();assert.equal(f.paints,0);assert.equal(f.gate.defer(),true);f.emit('compositionend',f.next);await Promise.resolve();assert.equal(f.paints,1);
+ const f=compositionFixture();f.start();f.gate.defer();f.start(f.next);f.emit('compositionend',f.input);f.input.direct('blur');await Promise.resolve();assert.equal(f.paints,0);assert.equal(f.gate.defer(),true);f.emit('compositionend',f.next);await Promise.resolve();f.flush();assert.equal(f.paints,1);
 });
 for(const change of ['route','layout','detach','focus'])test(`${change} invalidates composing ownership on the next render request`,()=>{
  const f=compositionFixture();f.start();f.gate.defer();if(change==='route')f.state.route='hex';else if(change==='layout')f.state.windowLayout.docked=true;else if(change==='detach')f.input.isConnected=false;else f.document.activeElement=f.hero;assert.equal(f.gate.defer(),false);
 });
 test('explicit invalidation discards both activities and their pending paint',async()=>{
  const f=compositionFixture();f.start();f.emit('pointerdown',f.hero);f.gate.defer();f.gate.invalidate();f.emit('compositionend');await Promise.resolve();f.flush();assert.equal(f.paints,0);assert.equal(f.gate.defer(),false);
+});
+for(const checkpoints of [false,true])test('actual history partial updates preserve composing input through a detail response'+(checkpoints?' with native event checkpoints':''),async()=>{
+ const f=compositionFixture({type:'search',detachOnPaint:checkpoints}),writes=[];let query='';
+ const tab={id:2,ticket:0,details:{7:{open:true,get rawStatsQuery(){return query;},set rawStatsQuery(value){query=value;writes.push(value);}}}};
+ const input=f.input;input.dataset={historyChart:'7',chartField:'rawStatsQuery'};
+ const fieldClosest=input.closest.bind(input);input.closest=selector=>selector==='[data-history-tab]'?{dataset:{historyTab:'2'}}:selector==='[data-history-match]'?{dataset:{historyMatch:'7'}}:fieldClosest(selector);
+ f.state.route='history';f.state.history={current:()=>tab,state:{tabs:[tab],current:tab.id}};
+ let patches=0;const context=Object.assign(f.state,{renderInteraction:f.gate,data:{},vueRoutes:{update(){patches++;input.isConnected=false;return true;}},privateHistoryState:state=>state,publishHistoryHover(){},currentHistoryCards(){},historyTooltips:{close(){}}});
+ const update=appSource.slice(appSource.indexOf('function updateHistoryCards('),appSource.indexOf('let historySearchResults'));
+ vm.runInContext(update,context);
+ const binding=appSource.slice(appSource.indexOf('const historyTableCompositions'),appSource.indexOf("document.addEventListener('change',event=>{const tab=history.current(),field=event.target.dataset.historyPage;"));
+ vm.runInContext(binding,context);
+ vm.runInContext(appSource.split('\n').find(line=>line.includes('event.target.dataset.historyChart&&tab')),context);
+ f.start();input.value='shang hai';f.emit('input',input,{isComposing:true});
+ assert.notEqual(context.updateHistoryCards(),false,'deferred local paints never fall back to a full repaint');
+ assert.ok(input.isConnected);assert.equal(patches,0);assert.deepEqual(writes,[]);
+ input.value='伤害';
+ if(checkpoints)await f.endWithCheckpoints();else f.emit('compositionend');
+ assert.deepEqual(writes,['伤害'],'the final value must commit during bubbling before a deferred paint replaces the input');
+ f.emit('input');f.emit('change');
+ assert.deepEqual(writes,['伤害']);assert.ok(input.isConnected);assert.equal(patches,0);
+ await Promise.resolve();f.flush();assert.equal(f.paints,1);assert.equal(f.lastPaintValue,'伤害');
+ if(checkpoints){assert.equal(input.isConnected,false);return;}
+ f.start();input.value='旧标签的输入';tab.ticket++;f.emit('compositionend');
+ assert.deepEqual(writes,['伤害'],'a cancelled composition does not write into a newer query');
 });

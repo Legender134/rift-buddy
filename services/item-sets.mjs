@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import {discoverClient,lcuRequest} from './lcu.mjs';
 import {itemSetTitlePrefix,validateItemSet} from '../src/core/item-sets.mjs';
 import {installedGameDirectory,localDirectory as directory,samePath} from './game-installation.mjs';
+import {createItemSetOwnership} from './item-set-ownership.mjs';
 let pending=Promise.resolve();
 async function recommendedDirectory(installDir,champion,io){
  const game=await installedGameDirectory(installDir,io);
@@ -17,13 +18,17 @@ async function recommendedDirectory(installDir,champion,io){
  }
  return {target,game};
 }
-async function existingFile(filename,champion,io){
- let stat;try{stat=await io.lstat(filename);}catch(error){if(error.code==='ENOENT')return null;throw error;}
- if(!stat.isFile()||stat.isSymbolicLink()||stat.size>50000)throw Error('同名文件不属于可更新的装备集，已保留原文件；请使用导出 JSON');
- const content=await io.readFile(filename);
- if(!ownedSet(content,path.basename(filename),champion))throw Error('同名文件未能确认为开黑搭子装备集，已保留原文件；请使用导出 JSON');
- return content.toString('utf8');
+function preserveCollision(){
+ return Error('同名装备集没有匹配的本机写入记录或内容已变化，已保留原文件；请使用导出 JSON');
 }
+async function existingFile(filename,io){
+ let stat;try{stat=await io.lstat(filename);}catch(error){if(error.code==='ENOENT')return null;throw error;}
+ if(!stat.isFile()||stat.isSymbolicLink()||stat.size>50000)throw preserveCollision();
+ const content=await io.readFile(filename);
+ if(content.length>50000)throw preserveCollision();
+ return content;
+}
+const sameBytes=(a,b)=>a===null?b===null:b!==null&&a.equals(b);
 const ownedSetName=/^rift-buddy-([1-9]\d*)-(top|jungle|mid|bottom|support)-(rift|hex)\.json$/;
 function ownedSet(content,name,champion){
  const match=ownedSetName.exec(name);
@@ -34,56 +39,44 @@ function ownedSet(content,name,champion){
   ['custom','global'].includes(value.type)&&['any',map===11?'SR':'HA'].includes(value.map)&&value.mode==='any'&&
   JSON.stringify(value.associatedChampions)===JSON.stringify([champion.key])&&JSON.stringify(value.associatedMaps)===JSON.stringify([map])&&Array.isArray(value.blocks)&&value.blocks.length>0;
 }
-// Only discovery overlaps. Yield in directory order so each unlink still
-// rechecks the replacement and candidate before the next deletion starts.
-async function* listRecommendedFolders(folders,selectedPath,io){
- for(let offset=0;offset<folders.length;offset+=8){
-  const batch=folders.slice(offset,offset+8);
-  const listings=await Promise.all(batch.map(async entry=>{
-   try{
-    await directory(entry.folder,io);
-    const entries=await io.readdir(entry.folder,{withFileTypes:true});
-    const files=entries.filter(file=>file.isFile()&&!file.isSymbolicLink()&&ownedSetName.test(file.name)&&!samePath(path.join(entry.folder,file.name),selectedPath));
-    return {...entry,files};
-   }catch(error){return {...entry,error};}
-  }));
-  yield* listings;
- }
-}
-async function removeOlderOwnedSets({game,selectedPath,selectedContent,data,io,beforeCommit,legacyPath,legacyContent}){
- const champions=new Map(data.champions.map(champion=>[String(champion.key),champion])),config=path.join(game,'Config'),root=path.join(config,'Champions');
- await directory(root,io);
- const subfolders=await io.readdir(root,{withFileTypes:true});
- const knownFolders=new Set(data.champions.map(champion=>champion.id));
- const folders=[{name:null,folder:path.join(config,'Global','Recommended')},...subfolders.filter(entry=>entry.isDirectory()&&!entry.isSymbolicLink()&&knownFolders.has(entry.name)).map(entry=>({name:entry.name,folder:path.join(root,entry.name,'Recommended')}))];
+async function removeOlderOwnedSets({game,selectedPath,selectedContent,data,io,beforeCommit,legacyPath,ownership,entries}){
+ const champions=new Map(data.champions.map(champion=>[String(champion.key),champion]));
+ const config=path.join(game,'Config'),globalFolder=path.join(config,'Global','Recommended');
  let removed=0,incomplete=false,legacyMigrated=false;
- // The replacement is already verified. Check context once before the
- // filesystem-only sweep rather than pausing on a client read per old file.
  if(beforeCommit)await beforeCommit();
- for await(const {name,folder,files,error} of listRecommendedFolders(folders,selectedPath,io)){
-  if(error){if(error.code!=='ENOENT')incomplete=true;continue;}
-  if(!files.length)continue;
-  // A listed folder may have been replaced while an earlier folder was processed.
-  try{await directory(folder,io);}catch(error){if(error.code!=='ENOENT')incomplete=true;continue;}
-  for(const file of files){
-   const filename=path.join(folder,file.name);
-   let content;
-   try{const stat=await io.lstat(filename);if(!stat.isFile()||stat.isSymbolicLink()||stat.size>50000)continue;content=await io.readFile(filename);}
-   catch(error){if(error.code!=='ENOENT')incomplete=true;continue;}
-   const champion=champions.get(ownedSetName.exec(file.name)?.[1]);
-   if(name&&name!==champion?.id||!ownedSet(content,file.name,champion))continue;
-   const isLegacy=samePath(filename,legacyPath);
-   if(isLegacy&&legacyContent!==null&&content.toString('utf8')!==legacyContent){incomplete=true;continue;}
+ const currentRecords=await ownership.read();
+ if(!currentRecords)return {removed,incomplete:true,legacyMigrated};
+ // Only examine recorded paths with valid game scopes. A name or a matching
+ // UID, on its own, never grants ownership.
+ const candidates=entries.flatMap(({game:scope,filename:recorded,uid})=>{
+  if(!samePath(scope,game)||samePath(recorded,selectedPath))return [];
+  const basename=uid+'.json',champion=champions.get(ownedSetName.exec(basename)?.[1]);
+  if(!champion)return [];
+  const ownFolder=path.join(config,'Champions',champion.id,'Recommended');
+  const filename=[globalFolder,ownFolder].map(folder=>path.join(folder,basename)).find(candidate=>samePath(recorded,candidate));
+  return filename?[{filename,folder:path.dirname(filename),basename,champion,uid}]:[];
+ });
+ for(let offset=0;offset<candidates.length;offset+=8){
+  const batch=candidates.slice(offset,offset+8);
+  const reads=await Promise.allSettled(batch.map(async({filename,folder})=>{
+   await directory(folder,io);
+   return existingFile(filename,io);
+  }));
+  for(const [index,{filename,folder,basename,champion,uid}] of batch.entries()){
+   const read=reads[index];
+   if(read.status==='rejected'){if(read.reason?.code!=='ENOENT')incomplete=true;continue;}
+   const content=read.value;
+   if(!content)continue;
+   if(!ownedSet(content,basename,champion)||!ownership.owns(entries,game,filename,uid,content)||!ownership.owns(currentRecords,game,filename,uid,content)){incomplete=true;continue;}
    try{
-    await directory(path.dirname(selectedPath),io);const selectedStat=await io.lstat(selectedPath);
-    if(!selectedStat.isFile()||selectedStat.isSymbolicLink()||selectedStat.size!==Buffer.byteLength(selectedContent))return {removed,incomplete:true,legacyMigrated};
-    if(await io.readFile(selectedPath,'utf8')!==selectedContent)return {removed,incomplete:true,legacyMigrated};
+    await directory(path.dirname(selectedPath),io);
+    if(!sameBytes(await existingFile(selectedPath,io),selectedContent))return {removed,incomplete:true,legacyMigrated};
    }catch{return {removed,incomplete:true,legacyMigrated};}
    try{
     await directory(folder,io);
-    const stat=await io.lstat(filename);
-    if(!stat.isFile()||stat.isSymbolicLink()||stat.size!==content.length||!(await io.readFile(filename)).equals(content)){incomplete=true;continue;}
-    await io.unlink(filename);removed++;if(isLegacy)legacyMigrated=true;
+    if(!sameBytes(await existingFile(filename,io),content)){incomplete=true;continue;}
+    await io.unlink(filename);removed++;
+    if(samePath(filename,legacyPath))legacyMigrated=true;
    }catch(error){if(error.code!=='ENOENT')incomplete=true;}
   }
  }
@@ -112,7 +105,24 @@ async function preferredRank(folders,selected,io){
  }
  return rank;
 }
-async function writeItemSet({itemSet,data,installPath=''},{discover=discoverClient,request=lcuRequest,io=fs,beforeCommit}={}){
+async function assertNoDuplicateUid(folder,filename,uid,io){
+ let files;
+ try{files=await io.readdir(folder,{withFileTypes:true});}catch(error){if(error.code==='ENOENT')return;throw error;}
+ // Keep the same upper bound as the ranking scan. An oversized directory
+ // cannot provide reliable uniqueness evidence.
+ if(files.length>512)throw Error('未能确认装备集 UID 是否重复，已保留原文件；请使用导出 JSON');
+ for(const file of files){
+  if(!file.isFile()||file.isSymbolicLink()||!file.name.toLowerCase().endsWith('.json'))continue;
+  const other=path.join(folder,file.name);
+  if(samePath(other,filename))continue;
+  let content,value;
+  try{content=await existingFile(other,io);}catch(error){if(error?.code==='ENOENT')continue;throw error;}
+  if(!content)continue;
+  try{value=JSON.parse(content.toString('utf8').replace(/^\uFEFF/,''));}catch{continue;}
+  if(value?.uid===uid)throw Error('发现相同 UID 的装备集，已保留原文件；请使用导出 JSON');
+ }
+}
+async function writeItemSet({itemSet,data,installPath='',ownershipRoot},{discover=discoverClient,request=lcuRequest,io=fs,beforeCommit,ownership=createItemSetOwnership(ownershipRoot)}={}){
  const selected=validateItemSet(itemSet,data),auth=await discover(installPath);
  if(!auth?.port)throw Error('请先连接英雄联盟客户端；也可以直接导出 JSON');
  const champion=data.champions.find(c=>c.key===selected.associatedChampions[0]);let target,game;
@@ -121,30 +131,56 @@ async function writeItemSet({itemSet,data,installPath=''},{discover=discoverClie
   if(error.code)throw Error('未能确认游戏装备集目录，请使用导出 JSON');throw Error(error.message+'，请使用导出 JSON');
  }
  const filename=path.join(target,selected.uid+'.json'),task=(async()=>{
-  const legacyDirectory=path.join(game,'Config','Global','Recommended'),legacyFilename=path.join(legacyDirectory,selected.uid+'.json');let legacy=null;
-  try{await directory(legacyDirectory,io);legacy=await existingFile(legacyFilename,champion,io);}catch(error){if(error.code!=='ENOENT')throw error;}
-  const previous=await existingFile(filename,champion,io),rank=await preferredRank([target,legacyDirectory],selected,io);
-  const sortrank=Math.min(maxShopRank,Math.max(rank+1,Math.floor(Date.now()/1000)));
-  const content=JSON.stringify({...selected,sortrank},null,2),temporary=filename+'.'+process.pid+'.'+crypto.randomBytes(8).toString('hex')+'.tmp';let created=false;
-  try{
-   await io.writeFile(temporary,content,{encoding:'utf8',flag:'wx'});created=true;
-   await directory(target,io);
-   if(await existingFile(filename,champion,io)!==previous)throw Error('装备集文件在写入前发生变化，已取消本次更新；请重试或导出 JSON');
-   // A click-scoped import may have waited for directory I/O or another write.
-   // Revalidate its selection immediately before replacing the visible set.
-   if(beforeCommit)await beforeCommit();
-   await io.rename(temporary,filename);created=false;
-  }catch(error){
-   if(created)await io.unlink(temporary).catch(()=>{});
-   if(error.code==='EACCES'||error.code==='EPERM')throw Error('装备集写入被拒绝，请确认 Windows 权限后重试，或导出 JSON');
-   if(error.code)throw Error('装备集未能写入，原文件已保留；请重试或导出 JSON');throw error;
+  const legacyDirectory=path.join(game,'Config','Global','Recommended'),legacyFilename=path.join(legacyDirectory,selected.uid+'.json');
+  const readLegacy=async()=>{
+   try{await directory(legacyDirectory,io);}catch(error){if(error.code==='ENOENT')return null;throw error;}
+   await assertNoDuplicateUid(legacyDirectory,legacyFilename,selected.uid,io);
+   return existingFile(legacyFilename,io);
+  };
+  const entries=await ownership.read(),legacy=await readLegacy();
+  await assertNoDuplicateUid(target,filename,selected.uid,io);
+  const previous=await existingFile(filename,io);
+  for(const [file,bytes] of [[filename,previous],[legacyFilename,legacy]]){
+   if(bytes&&(!ownedSet(bytes,path.basename(file),champion)||!ownership.owns(entries,game,file,selected.uid,bytes)))throw preserveCollision();
   }
-  let confirmed;try{confirmed=await io.readFile(filename,'utf8');}catch{throw Error('装备集已写入，但未能读取确认；请在客户端或商店核对');}
-  if(confirmed!==content)throw Error('装备集写入后发生变化，请在客户端或商店核对');
-  if(legacy!==null){await directory(legacyDirectory,io);if(await existingFile(legacyFilename,champion,io)!==legacy)throw Error('装备集已写入，但旧版同名文件发生变化，已保留；请重新导入核对');}
-  const {removed,incomplete,legacyMigrated=false}=await removeOlderOwnedSets({game,selectedPath:filename,selectedContent:content,data,io,beforeCommit,legacyPath:legacyFilename,legacyContent:legacy}).catch(()=>({removed:0,incomplete:true}));
+  const rank=await preferredRank([target,legacyDirectory],selected,io);
+  const sortrank=Math.min(maxShopRank,Math.max(rank+1,Math.floor(Date.now()/1000)));
+  const content=Buffer.from(JSON.stringify({...selected,sortrank},null,2)),temporary=filename+'.'+process.pid+'.'+crypto.randomBytes(8).toString('hex')+'.tmp';let created=false;
+  try{
+   await io.writeFile(temporary,content,{flag:'wx'});created=true;
+   if(beforeCommit)await beforeCommit();
+   if(previous||legacy){
+    const currentRecords=await ownership.read();
+    if(previous&&!ownership.owns(currentRecords,game,filename,selected.uid,previous)||legacy&&!ownership.owns(currentRecords,game,legacyFilename,selected.uid,legacy))throw preserveCollision();
+   }
+   // Check directories and both visible names after the last awaited client
+   // guard. A new filename must be claimed without clobbering a concurrent file.
+   if(!sameBytes(await readLegacy(),legacy))throw Error('旧版同名文件在写入前发生变化，已保留；请重试或导出 JSON');
+   await directory(target,io);
+   await assertNoDuplicateUid(target,filename,selected.uid,io);
+   await directory(target,io);
+   if(!sameBytes(await existingFile(temporary,io),content)||!sameBytes(await existingFile(filename,io),previous))throw Error('装备集文件在写入前发生变化，已取消本次更新；请重试或导出 JSON');
+   if(previous){
+    await io.rename(temporary,filename);created=false;
+   }else{
+    await io.link(temporary,filename);
+   }
+  }catch(error){
+   if(error.code==='EACCES'||error.code==='EPERM')throw Error('装备集写入被拒绝，请确认 Windows 权限后重试，或导出 JSON');
+   if(error.code==='EEXIST')throw preserveCollision();
+   if(error.code)throw Error('装备集未能写入，原文件已保留；请重试或导出 JSON');throw error;
+  }finally{
+   if(created)try{await directory(target,io);await io.unlink(temporary);}catch{}
+  }
+  let confirmed;try{await directory(target,io);confirmed=await existingFile(filename,io);}catch{throw Error('装备集已写入，但未能读取确认；请在客户端或商店核对');}
+  if(!sameBytes(confirmed,content))throw Error('装备集写入后发生变化，请在客户端或商店核对');
+  const recorded=await ownership.remember(game,filename,selected.uid,confirmed);
+  if(!sameBytes(await readLegacy(),legacy))throw Error('装备集已写入，但旧版同名文件发生变化，已保留；请重新导入核对');
+  const {removed,incomplete,legacyMigrated=false}=recorded&&entries?
+   await removeOlderOwnedSets({game,selectedPath:filename,selectedContent:confirmed,data,io,beforeCommit,legacyPath:legacyFilename,ownership,entries}).catch(()=>({removed:0,incomplete:true})):
+   {removed:0,incomplete:true};
   if(beforeCommit)try{await beforeCommit();}catch(error){throw Error('装备集已写入，但选人已变化，请在客户端核对。'+error.message);}
-  return {uid:selected.uid,title:selected.title,replaced:previous!==null||legacy!==null,confirmation:'disk',preferred:rank<maxShopRank,legacyMigrated,removedOwnedSets:removed,...(incomplete?{cleanupIncomplete:true}:{})};
+  return {uid:selected.uid,title:selected.title,replaced:previous!==null||legacy!==null,confirmation:'disk',preferred:rank<maxShopRank,legacyMigrated,removedOwnedSets:removed,...(incomplete?{cleanupIncomplete:true}:{}),...(!recorded?{ownershipUnrecorded:true}:{})};
  })().catch(error=>{
   if(error.code==='EACCES'||error.code==='EPERM')throw Error('装备集写入被拒绝，请确认 Windows 权限后重试，或导出 JSON');
   if(error.code)throw Error('未能读取或更新原装备集，请重试或导出 JSON');throw error;

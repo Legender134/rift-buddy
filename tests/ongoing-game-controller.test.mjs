@@ -7,6 +7,29 @@ const member={key:'mock-public-player-1',puuid:'mock-public-player-1',name:'本�
 const roster=(key='one')=>({key,session:'account-one',phase:'lobby',queue:430,players:[member],teams:{LOBBY:[member.key]},selfPuuid:member.puuid});
 const page={handle:'handle-one',games:[],count:20,start:0,hasMore:false,player:{puuid:member.puuid}};
 
+test('a manually connected lobby loads both cards after offline startup and revokes them on disconnect',async()=>{
+ const friend={...member,key:'fixture-ally',puuid:'fixture-ally',self:false,name:'队友'};
+ const players=[member,friend],calls=[];
+ const c=createOngoingGameController({request:async(op,p)=>{
+  calls.push(op);
+  if(op==='roster')return {...roster(),players,teams:{LOBBY:players.map(p=>p.key)}};
+  if(op==='page')return {...page,player:{puuid:p.puuid}};
+  return {};
+ },analyze:()=>null,teamAnalyze:()=>null,infer:()=>[]});
+ c.observeClient({connected:false,phase:'Offline',historySession:''});
+ await c.refresh({force:true});assert.deepEqual(calls,[]);
+ c.observeClient({connected:true,phase:'Lobby',historySession:'account-one'});
+ await c.refresh({background:true});
+ assert.deepEqual(Object.keys(c.state.players).sort(),players.map(p=>p.key).sort());
+ assert.equal(calls.filter(op=>op==='page').length,2);
+ c.note(friend.key,'本次备注');
+ const before=calls.length;
+ c.observeClient({connected:false,phase:'Offline',historySession:''});
+ await c.refresh({force:true});
+ assert.equal(calls.length,before);assert.equal(c.state.roster,null);
+ assert.deepEqual(c.state.players,{});assert.deepEqual(c.state.notes,{});
+});
+
 test('parallel timeline fallbacks retain their data warning once alongside the page warning',async()=>{
  const notice='后台时间线暂不可用，已使用客户端数据；部分属性和出装事件可能缺失';
  const c=createOngoingGameController({settings:{details:4},request:async op=>op==='roster'?roster():op==='page'?{...page,notice:'部分队伍资料不完整',games:[1,2,3,4].map(id=>({id,queue:430}))}:op==='timeline'?{timeline:{frames:[]},notice}:{},analyze:()=>null,teamAnalyze:()=>null,infer:()=>[]});

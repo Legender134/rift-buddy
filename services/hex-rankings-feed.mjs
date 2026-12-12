@@ -71,21 +71,22 @@ export function createHexRankingsCache({root,getData,fetcher=fetch,clock=()=>new
    const result=verified??await fetchHexRankingsFeed(data,{fetcher,clock,keys});
    const current=()=>request.current()&&checks.get(patch)===attempt;
    if(!result||!current())return null;
+   const permit=canActivate.capture?.()||canActivate;
+   const beforePromote=permit.refresh?async()=>{if(!await permit.refresh())throw activationDeferred;}:null;
    const allowActivation=()=>{
     if(!isFresh(result.payload.publishedAt,Date.parse(clock())))throw activationExpired;
-    if(!canActivate())throw activationDeferred;
+    if(!permit())throw activationDeferred;
     return true;
    };
    try{
     allowActivation();
     const {payload,envelope}=result;
     await commitReferenceCache(filename,envelope,{
-     write,current:()=>current()&&allowActivation(),
-     commit:()=>{data.hexRankings=payload;data.hexRankingsSource='signed';},
+     write,beforePromote,current:()=>current()&&allowActivation(),
+     commit:()=>{data.hexRankings=payload;data.hexRankingsSource='signed';onUpdate(payload);},
     });
     attempt.at=Date.parse(clock());
     attempt.interval=CHECK_INTERVAL;
-    onUpdate(payload);
     return payload;
    }catch(error){
     if(error!==activationDeferred&&error!==activationExpired)throw error;

@@ -6,6 +6,7 @@ import https from 'node:https';
 import crypto from 'node:crypto';
 import {EventEmitter} from 'node:events';
 import {importItemSet} from '../services/item-sets.mjs';
+import {createItemSetOwnership,itemSetHash} from '../services/item-set-ownership.mjs';
 import {startHelper,requestHelper} from '../services/client-helper.mjs';
 import {getBuild} from '../src/core/builds.mjs';
 import {createItemSet} from '../src/core/item-sets.mjs';
@@ -16,7 +17,12 @@ async function fixture(tencent=false){
  const root=await fs.mkdtemp(path.resolve('.local/item-set-service-')),installDir=path.join(root,tencent?'LeagueClient':'League of Legends'),game=tencent?path.join(root,'Game'):installDir;
  await fs.mkdir(installDir);await fs.writeFile(path.join(installDir,'LeagueClient.exe'),'isolated test marker');if(tencent){await fs.mkdir(game);await fs.writeFile(path.join(game,'League of Legends.exe'),'isolated test marker');}
  const requests=[],deps={discover:async()=>({port:23456,password:'mock-only'}),request:async(_auth,route,method='GET')=>{requests.push({route,method});assert.equal(route,'/data-store/v1/install-dir');assert.equal(method,'GET');return installDir;}};
- const target=path.join(game,'Config','Champions','Volibear','Recommended'),write=(value=itemSet,io=fs)=>importItemSet({itemSet:value,data},{...deps,io});return {root,installDir,game,target,requests,deps,write};
+ const target=path.join(game,'Config','Champions','Volibear','Recommended');
+ const run=(value=itemSet,dependencies={})=>importItemSet({itemSet:value,data,ownershipRoot:root},{...deps,...dependencies});
+ const write=(value,io=fs)=>run(value,{io});
+ const ownership=createItemSetOwnership(root);
+ const seedOwned=async(filename,value)=>{const bytes=Buffer.from(JSON.stringify(value));await fs.writeFile(filename,bytes);assert.equal(await ownership.remember(game,filename,value.uid,bytes),true);return bytes;};
+ return {root,installDir,game,target,requests,deps,run,write,seedOwned,ownership};
 }
 
 test('Riot and Tencent layouts write one scoped set, read it back, update it atomically and preserve every other file',async()=>{
@@ -31,9 +37,9 @@ test('Riot and Tencent layouts write one scoped set, read it back, update it ato
  }
 });
 
-test('a colliding user file, a corrupt existing file or a directory is preserved and produces an export fallback',async()=>{
- for(const kind of ['user','lookalike','corrupt','directory']){
-  const f=await fixture();await fs.mkdir(f.target,{recursive:true});const filename=path.join(f.target,itemSet.uid+'.json'),content=kind==='user'?JSON.stringify({...itemSet,uid:'mine',title:'My set'}):kind==='lookalike'?JSON.stringify({...itemSet,title:`开黑搭子 · ${champion.name} · 我的自定义配装`}):'broken user content';
+test('unrecorded and colliding user files, corrupt files and directories are preserved with an export fallback',async()=>{
+ for(const kind of ['user','lookalike','unrecorded','corrupt','directory']){
+  const f=await fixture();await fs.mkdir(f.target,{recursive:true});const filename=path.join(f.target,itemSet.uid+'.json'),content=kind==='user'?JSON.stringify({...itemSet,uid:'mine',title:'My set'}):kind==='lookalike'?JSON.stringify({...itemSet,title:`开黑搭子 · ${champion.name} · 我的自定义配装`}):kind==='unrecorded'?JSON.stringify(itemSet):'broken user content';
   if(kind==='directory')await fs.mkdir(filename);else await fs.writeFile(filename,content);
   await assert.rejects(f.write(),/保留原文件/);if(kind==='directory')assert.ok((await fs.stat(filename)).isDirectory());else assert.equal(await fs.readFile(filename,'utf8'),content);
  }
@@ -49,8 +55,8 @@ test('write permission and atomic rename failures retain the old set and remove 
 
 test('a selection guard is evaluated after a preceding item-set write and preserves its committed file when the queued click expires',async()=>{
  const f=await fixture();let release,entered;const ready=new Promise(resolve=>entered=resolve),gate=new Promise(resolve=>release=resolve);let current=true,guards=0;
- const first=importItemSet({itemSet,data},{...f.deps,beforeCommit:async()=>{entered();await gate;}});await ready;
- const second=importItemSet({itemSet:{...itemSet,title:itemSet.title+' Queued'},data},{...f.deps,beforeCommit:async()=>{guards++;if(!current)throw Error('选人会话已变化');}});
+ const first=f.run(itemSet,{beforeCommit:async()=>{entered();await gate;}});await ready;
+ const second=f.run({...itemSet,title:itemSet.title+' Queued'},{beforeCommit:async()=>{guards++;if(!current)throw Error('选人会话已变化');}});
  await new Promise(resolve=>setImmediate(resolve));assert.equal(guards,0,'Second commit remains behind the first write');current=false;release();await first;await assert.rejects(second,/选人会话已变化/);assert.equal(guards,1);
  assert.deepEqual({...JSON.parse(await fs.readFile(path.join(f.target,itemSet.uid+'.json'))),sortrank:0},itemSet);assert.deepEqual(await fs.readdir(f.target),[itemSet.uid+'.json']);
 });
@@ -79,6 +85,75 @@ test('file edits concurrent with preparation cancel the replacement instead of c
  await assert.rejects(f.write({...itemSet,title:itemSet.title+' Next'},io),/发生变化/);assert.equal(await fs.readFile(filename,'utf8'),changed);
 });
 
+test('target edits during the final context check abort the update after a fresh byte comparison',async()=>{
+ const f=await fixture();await f.write();const filename=path.join(f.target,itemSet.uid+'.json');
+ const changed=Buffer.from(JSON.stringify({...itemSet,blocks:[...itemSet.blocks,{type:'我的购买顺序',items:[{id:'1001',count:1}]}]}));
+ await assert.rejects(f.run(itemSet,{beforeCommit:()=>fs.writeFile(filename,changed)}),/发生变化/);
+ assert.deepEqual(await fs.readFile(filename),changed);assert.deepEqual(await fs.readdir(f.target),[path.basename(filename)]);
+});
+
+test('new target commits never overwrite a concurrently created file',async()=>{
+ for(const when of ['guard','commit']){
+  const f=await fixture(),filename=path.join(f.target,itemSet.uid+'.json'),concurrent=Buffer.from('concurrent personal data');
+  const dependencies=when==='guard'?{beforeCommit:()=>fs.writeFile(filename,concurrent)}:{io:{...fs,link:async(source,target)=>{await fs.writeFile(target,concurrent);await fs.link(source,target);}}};
+  await assert.rejects(f.run(itemSet,dependencies),/已保留原文件|发生变化/);
+  assert.deepEqual(await fs.readFile(filename),concurrent);assert.deepEqual(await fs.readdir(f.target),[path.basename(filename)]);
+  assert.deepEqual(await f.ownership.read(),[]);
+ }
+});
+
+test('a different filename in the champion directory cannot duplicate the selected UID',async()=>{
+ for(const concurrent of [false,true]){
+  const f=await fixture();await fs.mkdir(f.target,{recursive:true});
+  const filename=path.join(f.target,'personal-set.json'),bytes=Buffer.from(JSON.stringify(itemSet));
+  if(!concurrent)await fs.writeFile(filename,bytes);
+  await assert.rejects(f.run(itemSet,concurrent?{beforeCommit:()=>fs.writeFile(filename,bytes)}:{}),/相同 UID.*保留原文件/);
+  assert.deepEqual(await fs.readFile(filename),bytes);assert.deepEqual(await fs.readdir(f.target),[path.basename(filename)]);
+ }
+});
+
+test('an oversized renamed set with the same UID blocks import in both scopes, including at the final check',async()=>{
+ for(const global of [true,false])for(const concurrent of [false,true]){
+  const f=await fixture(),folder=global?path.join(f.game,'Config','Global','Recommended'):f.target;
+  const filename=path.join(folder,'renamed.json'),bytes=Buffer.from(JSON.stringify(itemSet)+' '.repeat(50000));
+  await fs.mkdir(folder,{recursive:true});
+  if(!concurrent)await fs.writeFile(filename,bytes);
+  await assert.rejects(f.run(itemSet,concurrent?{beforeCommit:()=>fs.writeFile(filename,bytes)}:{}),/保留原文件.*导出 JSON/);
+  assert.deepEqual(await fs.readFile(filename),bytes);
+  assert.deepEqual(await fs.readdir(f.target),global?[]:['renamed.json']);
+  assert.deepEqual(await f.ownership.read(),[]);
+ }
+});
+
+test('a changed block or changed raw bytes invalidates ownership without freeing the name for reuse',async()=>{
+ for(const edit of ['blocks','raw-bytes']){
+  const f=await fixture();await f.write();const filename=path.join(f.target,itemSet.uid+'.json');
+  const before=await fs.readFile(filename),records=await f.ownership.read();
+  assert.equal(records[0].uid,itemSet.uid);assert.equal(records[0].filename,path.resolve(filename).toLowerCase());assert.equal(records[0].game,path.resolve(f.game).toLowerCase());assert.equal(records[0].sha256,itemSetHash(before));
+  const changed=edit==='blocks'?Buffer.from(JSON.stringify({...JSON.parse(before),blocks:[...itemSet.blocks,{type:'Manual',items:[{id:'1001',count:1}]}]})):Buffer.concat([before,Buffer.from('\n')]);
+  await fs.writeFile(filename,changed);
+  await assert.rejects(f.write(),/保留原文件/);assert.deepEqual(await fs.readFile(filename),changed);
+  const jungle=createItemSet(champion,getBuild(champion,'jungle',data),data),result=await f.write(jungle);
+  assert.equal(result.removedOwnedSets,0);assert.equal(result.cleanupIncomplete,true);assert.deepEqual(await fs.readFile(filename),changed);
+ }
+});
+
+test('unavailable ownership never permits adoption or cleanup',async()=>{
+ const f=await fixture();await f.write();const filename=path.join(f.target,itemSet.uid+'.json'),original=await fs.readFile(filename);
+ const index=path.join(f.root,'item-set-ownership.json');await fs.writeFile(index,'unreadable ownership');
+ await assert.rejects(f.write(),/保留原文件/);
+ const jungle=createItemSet(champion,getBuild(champion,'jungle',data),data),next=await f.write(jungle);
+ assert.equal(next.ownershipUnrecorded,true);assert.equal(next.removedOwnedSets,0);
+ assert.deepEqual(await fs.readFile(filename),original);assert.equal(await fs.readFile(index,'utf8'),'unreadable ownership');
+});
+
+test('ownership corruption during the final context check preserves an existing set',async()=>{
+ const f=await fixture();await f.write();
+ const filename=path.join(f.target,itemSet.uid+'.json'),before=await fs.readFile(filename);
+ await assert.rejects(f.run(itemSet,{beforeCommit:()=>fs.writeFile(path.join(f.root,'item-set-ownership.json'),'damaged')}),/保留原文件/);
+ assert.deepEqual(await fs.readFile(filename),before);assert.deepEqual(await fs.readdir(f.target),[path.basename(filename)]);
+});
+
 test('the latest applied role remains after older roles are cleared',async()=>{
  const f=await fixture(),jungle=createItemSet(champion,getBuild(champion,'jungle',data),data),load=async set=>JSON.parse(await fs.readFile(path.join(f.target,set.uid+'.json'),'utf8'));
  await Promise.all([f.write(),f.write(jungle)]);
@@ -90,7 +165,7 @@ test('the latest applied role remains after older roles are cleared',async()=>{
 
 test('migration verifies the new champion-scoped set before removing only its matching owned global predecessor',async()=>{
  for(const tencent of [false,true]){
-  const f=await fixture(tencent),global=path.join(f.game,'Config','Global','Recommended'),legacy={...itemSet,type:'global',map:'any',priority:false},filename=path.join(global,itemSet.uid+'.json');await fs.mkdir(global,{recursive:true});await fs.writeFile(filename,JSON.stringify(legacy));
+  const f=await fixture(tencent),global=path.join(f.game,'Config','Global','Recommended'),legacy={...itemSet,type:'global',map:'any',priority:false},filename=path.join(global,itemSet.uid+'.json');await fs.mkdir(global,{recursive:true});await f.seedOwned(filename,legacy);
   await fs.writeFile(path.join(global,'user-build.json'),'keep user build');await fs.writeFile(path.join(global,'rift-buddy-22-bottom-rift.json'),'keep another champion');
   const io={...fs,unlink:async file=>{if(file===filename){const actual=JSON.parse(await fs.readFile(path.join(f.target,itemSet.uid+'.json'),'utf8'));assert.equal(actual.type,'custom');assert.equal(actual.priority,true);assert.deepEqual(actual.blocks,itemSet.blocks);}return fs.unlink(file);}};
   const result=await f.write(legacy,io);assert.equal(result.legacyMigrated,true);assert.equal(result.replaced,true);assert.equal(result.preferred,true);await assert.rejects(fs.stat(filename),{code:'ENOENT'});
@@ -119,10 +194,10 @@ test('personal and third-party shop sets remain byte-for-byte while the imported
 test('a new import clears verified older sets across heroes and modes, preserving lookalikes',async()=>{
  const f=await fixture(),otherHero=data.champions.find(c=>c.id==='Ashe'),other=createItemSet(otherHero,getBuild(otherHero,'bottom',data),data);
  const otherFolder=path.join(f.game,'Config','Champions','Ashe','Recommended');await fs.mkdir(otherFolder,{recursive:true});
- const otherFile=path.join(otherFolder,other.uid+'.json');await fs.writeFile(otherFile,JSON.stringify(other));
+ const otherFile=path.join(otherFolder,other.uid+'.json');await f.seedOwned(otherFile,other);
  const global=path.join(f.game,'Config','Global','Recommended');await fs.mkdir(global,{recursive:true});
  const hexData={...data,hexBuilds:JSON.parse(await fs.readFile('data/hex-builds.json')).entries};
- const hex=createItemSet(champion,getBuild(champion,'top',hexData,{mode:'hex'}),hexData),globalHex=path.join(global,hex.uid+'.json');await fs.writeFile(globalHex,JSON.stringify({...hex,type:'global',map:'any'}));
+ const hex=createItemSet(champion,getBuild(champion,'top',hexData,{mode:'hex'}),hexData),globalHex=path.join(global,hex.uid+'.json');await f.seedOwned(globalHex,{...hex,type:'global',map:'any'});
  const fake=path.join(global,other.uid+'.json'),personal=JSON.stringify({...other,title:'开黑搭子 · '+otherHero.name+' · 我的配装'});await fs.writeFile(fake,personal);
  const result=await f.write();assert.equal(result.removedOwnedSets,2);assert.equal(result.cleanupIncomplete,undefined);
  await assert.rejects(fs.stat(otherFile),{code:'ENOENT'});await assert.rejects(fs.stat(globalHex),{code:'ENOENT'});assert.equal(await fs.readFile(fake,'utf8'),personal);
@@ -131,7 +206,7 @@ test('a new import clears verified older sets across heroes and modes, preservin
 test('a failed new write leaves every older set, and a cleanup failure preserves its committed replacement',async()=>{
  const f=await fixture(),jungle=createItemSet(champion,getBuild(champion,'jungle',data),data);
  await f.write(jungle);const oldFile=path.join(f.target,jungle.uid+'.json'),old=await fs.readFile(oldFile,'utf8');
- await assert.rejects(f.write(itemSet,{...fs,rename:async()=>{throw Object.assign(Error('fixture'),{code:'EIO'});}}),/原文件已保留/);
+ await assert.rejects(f.write(itemSet,{...fs,link:async()=>{throw Object.assign(Error('fixture'),{code:'EIO'});}}),/原文件已保留/);
  assert.equal(await fs.readFile(oldFile,'utf8'),old);
  const result=await f.write(itemSet,{...fs,unlink:async file=>{if(file===oldFile)throw Object.assign(Error('fixture'),{code:'EPERM'});return fs.unlink(file);}});
  assert.equal(result.cleanupIncomplete,true);assert.equal(result.removedOwnedSets,0);assert.equal(await fs.readFile(oldFile,'utf8'),old);
@@ -160,17 +235,19 @@ test('a player’s maximum priority rank is preserved and still allows importing
 });
 
 test('a foreign or malformed legacy file is preserved and cannot be silently replaced by a competing duplicate UID',async()=>{
- for(const contents of [JSON.stringify({...itemSet,title:'My personal set'}),'unreadable user JSON']){
-  const f=await fixture(),global=path.join(f.game,'Config','Global','Recommended'),filename=path.join(global,itemSet.uid+'.json');await fs.mkdir(global,{recursive:true});await fs.writeFile(filename,contents);
+ const unknown=JSON.stringify({...itemSet,type:'global',map:'any'});
+ for(const [name,contents] of [[itemSet.uid+'.json',JSON.stringify({...itemSet,title:'My personal set'})],[itemSet.uid+'.json','unreadable user JSON'],[itemSet.uid+'.json',unknown],['different-name.json',unknown]]){
+  const f=await fixture(),global=path.join(f.game,'Config','Global','Recommended'),filename=path.join(global,name);await fs.mkdir(global,{recursive:true});await fs.writeFile(filename,contents);
   await assert.rejects(f.write(),/保留原文件/);assert.equal(await fs.readFile(filename,'utf8'),contents);assert.deepEqual(await fs.readdir(f.target),[]);
  }
 });
 
 test('a changed legacy file or expired click is never deleted during migration',async()=>{
  for(const expires of [false,true]){
-  const f=await fixture(),global=path.join(f.game,'Config','Global','Recommended'),filename=path.join(global,itemSet.uid+'.json'),original=JSON.stringify({...itemSet,type:'global',map:'any'}),changed=JSON.stringify({...itemSet,title:itemSet.title+' User edit'});await fs.mkdir(global,{recursive:true});await fs.writeFile(filename,original);
-  if(expires){await assert.rejects(importItemSet({itemSet,data},{...f.deps,beforeCommit:async()=>{throw Error('选人会话已变化');}}),/选人会话已变化/);assert.equal(await fs.readFile(filename,'utf8'),original);assert.deepEqual(await fs.readdir(f.target),[]);}
-  else{const io={...fs,rename:async(...args)=>{await fs.rename(...args);await fs.writeFile(filename,changed);}};await assert.rejects(f.write(itemSet,io),/旧版同名文件发生变化/);assert.equal(await fs.readFile(filename,'utf8'),changed);}
+  const f=await fixture(),global=path.join(f.game,'Config','Global','Recommended'),filename=path.join(global,itemSet.uid+'.json'),changed=JSON.stringify({...itemSet,title:itemSet.title+' User edit'});await fs.mkdir(global,{recursive:true});
+  const original=await f.seedOwned(filename,{...itemSet,type:'global',map:'any'});
+  if(expires){await assert.rejects(f.run(itemSet,{beforeCommit:async()=>{throw Error('选人会话已变化');}}),/选人会话已变化/);assert.deepEqual(await fs.readFile(filename),original);assert.deepEqual(await fs.readdir(f.target),[]);}
+  else{const io={...fs,link:async(...args)=>{await fs.link(...args);await fs.writeFile(filename,changed);}};await assert.rejects(f.write(itemSet,io),/旧版同名文件发生变化/);assert.equal(await fs.readFile(filename,'utf8'),changed);}
  }
 });
 
@@ -199,5 +276,11 @@ test('authenticated Windows helper revalidates item sets and imports into an iso
  try{
   await assert.rejects(requestHelper(session,'importItemSet',{itemSet:{...itemSet,uid:'../../bad'}}),/格式/);assert.equal(requests.length,0);
   const result=await requestHelper(session,'importItemSet',{itemSet,filePath:'C:/Windows/forbidden'});assert.equal(result.uid,itemSet.uid);assert.equal(result.confirmation,'disk');assert.deepEqual({...JSON.parse(await fs.readFile(path.join(f.target,itemSet.uid+'.json'))),sortrank:0},itemSet);assert.deepEqual(requests,['/data-store/v1/install-dir']);
+  const filename=path.join(f.target,itemSet.uid+'.json'),afterHelper=await fs.readFile(filename);
+  assert.equal((await f.ownership.read())[0].sha256,itemSetHash(afterHelper));
+  assert.equal((await f.write({...itemSet,title:itemSet.title+' Direct'})).replaced,true);
+  await fs.writeFile(filename,Buffer.concat([await fs.readFile(filename),Buffer.from('\n')]));
+  const edited=await fs.readFile(filename);
+  await assert.rejects(requestHelper(session,'importItemSet',{itemSet}),/已保留原文件/);assert.deepEqual(await fs.readFile(filename),edited);
  }finally{https.request=original;await requestHelper(session,'shutdown');if(server.listening)server.close();}
 });

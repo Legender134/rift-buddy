@@ -1,6 +1,9 @@
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';
 import {prepareClientSelection} from '../services/client-preparation.mjs';
+import {sanitizeSession} from '../services/lcu.mjs';
 import {createHexSelectionQueue} from '../services/hex-selection-queue.mjs';
+import {hexPartyDraft} from '../src/core/hex-party-draft.mjs';
+import {hexDraftView} from '../src/hex-draft-view.mjs';
 import {runeWriteContext} from '../src/core/rune-context.mjs';
 const data=JSON.parse(fs.readFileSync(new URL('../data/game.json',import.meta.url)));
 function hexHoverFixture(){
@@ -75,6 +78,40 @@ test('Hex bench writes require fresh personal eligibility, no bans and no occupi
  for(const queue of [{id:420,gameMode:'CLASSIC'},{id:450,gameMode:'ARAM'}]){
   const f=hexHoverFixture();f.game.gameData.queue=queue;f.game.gameData.mapId=queue.id===420?11:12;
   await assert.rejects(f.run('Caitlyn'),/当前模式/);assert(!f.calls.some(c=>c.method==='POST'));
+ }
+});
+
+function enemyPick(f,completed,allowDuplicatePicks=false){
+ f.session.allowDuplicatePicks=allowDuplicatePicks;
+ f.session.theirTeam=[{cellId:5,championId:22}];
+ f.session.actions[1]=[{type:'pick',actorCellId:5,championId:22,completed}];
+}
+test('Hex board and suggested swaps exclude only confirmed non-mirror enemy picks and bans',()=>{
+ const f=hexHoverFixture();
+ for(const [completed,mirrors,banned,available] of [[false,false,false,true],[true,false,false,false],[true,true,false,true],[true,true,true,false]]){
+  enemyPick(f,completed,mirrors);
+  if(banned)f.session.actions.push([{type:'ban',actorCellId:6,championId:22,completed:true}]);
+  const client={connected:true,phase:'ChampSelect',mode:{id:'hex'},session:sanitizeSession(f.session)};
+  const model=hexPartyDraft({data,client});
+  assert.equal(model.board.find(r=>r.hero.id==='Ashe').available,available);
+  assert.equal(model.candidates.some(r=>r.hero.id==='Ashe'),available);
+  assert.equal(model.lineups.some(row=>row.members.some(p=>p.hero.id==='Ashe')),available);
+  assert.equal(/data-action="hex-quick-pick"[^>]*data-id="Ashe"/.test(hexDraftView({data,client})),available);
+ }
+});
+
+test('Hex rechecks non-mirror enemy locks before dispatch even when the bench and personal eligibility still allow the hero',async()=>{
+ for(const [completed,mirrors,lockAtDispatch,allowed] of [[true,false,false,false],[false,false,true,false],[false,false,false,true],[true,true,false,true]]){
+  const f=hexHoverFixture(),request=f.deps.request;let reads=0;
+  enemyPick(f,completed,mirrors);
+  f.deps.request=(...args)=>{
+   if(args[1]==='/lol-champ-select/v1/session'&&++reads===2&&lockAtDispatch)enemyPick(f,true);
+   return request(...args);
+  };
+  const result=await f.run('Ashe');
+  assert.deepEqual(f.calls.filter(c=>c.method!=='GET').map(c=>[c.method,c.route]),allowed?[['POST','/lol-champ-select/v1/session/bench/swap/22']]:[]);
+  assert.equal(result.complete,allowed);
+  if(!allowed)assert.match(result.steps.hover.message,/本局不可选/);
  }
 });
 

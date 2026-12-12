@@ -125,6 +125,9 @@ test('raw all-player matrix uses the union of known fields, searches labels and 
  const missing=historyDetailTableView({game:extended,rawStatsQuery:'damageDealtToEpicMonsters'},data);assert.match(missing,/史诗野怪伤害/);assert.match(missing,/未读取/);assert.doesNotMatch(missing,/<rect/);
  const negative=historyDetailTableView({game:extended,rawStatsMetric:'visionScoreAdvantageLaneOpponent',rawStatsGroup:'vision'},data);assert.match(negative,/-50%/);assert.match(negative,/data-public-stat-player="2"/);assert.doesNotMatch(negative,/width="-/);
  const noResult=historyDetailTableView({game:extended,rawStatsQuery:'<script>bad</script>'},data);assert.match(noResult,/没有匹配的公开统计字段/);assert.doesNotMatch(noResult,/<script>|undefined|NaN|Infinity/);
+ for(const [rawStatsQuery,key] of [['伤害','totalDamageDealtToChampions'],['经济','goldEarned'],['承受伤害','totalDamageTaken'],['对英雄造成的伤害','totalDamageDealtToChampions']]){
+  assert.match(historyDetailTableView({game:extended,rawStatsQuery},data),new RegExp(`data-public-stat="${key}"`));
+ }
  const statsTab=matchHistoryView(state('stats'),data);assert.match(statsTab,/history-public-matrix/);assert.match(statsTab,/全玩家详细数据/);
  assert.equal(publicStatValue(players[0],'__proto__'),null);assert.equal(publicStatValue({publicStats:{magicalDamageTaken:12}},'magicDamageTaken'),null);
 });

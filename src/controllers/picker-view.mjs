@@ -44,7 +44,7 @@ export function renderPickerView({overlay, data, picker, saved, client, champ, r
       current: champ(saved.draft?.preselection?.champion),
       canCancel: pregamePhase(client.phase) && !!saved.draft?.preselection?.champion,
       tiles: renderPickerTiles({data, picker, saved}),
-      hint: pregamePhase(client.phase) ? '进入选人后自动配好' : '点击英雄，预选并配好',
+      hint: picker.binding?.mode === 'local' ? '点击英雄，保存本机选择' : picker.binding?.mode === 'lobby' ? '点击英雄，进入选人后预选并应用配置' : '点击英雄，预选并配置',
     });
     return;
   }

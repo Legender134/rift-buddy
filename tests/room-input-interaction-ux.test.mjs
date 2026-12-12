@@ -12,10 +12,10 @@ function fixture(surface,id,{missing=false,readonly=false}={}){
  let field,saves=0;const listeners=new Map(),document={activeElement:null,getElementById:key=>key===id?field:null,addEventListener(type,handler){listeners.set(type,handler);}};
  const input=value=>({tagName:'INPUT',id,type:id==='room-pin'?'password':'text',dataset:{},value,selectionStart:3,selectionEnd:5,disabled:false,readOnly:false,isConnected:true,matches:()=>true,closest:()=>null,focus(){document.activeElement=this;},setSelectionRange(start,end){this.selectionStart=start;this.selectionEnd=end;},dispatchEvent(event){if(event.type==='change')context.onRoomChange(this);}});
  const typed=id==='room-relay-url'?'wss://edited.example/':id==='room-nick'?'Draft nickname':'482913';field=input(typed);document.activeElement=field;
- const context={document,app:{contains:node=>node===field,querySelectorAll:()=>[]},route:surface==='main'?'room':'draft',companionTab:'room',windowLayout:{docked:surface==='side'},history:{state:{current:'own'}},replacingApp:false,
+ const context={document,app:{contains:node=>node===field,querySelectorAll:()=>[]},route:surface==='main'?'room':'draft',companionTab:'room',windowLayout:{docked:surface==='side'},history:{state:{current:'own'}},historyProjection:null,replacingApp:false,
   saved:{preferences:{roomNick:'Saved nickname',relayUrl:'wss://saved.example'}},roomRelayUrl:typed,sanitizeNick,normalizeRelayUrl,Event,persist(){saves++;},
   old:{dataset:{focusScope:'same'}},focusScope:'same',client:{},clientRenderIdentity:()=>'',historyTooltips:{close(){}},ongoingTooltips:{close(){}},roomMarkup:()=>'',
-  replaceInput(){const old=field;context.onRoomChange(old);old.isConnected=false;field=missing?null:input(id==='room-nick'?context.saved.preferences.roomNick:typed);if(field){field.selectionStart=field.selectionEnd=0;if(readonly){field.value='Detected#Game';field.readOnly=true;}}document.activeElement=null;},
+  replaceInput(){const old=field;context.onRoomChange(old);old.isConnected=false;field=missing?null:input(id==='room-nick'?context.saved.preferences.roomNick:typed);if(field){field.selectionStart=field.selectionEnd=0;if(readonly){field.value='玩家';field.readOnly=true;}}document.activeElement=null;},
  };
  Object.defineProperty(context.app,'innerHTML',{set(){context.replaceInput();}});vm.createContext(context);vm.runInContext('function onRoomChange(el){'+change+'}',context);
  const draftEvents=source.split('\n').find(line=>line.startsWith("for(const type of ['focusout','keydown'])document.addEventListener")&&line.includes('restoredChangeDraft'));if(draftEvents)vm.runInContext(draftEvents,context);
@@ -28,8 +28,8 @@ for(const surface of ['main','side'])for(const id of ['room-nick','room-relay-ur
 for(const surface of ['main','side'])test(`${surface} does not recreate room fields after a successful join`,()=>{
  const f=fixture(surface,'room-nick',{missing:true});f.render();assert.equal(f.field,null);assert.equal(f.context.document.activeElement,null);assert.equal(f.saves,0);
 });
-for(const surface of ['main','side'])test(`${surface} nickname drafts never replace a newly detected readonly game name`,()=>{
- const f=fixture(surface,'room-nick',{readonly:true});f.render();assert.equal(f.field.value,'Detected#Game');assert.equal(f.saves,0);
+for(const surface of ['main','side'])test(`${surface} a readonly streamer field never restores an unmasked configuration file signature`,()=>{
+ const f=fixture(surface,'room-nick',{readonly:true});f.render();assert.equal(f.field.value,'玩家');assert.equal(f.saves,0);
 });
 for(const id of ['room-nick','room-relay-url'])test(`a connected ${id} normal change still saves the explicit edit`,()=>{
  const f=fixture('main',id);f.context.onRoomChange(f.field);assert.equal(f.saves,1);assert.equal(id==='room-nick'?f.context.saved.preferences.roomNick:f.context.saved.preferences.relayUrl,id==='room-nick'?f.typed:normalizeRelayUrl(f.typed));

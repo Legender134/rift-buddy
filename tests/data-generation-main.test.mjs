@@ -5,6 +5,10 @@ import {renameSync} from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
+import {EventEmitter} from 'node:events';
+import {createClientSync} from '../src/core/async-tasks.mjs';
+import {createLcuEventSubscriber} from '../services/lcu-events.mjs';
+import {clientSnapshot} from '../services/lcu.mjs';
 import {createRequire} from 'node:module';
 import {generateKeyPairSync,sign} from 'node:crypto';
 import {gzipSync} from 'node:zlib';
@@ -23,7 +27,7 @@ import {createAcceptedGameReader} from '../services/active-game.mjs';
 import {createDataFeedCache} from '../services/data-feed-cache.mjs';
 import {createCommunityFeedCache} from '../services/community-feed-cache.mjs';
 import {COMMUNITY_RADAR_FEED_PATH,communityRadarFeedRelease,createCommunityRadarFeedSync} from '../services/community-radar-feed.mjs';
-import {DATA_FEED_NAMES,createDataFeedActivationGate,feedHash} from '../services/data-feed.mjs';
+import {DATA_FEED_NAMES,createFeedObservation,feedHash} from '../services/data-feed.mjs';
 import {pureGameSnapshot,validateGenerationGame,generationBaseIdentity,createGenerationRecipe,projectGenerationBundle,packGenerationBundle,generationRelease} from '../services/data-generation.mjs';
 import {loadServerSeed,serverBuildJobs} from '../services/server-data-collector.mjs';
 import {createChampionUsageCollector} from '../services/champion-usage-collector.mjs';
@@ -68,7 +72,7 @@ function communityBundle(edit=()=>{}){
  return {envelope:envelope(manifest),packed,manifest};
 }
 
-async function mainFixture(t,{old=seed.game,accepted=null,guide=null,manual=null,communityAccepted=null,autoCheck=true}={}){
+async function mainFixture(t,{old=seed.game,accepted=null,guide=null,manual=null,communityAccepted=null,autoCheck=true,observationClock=()=>now}={}){
  const root=await fs.mkdtemp(path.join(os.tmpdir(),'rift-generation-main-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));
  const appRoot=path.join(root,'app'),bundleRoot=path.join(appRoot,'data'),storeRoot=path.join(root,'user'),cacheRoot=path.join(storeRoot,'data');await dataService.atomicJSON(path.join(bundleRoot,'game.json'),old);if(manual)await dataService.atomicJSON(path.join(cacheRoot,'game.json'),manual);
  let served=original,online=true,communitySource=null,radarSource=null,manualSnapshot=seed.game,imageHook=async()=>{},legacyHook=async()=>{};const traffic=[],publications=[],handlers=new Map(),stateFile=path.join(storeRoot,'state.json'),state={preferences:{buildSource:{region:'global',tier:'emerald_plus'},autoCheck,autoSync:false},guide};await dataService.atomicJSON(stateFile,state);const stateBytes=await fs.readFile(stateFile);
@@ -88,12 +92,13 @@ async function mainFixture(t,{old=seed.game,accepted=null,guide=null,manual=null
  const {createOptionalFeedCoordinator}=kernelRequire('../electron/kernel/optional-feeds.cjs');
  const {createOpenLinkHandler}=kernelRequire('../electron/kernel/open-link-policy.cjs');
  const images={...imageCache,loadImageOverrides:async()=>({}),cacheMissingImages:async options=>{await imageHook(options);return {overrides:{},saved:0,failed:0};}};
- const context=vm.createContext({path,fs,renameSync,process:{pid:process.pid},app:{getVersion:()=> '0.59.29'},quitting:false,root:appRoot,storeRoot,state,data:null,guide:{publish(){}},refreshPreparedBuild(){},latestClient:{connected:false},latestLive:null,synchronizeSavedState:null,updating:false,applyingRunes:false,importingItemSet:false,createWindowSourceTracker,createOptionalFeedCoordinator,createOpenLinkHandler,
-  dataService:{...dataService,collectSnapshot:async()=>structuredClone(manualSnapshot)},catalogCore,createCatalogStore,createBuildCache,createOpponentBuildCache,createPairStatisticsCache,createRankingsCache,createNationalReferenceCache,createChampionUsageCollector,createChampionUsageCache,createRoomUsagePublisher,roomService:null,...sourceCore,createDataFeedActivationGate,pureGameSnapshot,validateGenerationGame,generationBaseIdentity,feedHash,preserveGameContext,readManualBase,
+ const context=vm.createContext({path,fs,renameSync,process:{pid:process.pid},app:{getVersion:()=> '0.59.29'},quitting:false,root:appRoot,storeRoot,state,data:null,guide:{publish(){}},refreshPreparedBuild(){},lcuEvents:{isConnected:()=>true},helper:{active:()=>false},observedGuideLive:null,heroWriterTasks:new Set(),latestClient:{connected:false},latestLive:null,synchronizeSavedState:null,updating:false,applyingRunes:false,importingItemSet:false,createWindowSourceTracker,createOptionalFeedCoordinator,createOpenLinkHandler,
+  dataService:{...dataService,collectSnapshot:async()=>structuredClone(manualSnapshot)},catalogCore,createCatalogStore,createBuildCache,createOpponentBuildCache,createPairStatisticsCache,createRankingsCache,createNationalReferenceCache,createChampionUsageCollector,createChampionUsageCache,createRoomUsagePublisher,roomService:null,...sourceCore,createFeedObservation,pureGameSnapshot,validateGenerationGame,generationBaseIdentity,feedHash,preserveGameContext,readManualBase,
   createGameDataPreparer:options=>createGameDataPreparer({...options,images}),createDataGenerationCache:options=>createDataGenerationCache({...options,keys,clock:()=>now,download}),createDataFeedCache:options=>createDataFeedCache({...options,keys,clock:()=>now,download}),createCommunityFeedCache:options=>createCommunityFeedCache({...options,keys,clock:()=>communityNow,download:communityDownload}),createHexRankingsCache:()=>({check:async()=>null}),createHexItemsFeedSync:()=>({check:async()=>null}),createPairsFeedSync:()=>({check:async()=>null}),createExtraBuildsFeedSync:()=>({check:async()=>null}),createAbilitiesFeedSync:()=>({check:async()=>null}),
   createCommunityRadarFeedSync:options=>createCommunityRadarFeedSync({...options,keys,clock:()=>new Date(now).toISOString(),fetcher:radarFetch}),
   sharedDataFields:new Map(),dataRevision:0,publishData:(fields,replace=false)=>{context.dataRevision++;publications.push({fields:[...fields],replace});},publishWindows(){},guard:(name,fn)=>handlers.set(name,fn),saveCurrentState:async()=>dataService.atomicJSON(stateFile,context.state)});
- const main=await vm.runInContext('(async()=>{'+bootSource+'\n'+adoptionSource+'\n'+catalogSource+'\n'+automaticSource+'\n'+manualSource+'\nreturn {generation,dataFeed,communityFeed,catalogStore,automatic:checkStatistics,observe:client=>{latestClient=client;observeFeedPhase(client);observeSignedFeedPhase(client);return dataFeed.activate();}};})()',context);
+ context.createFeedObservation=options=>createFeedObservation({...options,clock:observationClock});
+ const main=await vm.runInContext('(async()=>{'+bootSource+'\n'+adoptionSource+'\n'+catalogSource+'\n'+automaticSource+'\n'+manualSource+'\nreturn {generation,dataFeed,communityFeed,catalogStore,automatic:checkStatistics,feedObservation,heroWriterTasks,observe:client=>{latestClient=client;feedObservation.observe(client,feedObservationEpoch);return dataFeed.activate();}};})()',context);
  return {root,cacheRoot,bundleRoot,stateFile,stateBytes,main,context,publications,handlers,traffic,serve:value=>{served=value;online=true;},community:value=>{communitySource=value;},radar:value=>{radarSource=value;},manual:value=>{manualSnapshot=value;},offline:()=>online=false,images:hook=>imageHook=hook,legacy:hook=>legacyHook=hook};
 }
 
@@ -203,10 +208,102 @@ for(const drift of [false,true])test('manual base commit immediately '+(drift?'w
  await f.main.observe({connected:true,phase:'ChampSelect'});const pending=communityBundle(c=>{c.name='暂存的新社区库';c.version=pendingVersion;});pending.manifest.sequence++;pending.envelope=envelope(pending.manifest);f.community(pending);await f.main.communityFeed.check({force:true});
  const acceptedFile=path.join(f.cacheRoot,'community-feed.json'),pendingFile=path.join(f.cacheRoot,'community-feed.pending.json'),acceptedBytes=await fs.readFile(acceptedFile),pendingBytes=await fs.readFile(pendingFile),next=structuredClone(seed.game);
  if(drift)next.champions.find(c=>c.id==='Lillia').mechanicSource.character.sha256='e'.repeat(64);
- f.manual(next);f.context.latestClient={connected:true,phase:'Lobby'};await f.handlers.get('update-data')();
+ f.manual(next);f.context.latestClient={connected:true,phase:'Lobby'};f.main.feedObservation.observe(f.context.latestClient,f.main.feedObservation.epoch());await f.handlers.get('update-data')();
  assert.equal(f.context.state.preferences.autoSync,false);assert.equal(f.context.data.communityHexRoutes?.patch||null,drift?null:seed.game.patch);assert.equal(f.context.data.catalog.version,drift?catalogCore.BUNDLED_CATALOG.version:acceptedVersion);assert.deepEqual(f.context.data.catalog.duos.find(d=>d.id===personal.id),expected);assert.ok((await fs.readFile(personalFile)).equals(personalBytes));assert.ok((await fs.readFile(acceptedFile)).equals(acceptedBytes));assert.ok((await fs.readFile(pendingFile)).equals(pendingBytes));assert.equal(f.publications.at(-1).replace,true);
 });
 
 test('manual base final phase check still rejects draft entry with an accepted community cache',async t=>{
- const f=await mainFixture(t);f.community(communityBundle());await f.main.observe({connected:true,phase:'Lobby'});await f.main.communityFeed.check({force:true});const data=f.context.data,acceptedFile=path.join(f.cacheRoot,'community-feed.json'),before=await fs.readFile(acceptedFile);f.images(async()=>{f.context.latestClient={connected:true,phase:'ChampSelect'};});await assert.rejects(f.handlers.get('update-data')(),/已进入选人或对局/);assert.equal(f.context.data,data);assert.ok((await fs.readFile(acceptedFile)).equals(before));
+ const f=await mainFixture(t);f.community(communityBundle());await f.main.observe({connected:true,phase:'Lobby'});await f.main.communityFeed.check({force:true});const data=f.context.data,acceptedFile=path.join(f.cacheRoot,'community-feed.json'),before=await fs.readFile(acceptedFile);f.images(async()=>{f.context.latestClient={connected:true,phase:'ChampSelect'};f.main.feedObservation.observe(f.context.latestClient,f.main.feedObservation.epoch());});await assert.rejects(f.handlers.get('update-data')(),/已进入选人或对局/);assert.equal(f.context.data,data);assert.ok((await fs.readFile(acceptedFile)).equals(before));
+});
+
+for(const veto of ['window','lost process','live','guide','helper','stale event','preselection'])test('no main promotion or generation publication after '+veto+' during preparation',async t=>{
+ const f=await mainFixture(t),gate=f.main.feedObservation,lobby={connected:true,phase:'Lobby'};
+ const before=f.context.data;
+ await f.main.observe(lobby);
+ if(veto==='helper')f.context.helper={active:()=>true,statusWithTransport:async()=>({client:{connected:true,phase:'ChampSelect'},transport:{}}),transportCurrent:()=>true};
+ f.serve(changed);f.images(async()=>{
+  if(veto==='window')gate.native({game:{minimized:true}});
+  if(veto==='lost process'){gate.native({gameProcessPresent:true});gate.native(null);gate.observe(lobby,gate.epoch());}
+  if(veto==='live')f.context.latestLive={available:true,at:Date.now()};
+  if(veto==='guide')f.context.observedGuideLive={available:true,at:Date.now()};
+  if(veto==='stale event'){const ticket=gate.epoch();gate.revoke();gate.observe(lobby,ticket);}
+  if(veto==='preselection')f.main.heroWriterTasks.add(Promise.resolve());
+ });
+ await f.main.dataFeed.check({force:true});
+ assert.equal(f.context.data,before);assert.equal(f.publications.filter(row=>row.replace).length,0);
+ await assert.rejects(fs.access(path.join(f.cacheRoot,'data-generation.json')),{code:'ENOENT'});
+});
+test('initial offline manual update works and a revoked Lobby cannot be replayed by the handler',async t=>{
+ const f=await mainFixture(t),update=f.handlers.get('update-data');
+ f.context.helper={active:()=>false,transportCurrent:()=>true,statusWithTransport:async()=>({client:{connected:false,clientAbsent:true,gameProcessPresent:false},transport:{}})};
+ assert.equal((await update()).data,undefined);
+ await f.main.observe({connected:true,phase:'Lobby'});
+ f.main.feedObservation.revoke();
+ await assert.rejects(update(),/本局结束/);
+});
+
+for(const gameProcessPresent of [true,undefined])test('offline manual commit rejects a '+(gameProcessPresent?'running':'possibly running')+' game without a native observer',async t=>{
+ const f=await mainFixture(t),before=f.context.data;
+ f.context.lcuEvents=null;
+ f.context.helper={active:()=>false,transportCurrent:()=>true,statusWithTransport:async(path,_,options)=>({
+  transport:{},client:await clientSnapshot(path,{...options,discover:async(_path,{onAbsent})=>{onAbsent({gameProcessPresent});return null;}}),
+ })};
+ await assert.rejects(f.handlers.get('update-data')(),/对局/);
+ assert.equal(f.context.data,before);assert.equal(f.publications.filter(row=>row.replace).length,0);
+ await assert.rejects(fs.access(path.join(f.cacheRoot,'game.json')),{code:'ENOENT'});
+});
+
+test('signed staging cannot promote after the original idle permit expires even with a new Lobby',async t=>{
+ let clock=100;
+ const f=await mainFixture(t,{observationClock:()=>clock}),gate=f.main.feedObservation,before=f.context.data,lobby={connected:true,phase:'Lobby'};
+ await f.main.observe(lobby);f.serve(changed);
+ f.images(async()=>{clock+=15001;gate.observe(lobby,gate.epoch());});
+ await f.main.dataFeed.check({force:true});
+ assert.equal(f.context.data,before);assert.equal(f.publications.filter(row=>row.replace).length,0);
+ await assert.rejects(fs.access(path.join(f.cacheRoot,'data-generation.json')),{code:'ENOENT'});
+ f.images(async()=>{});assert.equal(await f.main.generation.activate(),true);
+ assert.equal(f.publications.filter(row=>row.replace).length,1);
+});
+
+test('main subscription recovery queues a new read, never accepting a Lobby read started in the gap',async t=>{
+ const f=await mainFixture(t),gate=f.main.feedObservation,before=f.context.data,sockets=[];
+ const lobby={connected:true,phase:'Lobby'},draft={connected:true,phase:'ChampSelect'};
+ f.serve(changed);await f.main.dataFeed.check({force:true});
+ assert.equal(f.main.generation.summary().phase,'pending');
+ const stale=deferred(),started=deferred(),fresh=deferred(),seen=[];
+ let phase=lobby;
+ const status=createClientSync(async(force,isFresh)=>{
+  const ticket=gate.epoch(),read=phase;seen.push([force,isFresh]);
+  if(seen.length===2){started.resolve();await stale.promise;}
+  gate.observe(read,ticket);await f.main.dataFeed.activate();
+  if(seen.length===3)fresh.resolve();
+ });
+ Object.assign(f.context,{status,directClientEventsEnabled:()=>true,revokeFeedObservation:gate.revoke,
+  createLcuEventSubscriber:options=>createLcuEventSubscriber({...options,webSocketFactory:()=>{
+   const socket=new EventEmitter();socket.send=socket.close=()=>{};sockets.push(socket);return socket;
+  }})});
+ vm.runInContext(source.slice(source.indexOf(' lcuEvents=createLcuEventSubscriber('),source.indexOf(' statusTimer=setInterval(')),f.context);
+ const subscriber=f.context.lcuEvents;t.after(()=>subscriber.disconnect());
+ phase=draft;subscriber.sync({port:3001,password:'fixture'});sockets[0].emit('open');await status();
+ sockets[0].emit('close');phase=lobby;
+ const old=status(true);await started.promise;
+ phase=draft;subscriber.sync({port:3002,password:'fixture'});sockets[1].emit('open');
+ stale.resolve();await old;await fresh.promise;
+ assert.deepEqual(seen,[[true,true],[true,false],[true,true]]);
+ assert.equal(gate.signed(),false);assert.equal(f.context.data,before);assert.equal(f.publications.filter(row=>row.replace).length,0);
+ await assert.rejects(fs.access(path.join(f.cacheRoot,'data-generation.json')),{code:'ENOENT'});
+});
+
+test('manual update rechecks the direct status channel without a WebSocket and never requests elevation',async t=>{
+ const f=await mainFixture(t);f.context.lcuEvents=null;f.context.state.preferences.autoSync=false;
+ let reads=0;
+ f.context.helper={active:()=>false,statusWithTransport:async()=>{reads++;return {client:{connected:true,phase:'ChampSelect'},transport:{}};},transportCurrent:()=>true};
+ const before=f.context.data;
+ await assert.rejects(f.handlers.get('update-data')(),/选人或对局/);
+ assert.equal(reads,1);assert.equal(f.context.data,before);assert.equal(f.publications.filter(x=>x.replace).length,0);
+ f.context.helper.statusWithTransport=async(_installPath,_partyIds,options)=>{
+  assert.equal(options.phaseOnly,true);reads++;return {client:{connected:true,phase:'Lobby'},transport:{}};
+ };
+ const result=await f.handlers.get('update-data')();
+ assert.ok(result.dataRevision);assert.equal(reads,3);assert.notEqual(f.context.data,before);
 });

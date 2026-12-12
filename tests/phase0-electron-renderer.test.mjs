@@ -7,7 +7,7 @@ import vm from 'node:vm';
 import {escape as escapeHtml,button,gameDescription} from '../src/ui.mjs';
 import {ongoingGameView} from '../src/ongoing-game-view.mjs';
 import {ongoingTooltipView} from '../src/ongoing-game-hover.mjs';
-import {matchHistoryToolsView,privateHistoryState} from '../src/match-history-tools-view.mjs';
+import {invalidatePrivateHistoryState,matchHistoryToolsView,privateHistoryState} from '../src/match-history-tools-view.mjs';
 import {createHistoryController} from '../src/match-history-controller.mjs';
 import {roomPanel,roomConfigurationDialog,roomMissingConfigurationDialog,roomPreparationFileDialog} from '../src/room-view.mjs';
 import {roomBallotView} from '../src/room-ballot-view.mjs';
@@ -113,6 +113,7 @@ test('main scan IPC accepts only a picker-selected file and diagnostic or stale 
   assert.equal(scans.length, 1);
 
   scanner.onResult({hero: 'Ashe', gameId: '99', slots: [{id: 1047}]});
+  scanner.onResult({hero: 'Ashe', gameId: null, slots: [{id: 1047}]});
   assert.deepEqual(hexRounds.snapshot(), before);
   const capture = handlers.get('hex-scan');
   await capture({hero: 'Ashe', imagePath: 'mock-unselected.png', diagnosticOnly: true, show: false});
@@ -198,6 +199,9 @@ test('fresh Hex scanner context reaches OCR while guide projection is waiting on
   const client = (gameId, hero) => ({connected: true, phase: 'InProgress', mode: {id: 'hex'}, game: {gameId}, hero});
   const context = vm.createContext({
     latestClient: client('100', 'Ashe'), state: {}, data: {champions: []}, observedWindows: {game: {foreground: true}},
+    observedAt:1,gameWindowForeground:windows=>windows?.game?.foreground===true,hasLiveGameEvidence:()=>true,
+    usageCollector:{observe:async()=>{}},roomUsagePublisher:{sync(){}},observeRoomMemberBindings:null,latestHistoryTransport:null,
+    feedObservationEpoch:0,
     latestLive: {available: true, champion: 'Ashe', mode: 'hex'},
     observedGuideLive: {available: true, champion: 'Ashe', mode: 'hex'},
     hexScanner: {setContext: value => scannerUpdates.push(value)},
@@ -208,7 +212,7 @@ test('fresh Hex scanner context reaches OCR while guide projection is waiting on
     },
     hexRounds: {snapshot: () => ({revision}), observe: () => { revision++; }},
     publishHexRound() {}, syncHexGuide: () => { projecting = true; return pending.promise; },
-    clientPlaying: () => true, readClientStatus: async () => client('101', 'Lux')
+    clientPlaying: () => true, detect: async () => ({client:client('101', 'Lux'),current:()=>true,epoch:0})
   });
   const scanner = section(mainProcessSource, ' const activeHexLive=', ' const resolveActiveHexHero=') +
     section(mainProcessSource, ' const syncHexScannerContext=', ' const syncScannedHexOffers=');
@@ -265,7 +269,9 @@ test('all six optional main feeds share the idle gate and flush after primary ac
   await activation;
   assert.deepEqual(events.slice(0, 3), ['generation', 'legacy', 'community']);
   assert.deepEqual(new Set(events.slice(3)), new Set(factoryNames));
-  assert.match(source('electron/main.cjs'), /const canActivateOptionalFeed=\(\)=>observeSignedFeedPhase\.current\(\)\&\&!updating&&!applyingRunes&&!importingItemSet&&!catalogStore\.isMutating\(\);/);
+  const main = source('electron/main.cjs');
+  assert.ok(main.includes('const canActivateOptionalFeed=()=>feedObservation.signed()&&!updating&&!feedWriterBusy()&&!catalogStore.isMutating();'));
+  assert.ok(main.includes('const feedWriterBusy=()=>applyingRunes||importingItemSet||heroWriterTasks.size>0;'));
 });
 
 test('cancel preselection supersedes stage requests awaiting status or the save queue', async () => {
@@ -351,7 +357,7 @@ test('room sessions guard same-room rejoins and strip renderer binding metadata'
       return snapshot();
     };
     return {host: () => enter('host'), join: () => enter('client'), relay: value => enter('client', value.room),
-      snapshot, leave: () => { room = {mode: 'idle', members: []}; onUpdate(snapshot()); }, clearBallot() {}};
+      snapshot, leave: () => { room = {mode: 'idle', members: []}; onUpdate(snapshot()); }, clearBallot() {}, dispose() {}};
   };
   const {createRequire} = await import('node:module');
   const {createRoomCoordinator} = createRequire(import.meta.url)('../electron/kernel/room-coordinator.cjs');
@@ -360,10 +366,9 @@ test('room sessions guard same-room rejoins and strip renderer binding metadata'
   const coordinator = createRoomCoordinator({
     guard: (name, handler) => handlers.set(name, handler),
     createRoomService,
-    sanitizeNick: value => value ?? '',
     initialRelayUrl: () => 'mock-relay',
     deriveAutoRoom: async key => ({code: key.endsWith('one') ? '123456' : '654321', pin: '000001'}),
-    autoRoomNick: ({savedNick}) => savedNick,
+    autoRoomNick: () => 'RoomAlias',
     autoRoomDecision,
     decorateAutoRoom,
     autoRoomPhases: AUTO_ROOM_PHASES,
@@ -432,7 +437,7 @@ test('forced live polls serialize after shared work and guide opening catches li
   const requests = [], handlers = new Map(), diagnostics = [];
   const latestClient = {connected: true, phase: 'InProgress', game: {gameId: '100'}};
   const context = vm.createContext({
-    latestClient, publicClientGameId: client => client.game.gameId, liveTask: null,
+    latestClient, publicClientGameId: client => client.game.gameId, liveTask:null,feedObservation:{live(){}},
     observedGuideActive: false, gameWindowRevision: 0, latestLive: null, data: {champions: []},
     state: {preferences: {autoLive: true}}, guideRevision: 1,
     clientPlaying: () => true,
@@ -597,8 +602,8 @@ function wave2WindowHarness({scaleFactor = 1, contentBoundsDelta = 0, emitBounds
 function wave2HexHarness(getPresentation, windowOptions, {realHudLayout = false, ...scannerOptions} = {}) {
   const fixture = wave2WindowHarness(windowOptions);
   const timers = new Map(), results = [], fileReads = [], picks = [];
-  let recognizeLines = async () => [];
-  let owned = [57], captures = 0, pointerPoll;
+  let recognizeLines = async () => [], captureStarted = async () => {};
+  let owned = [57], recordedId, captures = 0, pointerPoll;
   const slots = [{id: 57, ocrScore: 1}, {id: 58, ocrScore: 1}, {id: 59, ocrScore: 1}];
   const image = (width = 1280, height = 720) => ({
     getSize: () => ({width, height}), isEmpty: () => false,
@@ -607,7 +612,7 @@ function wave2HexHarness(getPresentation, windowOptions, {realHudLayout = false,
   });
   Object.assign(fixture.electron, {
     nativeImage: {createFromPath: path => { fileReads.push(path); return image(); }},
-    desktopCapturer: {getSources: async () => { captures++; return [{display_id: 'display', thumbnail: image()}]; }}
+    desktopCapturer: {getSources: async () => { captures++; await captureStarted();return [{display_id: 'display', thumbnail: image()}]; }}
   });
   const dependencies = {
     'hex-card-matcher.mjs': {
@@ -641,14 +646,18 @@ function wave2HexHarness(getPresentation, windowOptions, {realHudLayout = false,
     .replace(' function destroy(){', ' globalThis.testOverlay = {showOverlay, refreshScanOwned, dropDependencies: () => { depsCache = null; }};\n function destroy(){');
   vm.runInNewContext(scannerCode, sandbox);
   const scanner = module.exports({
-    root: process.cwd(), getData: () => ({version: 'test', champions: [], augments: []}),
-    getHero: () => 'Ashe', getOwned: () => owned, getGameBounds: () => fixture.area, getPresentation,
-    isQuitting: () => false, onResult: result => results.push(result), onPick: (...args) => picks.push(args),
+    root: process.cwd(), getData: () => ({version: 'test', champions: [{id: 'Ashe', name: '寒冰射手'}, {id: 'Jinx', name: '暴走萝莉'}], augments: []}),
+    getHero: () => 'Ashe', getOwned: () => owned, getRecordedId: () => recordedId, getGameBounds: () => fixture.area, getPresentation,
+    getCaptureBounds: scannerOptions.getGameBounds || (() => fixture.area),
+    isQuitting: () => false, onResult: result => results.push(result),
+    onPick: (id,hero) => { picks.push([id,hero]); recordedId=id; owned=[...owned,id]; return true; },
+    onRemove: id => { owned=owned.filter(augment=>augment!==id); if(recordedId===id)recordedId=undefined; },
     ...scannerOptions
   });
   return {...fixture, scanner, results, fileReads, picks, testOverlay: sandbox.testOverlay,
     pollPointer: () => pointerPoll(),
     captures: () => captures, setOwned: value => { owned = value; }, setRecognition: fn => { recognizeLines = fn; },
+    beforeCapture: fn => {captureStarted=fn;},
     countTimers: delay => [...timers.values()].filter(timer => timer.delay === delay).length,
     tick: delay => {
       const entry = [...timers].findLast(([, timer]) => delay === undefined || timer.delay === delay);
@@ -658,6 +667,128 @@ function wave2HexHarness(getPresentation, windowOptions, {realHudLayout = false,
       return fn();
     }};
 }
+
+test('Hex capture drops expired foreground permission before capture, after capture and during OCR',async ()=>{
+  let fresh=true,ocr=0;
+  const f=wave2HexHarness(undefined,undefined,{getCaptureBounds:()=>fresh?{x:0,y:0,width:1280,height:720}:null});
+  try{
+    f.scanner.setContext({active:true,foreground:true,hero:'Ashe',gameId:'321'});
+    f.setRecognition(async()=>{ocr++;return [];});
+    fresh=false;
+    assert.equal(await f.scanner.scan({diagnosticOnly:true}),null,'An image-free diagnostic must not bypass the gate');
+    assert.equal(await f.scanner.scan(),null);
+    await f.tick(420);
+    assert.equal(f.captures(),0);assert.equal(ocr,0);
+    fresh=true;f.beforeCapture(async()=>{fresh=false;});
+    assert.equal(await f.scanner.scan(),null);assert.equal(f.captures(),1);assert.equal(ocr,0);
+    fresh=true;f.beforeCapture(async()=>{});
+    f.setRecognition(async()=>{ocr++;fresh=false;return [];});
+    assert.equal(await f.scanner.scan(),null);assert.equal(f.captures(),2);assert.equal(ocr,1);
+    assert.equal(f.results.length,0);assert.equal(f.windows.filter(win=>win.path.endsWith('hex-scan.html')).length,0);
+    const diagnostic=await f.scanner.scan({imagePath:'selected-screenshot.png'});
+    assert.equal(diagnostic.diagnosticOnly,true);assert.deepEqual(f.fileReads,['selected-screenshot.png']);assert.equal(f.captures(),2);
+  }finally{f.scanner.destroy();}
+});
+
+test('Hex capture revokes pending results across observed geometry changes and keeps stable heartbeats',async t=>{
+  const {foregroundGameBounds}=require('../services/window-observation.cjs');
+  const context={active:true,foreground:true,hero:'Ashe',gameId:'321'};
+  const initial={x:0,y:0,width:1000,height:700};
+  for(const [name,stage,automatic,change,stable=false] of [
+    ['window moves and returns','capture',false,({observe})=>observe({...initial,x:180})],
+    ['retired screenshot rejects after the window returns','capture-error',false,({observe})=>observe({...initial,x:180})],
+    ['foreground window becomes too small and recovers','ocr',true,({observe})=>observe({...initial,width:220,height:120})],
+    ['visible crop becomes too small and recovers','ocr',false,({observe})=>observe({...initial,x:1070})],
+    ['matched display changes and returns','capture',true,({metric})=>metric({id:'other-display'})],
+    ['display scale changes and returns','ocr',false,({metric})=>metric({scaleFactor:1.5})],
+    ['display bounds change and return','ocr',true,({display,metric})=>metric({bounds:{...display.bounds,width:960}})],
+    ['consecutive stable heartbeats','ocr',true,({observe,display,metric})=>{
+      observe(initial);
+      metric({workArea:{...display.workArea,height:680}});
+    },true],
+  ]){
+    await t.test(name,{timeout:2000},async()=>{
+      let windows,observedAt,ocrCalls=0;
+      const f=wave2HexHarness(undefined,undefined,{
+        getGameBounds:()=>windows?.game?.dip||null,
+        getCaptureBounds:()=>foregroundGameBounds(windows,observedAt,observedAt)
+      });
+      const observe=game=>{
+        windows={game:{foreground:true,minimized:false,dip:{...game}}};
+        observedAt=(observedAt||0)+100;
+        f.scanner.setContext(context);
+      };
+      const screen=f.electron.screen,display=screen.getPrimaryDisplay();
+      const originalDisplay={...display};
+      const metric=change=>{
+        Object.assign(display,change);
+        screen.emit('display-metrics-changed',{},display,Object.keys(change));
+      };
+      const started=Promise.withResolvers(),response=Promise.withResolvers();
+      const pause=()=>{started.resolve();return response.promise;};
+      const capturedBeforeOcr=stage.startsWith('capture');
+      try{
+        observe(initial);
+        f.setRecognition(()=>{ocrCalls++;return stage==='ocr'?pause():[];});
+        if(capturedBeforeOcr)f.beforeCapture(pause);
+        const pending=automatic?f.tick(420):f.scanner.scan();
+        await started.promise;
+        change({observe,display,metric});
+        observe(initial);
+        metric(originalDisplay);
+        if(stage==='capture-error')response.reject(Error('delayed screen capture error'));
+        else response.resolve([]);
+        const returned=await pending;
+        const overlays=()=>f.windows.filter(win=>win.path?.endsWith('hex-scan.html'));
+        if(!stable){
+          if(!automatic)assert.equal(returned,null);
+          assert.deepEqual(f.results,[]);
+          assert.deepEqual(overlays(),[]);
+          assert.equal(ocrCalls,capturedBeforeOcr?0:1);
+          f.beforeCapture(async()=>{});
+          f.setRecognition(async()=>[]);
+          if(automatic)await f.tick(320);
+          else assert.equal((await f.scanner.scan()).verdict.cards.length,3);
+        }else{
+          assert.equal(f.captures(),1);
+          assert.equal(ocrCalls,1);
+        }
+        assert.equal(f.results.length,1);
+        assert.equal(f.results[0].verdict.cards.length,3);
+        assert.equal(overlays().length,1);
+        overlays()[0].emit('ready-to-show');
+        assert.equal(overlays()[0].isVisible(),true);
+        assert.equal(f.call(overlays()[0],'hex-scan-bootstrap').verdict.cards.length,3);
+      }finally{
+        response.resolve([]);
+        f.scanner.destroy();
+      }
+    });
+  }
+});
+
+test('Hex scan rejects native overlay readiness from a retired capture geometry',async()=>{
+  const initial={x:0,y:0,width:960,height:600};
+  let game=initial;
+  const f=wave2HexHarness(undefined,undefined,{getGameBounds:()=>game});
+  const active={active:true,foreground:true,hero:'Ashe',gameId:'321'};
+  f.scanner.setContext(active);
+  try{
+    await f.scanner.scan();
+    const win=f.windows.find(window=>window.path.endsWith('hex-scan.html'));
+    game={...initial,x:180};
+    f.scanner.setContext(active);
+    game=initial;
+    f.scanner.setContext(active);
+    win.emit('ready-to-show');
+    assert.equal(win.isVisible(),false);
+    assert.deepEqual(win.messages,[]);
+    assert.equal(f.call(win,'hex-scan-bootstrap'),null);
+    const result=await f.scanner.scan();
+    assert.equal(win.isVisible(),true);
+    assert.equal(f.call(win,'hex-scan-bootstrap').offerRevision,result.offerRevision);
+  }finally{f.scanner.destroy();}
+});
 
 test('Wave 2 Hex scanner guards IPC owners, tolerates cold dependencies and removes all ten handlers', async () => {
   const f = wave2HexHarness();
@@ -796,6 +927,9 @@ test('Wave 2 Hex overlays reject delayed diagnostic IPC after a live scan with t
     assert.deepEqual(f.picks, []);
     assert.equal(await f.call(live, 'hex-scan-pick', 58, activeResult.layoutVersion), true);
     assert.deepEqual(f.picks, [[58, 'Ashe']]);
+    const recorded = f.call(live, 'hex-scan-bootstrap');
+    assert.equal(recorded.kind, 'recorded');
+    assert.equal(await f.call(live, 'hex-scan-pick', 58, recorded.layoutVersion), true);
 
     await f.scanner.scan({imagePath: 'new-selected-screenshot.png'});
     const unreadyDiagnostic = f.windows.at(-1);
@@ -939,9 +1073,7 @@ test('fractional Windows DPI keeps all three Hex scan pick buttons reachable aft
       assert.equal(win.ignored, true);
       at(button.x + 1, button.y + 1);
       assert.equal(win.ignored, false, `Pick button ${index + 1} intercepts the mouse`);
-      assert.equal(await f.call(win, 'hex-scan-pick', result.verdict.cards[index].id, layoutVersion), true);
     }
-    assert.deepEqual(f.picks, [[57, 'Ashe'], [58, 'Ashe'], [59, 'Ashe']]);
 
     const lastButton = buttons.at(-1);
     assert.equal(report([{...lastButton, height: 34.5}]), true);
@@ -950,6 +1082,12 @@ test('fractional Windows DPI keeps all three Hex scan pick buttons reachable aft
     assert.equal(win.ignored, false, 'The renderer may report four fewer DIPs than the native bounds');
     at(content.width, lastButton.y + 1);
     assert.equal(win.ignored, true, 'Rounding never makes a point outside the native window clickable');
+    at(lastButton.x + 1, lastButton.y + 1);
+    assert.equal(win.ignored, false);
+    assert.equal(await f.call(win, 'hex-scan-pick', 59, layoutVersion), true);
+    const recorded = f.call(win, 'hex-scan-bootstrap');
+    assert.equal(await f.call(win, 'hex-scan-pick', 58, recorded.layoutVersion), false);
+    assert.deepEqual(f.picks, [[59, 'Ashe']]);
   } finally {
     f.scanner.destroy();
   }
@@ -1231,7 +1369,8 @@ test('the Hex scan overlay shows complete evidence and offers a pick only for li
   assert.equal(reports.at(-1)[1].layoutVersion,41);
   click({target:{closest:()=>({dataset:{pickId:'58',layoutVersion:'41'}})}});
   assert.deepEqual(picks,[[58,41]]);
-  for(const label of ['完整强化名称','S 首选','单选胜率','组合协同','412 局 · Mayhem:Meta · 16.20','C 冲突','禁用大招 R','建议跳过','三张均偏弱或冲突'])assert.ok(root.innerHTML.includes(label),label);
+  for(const label of ['完整强化名称','S 优先','单选胜率','组合协同','412 局 · Mayhem:Meta · 16.20','C 冲突','禁用大招 R','建议跳过'])assert.ok(root.innerHTML.includes(label),label);
+  assert.doesNotMatch(root.innerHTML,/首选|is-best|三张均|建议刷新|考虑刷新|首轮选卡/u);
   assert.equal(hexOverlayState(null), null);
 });
 
@@ -1464,7 +1603,7 @@ test('the renderer sends the clicked preselection champion after pending saves',
   const saving = Promise.withResolvers();
   let expected;
   const context = vm.createContext({
-    client: {connected: true}, saved: {draft: {preselection: {champion: 'Ashe'}}}, pregameIntentRevision: 0,
+    client: {connected: true}, saved: {draft: {preselection: {champion: 'Ashe'}}}, pregameIntentRevision: 0, structuredClone,
     saveChain: saving.promise, api: {async cancelPreselection(value) { expected = structuredClone(value); }},
     closeOverlay: appTestNoop, render: appTestNoop, queueCompanionRecommendation: appTestNoop, companionPreview: null,
   });
@@ -1473,14 +1612,14 @@ test('the renderer sends the clicked preselection champion after pending saves',
   context.saved.draft.preselection.champion = 'Lux';
   saving.resolve();
   await pending;
-  assert.deepEqual(expected, {champion: 'Ashe'});
+  assert.deepEqual(expected, {champion: 'Ashe', preselection: {champion: 'Ashe'}});
 });
 
 test('cancel invalidates a renderer preselection waiting for sync, a previous request, or a save', async () => {
   for (const boundary of ['sync', 'previous', 'save']) {
     const gate = Promise.withResolvers(), saving = Promise.withResolvers(), staged = [], canceled = [];
     const context = vm.createContext({
-      client: {connected: true, phase: 'Lobby'}, saved: {draft: {preselection: {role: 'mid', champion: 'Ashe'}}},
+      structuredClone, client: {connected: true, phase: 'Lobby'}, saved: {draft: {preselection: {role: 'mid', champion: 'Ashe'}}},
       pendingBuildSourceEpoch: null, buildSourceEpoch: 0, stateRevision: 0, data: {},
       overlay: {firstElementChild: null}, route: 'draft', windowLayout: {}, companionTab: 'plan', companionPreview: null,
       rankedDraftPolicy: () => ({}), pregameLobbyContext: () => 'lobby', pregameHeroRoleChange: () => null,
@@ -1515,8 +1654,8 @@ test('cancel invalidates a renderer preselection waiting for sync, a previous re
 test('room workspace forwards the current history privacy setting', () => {
   const context = vm.createContext({
     api: {roomStatus: true}, history: {state: {streamer: false}}, room: null,
-    roomBallotView: (room, slots, champions, {streamer}) => `ballot:${streamer};`,
-    publicDraftContext: () => [], roomPanel: ({streamer}) => `panel:${streamer}`,
+    renderedHeroAction: () => ({prepare: false}), roomBallotView: (room, slots, champions, {streamer}) => `ballot:${streamer};`,
+    publicDraftContext: () => [], publicDraftOptions: () => ({}), roomPanel: ({streamer}) => `panel:${streamer}`,
     data: {champions: []}, client: {}, scope: 'party', taskOwnRole: appTestEmptyMarkup, currentParty: appTestNoop,
     includePublicPreselection: () => false, roomTransport: 'lan', roomNickname: appTestEmptyMarkup,
     roomRelayUrl: '', roomRelayRoom: '', roomBusy: false, roomScanning: false, roomScanResults: [],
@@ -1542,6 +1681,7 @@ function appTestPrivacyWindow(route) {
   const overlay = {roomDialog: null, querySelector: () => overlay.roomDialog};
   const listeners = new Map(), document = {
     activeElement: query,
+    getElementById: () => null,
     addEventListener(type, handler) {
       if(!listeners.has(type))listeners.set(type, []);
       listeners.get(type).push(handler);
@@ -1560,13 +1700,14 @@ function appTestPrivacyWindow(route) {
     paint() {
       rendered.push(route === 'room' ? context.roomPanelHTML() : context.matchHistoryView(history.state, {}));
     },
-    historyTooltips: {close: appTestNoop}, ongoingTooltips: {close: appTestNoop},
+    historyTooltips: {close: appTestNoop}, ongoingTooltips: {close: appTestNoop}, ongoingPaint: null,
+    invalidatePrivateHistoryState, historyHoverTab: null, historySearchLayer: null, vueRoutes: {},
     presentHistorySearchResults() { searchesUpdated++; },
     externalState: null, externalStateTimer: null, pendingSaves: new Set(),
     candidatePreparing: false, buildSourceLocked: false, pendingBuildSourceEpoch: null,
     clearTimeout: appTestNoop, setTimeout: appTestNoop,
     api: {roomStatus: true}, room: {mode: 'host', room: '482913', pin: '432187', members: [], port: 47833},
-    roomBallotView: appTestEmptyMarkup, publicDraftContext: () => [], roomPanel: appTestRoomPanel,
+    renderedHeroAction: () => ({prepare: false}), roomBallotView: appTestEmptyMarkup, publicDraftContext: () => [], publicDraftOptions: () => ({}), roomPanel: appTestRoomPanel,
     currentParty: appTestNoop, includePublicPreselection: () => false, roomTransport: 'lan',
     roomNickname: () => 'Host', roomRelayUrl: '', roomRelayRoom: '', roomBusy: false,
     roomScanning: false, roomScanResults: [], roomError: '', roomInvite: '', roomPin: '',
@@ -1583,7 +1724,7 @@ function appTestPrivacyWindow(route) {
     appRendererSlice('function syncStreamerPreference(){', "let ongoingObservedPhase='Offline';") +
     appRendererSlice('function drainExternalState(){', 'let dataReady=false;') +
     appRendererSlice('function roomPanelHTML(){', 'function roomOwnPreparation(){') +
-    appRendererSlice('function matchHistoryView(state,data){', "window.matchMedia('(max-width: 1050px)')") +
+    appRendererSlice('function matchHistoryView(', "window.matchMedia('(max-width: 1050px)')") +
     appRendererSlice('const renderInteraction=','const buildRenderInteraction=') +
     appRendererSlice('function render(){',' const poolTab=') +
     appRendererSlice(' if(dragPick){pendingDragRender=true;return;}',' const itemReferenceFocus=') + 'paint();}\n',
@@ -1619,6 +1760,32 @@ test('an external privacy update masks and restores the already-open room and hi
   }
   assert.equal(historyWindow.searchesUpdated, 2);
   assert.equal(historyWindow.context.history.state.query, historyWindow.player);
+});
+
+test('cross-window privacy masks sensitive surfaces immediately while ordinary state merging is blocked',()=>{
+ for(const blocker of ['pendingSaves','guideSyncPending','clientPreparing','runeApplying','candidatePreparing','buildSourceLocked','pendingBuildSourceEpoch']){
+  const {context:c,rendered,player,query}=appTestPrivacyWindow('history');
+  c.render();assert.ok(rendered.at(-1).includes(player));
+  const previous=structuredClone(c.saved),revision=c.stateRevision;
+  const note={private:'private note'};c.overlay.roomDialog=note;
+  const surfaces=['.history-page','.ongoing-page','.room-panel'].map(selector=>({selector,hidden:false}));
+  c.app.querySelectorAll=selectors=>surfaces.filter(surface=>selectors.split(',').includes(surface.selector));
+  if(blocker==='pendingSaves')c.pendingSaves.add({});else c[blocker]=true;
+  const update=structuredClone(c.savedBase);update.preferences.ongoing.streamer=true;
+  const stateListener=appRendererSlice(' api.onState?.(', ' dataReady=true;');
+  c.api.onState=handler=>{c.receive=handler;};vm.runInContext(stateListener,c);
+  c.receive({revision:revision+2,state:update});
+  assert.equal(c.stateRevision,revision,blocker);
+  assert.equal(c.saved.preferences.ongoing.streamer,false,'do not overwrite in-flight edits');
+  assert.equal(c.history.state.streamer,true);assert.equal(c.ongoing.state.settings.streamer,true);
+  assert.ok(surfaces.every(surface=>surface.hidden));assert.equal(c.overlay.roomDialog,null);assert.equal(query.value,'');
+  assert.ok(!rendered.at(-1).includes(player));
+  c.acceptSavedState(previous,revision+1,previous);c.drainExternalState();c.render();
+  assert.ok(!rendered.at(-1).includes(player),'late save cannot unmask '+blocker);
+  if(blocker==='pendingSaves')c.pendingSaves.clear();else c[blocker]=blocker==='pendingBuildSourceEpoch'?null:false;
+  c.drainExternalState();assert.equal(c.stateRevision,revision+2);assert.equal(c.saved.preferences.ongoing.streamer,true);
+  assert.equal(c.history.state.streamer,true);assert.equal(c.externalState,null);
+ }
 });
 
 test('an external streamer activation masks a painted room during a pointer or IME render hold', () => {
@@ -1668,6 +1835,32 @@ test('streamer activation hides mounted room surfaces while another interaction 
   }
 });
 
+test('streamer activation discards painted history cards and hover data before a deferred render', () => {
+  const {context, rendered, player, query} = appTestPrivacyWindow('history');
+  context.render();
+  assert.ok(rendered.at(-1).includes(player));
+  const surface = {hidden: false};
+  let mounted = true, hoverClosures = 0;
+  context.app.querySelectorAll = selector => selector === '.history-page' ? [surface] : [];
+  context.vueRoutes = {current: 'history', unmount() { mounted = false; }};
+  context.historyTooltips.close = () => hoverClosures++;
+  context.historyHoverTab = context.history.state.tabs[0];
+  context.dragPick = {isConnected: true};
+  const state = structuredClone(context.savedBase);
+  state.preferences.ongoing.streamer = true;
+  context.externalState = {state, revision: 2};
+  context.drainExternalState();
+  assert.equal(rendered.length, 1);
+  assert.equal(surface.hidden, true);
+  assert.equal(mounted, false);
+  assert.equal(hoverClosures, 1);
+  assert.equal(context.historyHoverTab, null);
+  assert.equal(query.value, '');
+  context.dragPick = null;
+  context.render();
+  assert.ok(!rendered.at(-1).includes(player));
+});
+
 test('privacy initializes before the first paint and an older save response preserves the local toggle', async () => {
   const {context, rendered} = appTestPrivacyWindow('room');
   context.saved.preferences.ongoing.streamer = true;
@@ -1705,7 +1898,7 @@ test('history slot interpolation preserves literal dollar sequences in names and
     ongoing: {state: {notes: {own: note}}}, ongoingGameAnalysisView: appTestEmptyMarkup,
     advancedHistoryFilters: () => '<p>literal $& in filter text</p>',
   });
-  vm.runInContext(appRendererSlice('function matchHistoryView(state,data){', "window.matchMedia('(max-width: 1050px)')"), context);
+  vm.runInContext(appRendererSlice('function matchHistoryView(', "window.matchMedia('(max-width: 1050px)')"), context);
   const markup = context.matchHistoryView(state, {});
   assert.ok(markup.includes(nameMarkup));
   assert.ok(markup.includes('<p>' + appTestEscape(note) + '</p>'));
@@ -2151,8 +2344,8 @@ test('streamer mode masks pasted LAN invitations and nickname fields before join
   const regular=roomPanel(options);
   assert.match(regular,/id="room-invite" value="192\.0\.2\.42:47833#182645\/907351"/);
   assert.doesNotMatch(regular,/id="room-invite"[^>]*type="password"/);
-  assert.match(regular,/id="room-nick" value="Detected#TAG"/);
-  assert.match(roomPanel({...options,detectedNick:''}),/id="room-nick" value="Manual#TAG"/);
+  assert.match(regular,/id="room-nick" value="Manual#TAG"/);
+  assert.doesNotMatch(regular,/Detected#TAG|id="room-nick"[^>]*readonly/);
   for(const detected of ['',detectedNick]){
     const masked=roomPanel({...options,detectedNick:detected,streamer:true});
     assert.match(masked,/id="room-invite"[^>]*type="password"/);
@@ -2185,12 +2378,19 @@ test('streamer room members, proposals, voters, adopters and setup dialogs use m
   assert.match(maskedBoard,new RegExp(`data-proposal-key="${key}"`));
 
   const data={champions:[],runes:[],items:{},spells:{}}, champ=()=>undefined;
+  const {context:sidebar}=appTestPrivacyWindow('room');
+  sidebar.clientPreparing=true;
+  const update=structuredClone(sidebar.savedBase);update.preferences.ongoing.streamer=true;
+  sidebar.externalState={revision:sidebar.stateRevision+1,state:update};sidebar.drainExternalState();
+  assert.equal(sidebar.saved.preferences.ongoing.streamer,false);
+  const preferences=vm.runInContext('('+appRendererSource.match(/companionView\(\{.*?favorites:saved\.favorites,preferences:(.*?),room,roomContent:/)[1]+')',sidebar);
   for(const tab of ['recommend','rankings']){
     const props={data,client:{connected:false},slots:createSlots(),unassigned:[],scope:'party',style:'fun',tab,results:[],room};
     assert.match(companionView(props),/FriendPlayer#TAG/);
     const masked=companionView({...props,preferences:{ongoing:{streamer:true}}});
     assert.doesNotMatch(masked,/HostPlayer#TAG|FriendPlayer#TAG|VoterPlayer#TAG/);
     assert.match(masked,/aria-label="提议者：队友 2、我"/);
+    assert.doesNotMatch(companionView({...props,preferences}),/HostPlayer#TAG|FriendPlayer#TAG|VoterPlayer#TAG/);
   }
   const config={champion:'Ahri',role:'mid',mode:'rift',start:[],items:[],boots:[],spells:[]};
   const file={from:peer,at:0,mode:'rift',configurations:[config]};

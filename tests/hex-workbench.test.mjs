@@ -2,6 +2,8 @@
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs/promises';import vm from 'node:vm';
 import {createHexRoundStore,hexRoundForHero} from '../src/core/hex-round.mjs';
 import {readOnlyConfigurationMarkup,readOnlyConfigurationAction} from '../src/companion-view.mjs';
+import {renderHexComparison} from '../src/hex-view.mjs';
+import {hexConfigurationView} from '../src/hex-configuration-view.mjs';
 const data=JSON.parse(await fs.readFile(new URL('../data/game.json',import.meta.url))),source=await fs.readFile(new URL('../src/app.mjs',import.meta.url),'utf8');
 const plan=(hero,items)=>({selection:{id:hero,mode:'hex'},build:{champion:hero,mode:'hex',items:items.map(id=>data.items[id])}});
 const input={data,hero:'Ahri',options:[],owned:[1318]};
@@ -21,6 +23,34 @@ test('drawer changes bind to the displayed round rather than a different handboo
  vm.runInContext(extract('async function changeHexRound(', 'let toastTimer'),ctx);await ctx.changeHexRound('own',1318,element);assert.deepEqual(store.snapshot().live.owned,[1318]);assert.deepEqual(store.snapshot().manual.owned,[]);
  await assert.rejects(ctx.changeHexRound('remove',1318,element),/记录已变化/);ctx.hexRoundSnapshot={...store.snapshot(),live:null};await assert.rejects(ctx.changeHexRound('own',1002,element),/记录已变化/);assert.deepEqual(store.snapshot().manual.owned,[]);
  assert.equal(hexRoundForHero(store.snapshot(),'Ashe').owned.length,0);
+});
+
+test('RB-04 marks the main-window record pending immediately and lets the user retry after failure',async()=>{
+ const gate=Promise.withResolvers(),record={context:'round',revision:0,hero:'Ahri'},requests=[];
+ const element={closest:()=>({dataset:{hexContext:record.context,hexRevision:record.revision}})};
+ const ctx=vm.createContext({hexRoundSnapshot:{live:record},currentHexRound:()=>record,
+  api:{hexRound:async value=>{requests.push(value);if(requests.length===1)await gate.promise;return {revision:1};}},
+  acceptHexRound(){},refreshHexNotes(){}});
+ vm.runInContext(extract('async function changeHexRound(', 'let toastTimer'),ctx);
+ const pending=ctx.changeHexRound('own',1318,element);
+ assert.equal(element.disabled,true);
+ assert.equal(await ctx.changeHexRound('own',1002,element),false);
+ assert.equal(requests.length,1);
+ const rejected=assert.rejects(pending,/mock failure/u);
+ gate.reject(Error('mock failure'));
+ await rejected;
+ assert.equal(element.disabled,false);
+ assert.equal(await ctx.changeHexRound('own',1318,element),true);
+ assert.equal(requests.length,2);
+});
+
+test('RB-04 both comparison surfaces keep undo available and retire manual entry for a recorded round',()=>{
+ const round={context:'round',revision:4,gameId:'100',hero:'Ahri',recordedId:1318,options:[],owned:[1318]};
+ for(const output of [renderHexComparison({...input,round}),hexConfigurationView({data,hero:data.champions.find(hero=>hero.id==='Ahri'),round})]){
+  assert.match(output,/本轮已记录/u);
+  assert.match(output,/data-action="remove-owned" data-id="1318"/u);
+  assert.doesNotMatch(output,/data-hex-option-input|data-action="own-augment"|hex-decision-reroll/u);
+ }
 });
 test('the actual handbook resolves the complete current Hex selection before falling back to the default role',()=>{
  const support={id:'Ahri',role:'support',mode:'hex',laterIds:[3157],coreId:'chosen-support'},ctx=vm.createContext({data,champ:id=>data.champions.find(c=>c.id===id),profile:()=>({roles:['mid']}),buildView:null,buildSelection:()=>{throw Error('No drawer');},companionPreparation:()=>({selection:support}),guideSelection:{id:'Ashe',role:'bottom',mode:'hex',laterIds:[3031]},rememberedPreparation:s=>({...s,laterIds:[3089]}),getBuild:(hero,role,d,selection)=>({champion:hero.id,role,mode:selection.mode,items:(selection.laterIds||[]).map(id=>d.items[id])})});

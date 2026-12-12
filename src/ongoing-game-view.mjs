@@ -16,6 +16,7 @@ import {rankTierLabel} from './core/rank-display.mjs';
 import {ongoingTipAttributes,sortedPositionCounts} from './ongoing-game-hover.mjs';
 
 const finite=Number.isFinite;
+const historyDateFormat=new Intl.DateTimeFormat('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'});
 const num=(v,d=0)=>finite(v)?formatNumber(v,d):'未读取';
 const pct=v=>finite(v)?`${(v*100).toFixed(0)}%`:'未读取';
 const champion=(data,id)=>clientChampion(data,id);
@@ -134,7 +135,7 @@ function usageView(p,entry,data,s){
 
 function historyRows(p,entry,data,s){
  const games=(entry.page?.games||[]).filter(g=>g?.self).slice(0,s.count);
- return `<section class="ongoing-history"><h4>近期战绩 <small>已显示 ${games.length} / 上限 ${s.count}</small></h4><div class="ongoing-history-list" tabindex="0" aria-label="近期战绩列表" ${scrollKey('history',p)}>${games.map(g=>{const v=g.self,result=Object.hasOwn(RESULT,v.result)?v.result:'unknown',created=finite(g.created)&&!Number.isNaN(new Date(g.created).getTime())?new Date(g.created).toLocaleString('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'}):'时间未读取',label=g.arena&&v.placement>0?`第 ${num(v.placement)} 名`:RESULT[result];return `<button type="button" class="ongoing-history-row ${result}${s.borders?' with-border':''}" data-action="ongoing-preview" ${playerAttr(p)} data-id="${e(g.id)}" ${ongoingTipAttributes('history',{player:p.key,game:g.id,title:`${queueName(g.queue)} · ${created}`})} aria-label="${e(queueName(g.queue))} · ${e(created)} · ${e(label)} · 查看完整复盘">${heroPortrait(data,v.champion)}<span class="ongoing-history-queue">${e(queueName(g.queue))}<small>${e(created)} <b>${e(label)}</b></small></span><span class="ongoing-history-kda">${num(v.kills)} / ${num(v.deaths)} / ${num(v.assists)}</span></button>`;}).join('')||(reading(entry)?`<p class="ongoing-card-empty" role="status">正在读取历史对局…</p>${skeleton('ongoing-history-skeleton',5)}`:`<p class="ongoing-card-empty">${p.hidden?'客户端未提供公开身份':'没有读取到历史对局'}</p>`)}</div></section>`;
+ return `<section class="ongoing-history"><h4>近期战绩 <small>已显示 ${games.length} / 上限 ${s.count}</small></h4><div class="ongoing-history-list" tabindex="0" aria-label="近期战绩列表" ${scrollKey('history',p)}>${games.map(g=>{const v=g.self,result=Object.hasOwn(RESULT,v.result)?v.result:'unknown',created=finite(g.created)&&!Number.isNaN(new Date(g.created).getTime())?historyDateFormat.format(g.created):'时间未读取',label=g.arena&&v.placement>0?`第 ${num(v.placement)} 名`:RESULT[result];return `<button type="button" class="ongoing-history-row ${result}${s.borders?' with-border':''}" data-action="ongoing-preview" ${playerAttr(p)} data-id="${e(g.id)}" ${ongoingTipAttributes('history',{player:p.key,game:g.id,title:`${queueName(g.queue)} · ${created}`})} aria-label="${e(queueName(g.queue))} · ${e(created)} · ${e(label)} · 查看完整复盘">${heroPortrait(data,v.champion)}<span class="ongoing-history-queue">${e(queueName(g.queue))}<small>${e(created)} <b>${e(label)}</b></small></span><span class="ongoing-history-kda">${num(v.kills)} / ${num(v.deaths)} / ${num(v.assists)}</span></button>`;}).join('')||(reading(entry)?`<p class="ongoing-card-empty" role="status">正在读取历史对局…</p>${skeleton('ongoing-history-skeleton',5)}`:`<p class="ongoing-card-empty">${p.hidden?'客户端未提供公开身份':'没有读取到历史对局'}</p>`)}</div></section>`;
 }
 
 // The slot exists from the first paint for every card that will show jungle

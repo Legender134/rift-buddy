@@ -126,6 +126,7 @@ test('automatic recommendations do not reserve catalogue slots and every shown c
 });
 
 test('recommending a replacement never gives the suggestion the old client cell binding',()=>{
- const slots=mergeClientSession(createSlots(),session(),data.champions).slots;slots[3].locked=false;
+ const current=session();current.myTeam=current.myTeam.map(p=>({...p,pickState:'locked'}));
+ const slots=mergeClientSession(createSlots(),current,data.champions).slots;slots[3].locked=false;
  for(const r of recommend({slots,champions:data.champions,scope:'bot',limit:3})){assert.equal(r.slots[3].clientCellId,undefined);assert.equal(r.slots[3].manualPosition,undefined);assert.equal(r.slots[4].clientCellId,2);}
 });

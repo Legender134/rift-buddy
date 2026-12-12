@@ -263,7 +263,7 @@ test('main range handler changes only this draft, preserves newer champions, and
  const from=source.indexOf(" guard('party-range',"),to=source.indexOf(" guard('stage-selection',",from);assert.ok(from>=0&&to>from);
  const s=session(),p=party(2);s.myTeam[2].championId=key('Garen');s.myTeam[2].assignedPosition='TOP';
  const board=merge(createSlots(),s,2,p),current=validateState({...defaultState(),draft:{slots:board,partyCount:2,clientGameId:'101',scope:'party',soloRole:''}});
- let handler;const context=vm.createContext({state:current,stateRevision:1,data,validPartyCount,initialPartyCount,markedPartyCount,reconcilePartyRange,partyRangeCount,partyRangeMode,editPartyRange,partyWithPregameIntents,rankedDraftPolicy,roomService:null,publicClientGameId,rankedClientRoles:()=>({}),
+ let handler;const context=vm.createContext({state:current,stateRevision:1,data,validPartyCount,initialPartyCount,markedPartyCount,reconcilePartyRange,partyRangeCount,partyRangeMode,editPartyRange,partyWithPregameIntents,rankedDraftPolicy,roomCoordinator:{getLocalRoom:()=>null},publicClientGameId,rankedClientRoles:()=>({}),
   latestClient:{connected:true,phase:'ChampSelect',mode:{id:'rift'},session:s,party:p},status:async()=>{},guard:(name,run)=>{assert.equal(name,'party-range');handler=run;},
   saveCurrentState:async update=>{context.state=validateState(update(structuredClone(context.state)));context.stateRevision++;}});
  vm.runInContext(source.slice(from,to),context);
@@ -273,7 +273,8 @@ test('main range handler changes only this draft, preserves newer champions, and
  for(const invalid of [{...value,gameId:'102'},{...value,cellId:1},{...value,checked:'true'}])await assert.rejects(handler(invalid));
  context.latestClient.phase='Lobby';await assert.rejects(handler(value));assert.deepEqual(context.state,before);
  context.latestClient.phase='ChampSelect';context.latestClient.session=session();context.latestClient.party.members[1]={cellId:1,displayName:'Buddy',firstPosition:'UTILITY'};
- context.roomService={snapshot:()=>({members:[{nick:'Buddy#CN1',online:true,share:{intent:{role:'mid',champion:null}}}]})};
+ const memberId='a'.repeat(16);
+ context.roomCoordinator={getLocalRoom:()=>({mode:'client',memberBindingGameId:'101',memberBindings:[{memberId,cellId:1}],members:[{memberId,nick:'队友-Alias',online:true,share:{intent:{role:'mid',champion:null}}}]})};
  context.state=validateState({...defaultState(),draft:{slots:createSlots().map(slot=>({...slot,party:['top','jungle'].includes(slot.role)})),partyCount:2,clientGameId:'101',scope:'party',soloRole:'bottom'}});
  const shared=await handler({...value,role:'bottom'});assert.equal(shared.state.draft.partyCount,3);assert.equal(shared.state.draft.partyRangeMode,'manual');assert.equal(shared.state.draft.slots[2].party,false,'A manual range click must keep the visible choice instead of following a newer shared lane hint');assert.equal(shared.state.draft.slots[1].party,true);assert.equal(shared.state.draft.slots[4].party,false);
  const automatic=await handler({mode:'auto',gameId:'101',cellId:0});assert.equal(automatic.state.draft.partyRangeMode,'auto');assert.equal(automatic.state.draft.slots[2].party,true,'Returning to auto follows the shared member lane again');

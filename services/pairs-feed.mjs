@@ -89,9 +89,11 @@ export function createPairsFeedSync({root,getData,fetcher=fetch,clock=()=>new Da
    const result=verified??await fetchPairsFeed(data,{fetcher,clock,keys});
    const current=()=>request.current()&&checks.get(patch)===attempt;
    if(!result||!current())return null;
+   const permit=canActivate.capture?.()||canActivate;
+   const beforePromote=permit.refresh?async()=>{if(!await permit.refresh())throw activationDeferred;}:null;
    const allowActivation=()=>{
     if(!isFresh(result.manifest.publishedAt,Date.parse(clock())))throw activationExpired;
-    if(!canActivate())throw activationDeferred;
+    if(!permit())throw activationDeferred;
     return true;
    };
    try{
@@ -99,12 +101,11 @@ export function createPairsFeedSync({root,getData,fetcher=fetch,clock=()=>new Da
     const prior=data.pairStatistics,existing=prior?.snapshots||(prior?[prior]:[]);
     const next=mergePairStatistics([...existing,result.snapshot],data);
     await commitReferenceCache(filename,{schema:1,snapshots:next.snapshots},{
-     write,current:()=>current()&&data.pairStatistics===prior&&allowActivation(),
-     commit:()=>{data.pairStatistics=next;},
+     write,beforePromote,current:()=>current()&&data.pairStatistics===prior&&allowActivation(),
+     commit:()=>{data.pairStatistics=next;onUpdate();},
     });
     attempt.at=Date.parse(clock());
     attempt.interval=12*3600000;
-    onUpdate();
     return next;
    }catch(error){
     if(error!==activationDeferred&&error!==activationExpired)throw error;

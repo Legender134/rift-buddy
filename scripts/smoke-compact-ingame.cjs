@@ -2,6 +2,7 @@ global.fetch=async()=>{throw Error('External network disabled for compact-window
 // Actual main/preload/renderers with isolated files, synthetic loopback reads,
 // and a fake client window. No real game process or player data is accessed.
 const {app,BrowserWindow,screen}=require('electron');
+const publishObservation=require('./smoke-window-observation.cjs');
 const fs=require('node:fs/promises'),path=require('node:path'),assert=require('node:assert/strict'),https=require('node:https'),cp=require('node:child_process'),{EventEmitter}=require('node:events'),{promisify}=require('node:util'),{pathToFileURL}=require('node:url');
 const root=path.resolve(process.env.RIFT_BUDDY_USER_DATA),windows=[];let observer,writes=0,gameId=700001,ownHero='Sona',phase='Lobby',mode='hex';
 const external=[];require('electron').shell.openExternal=async url=>{external.push(url);};
@@ -49,7 +50,7 @@ async function run(){
 
  surface=main;
  phase='ChampSelect';ownHero='Yasuo';await j(main,'window.buddy.client(true)');
- const area=screen.getPrimaryDisplay().workArea,anchor=new BrowserWindow({x:area.x+20,y:area.y+30,width:Math.max(500,area.width-580),height:Math.min(850,area.height-80),show:false,focusable:false,webPreferences:{sandbox:true}});await anchor.loadURL('data:text/html,<body>Isolated client</body>');anchor.showInactive();await until(()=>observer,'Observer missing');observer.stdout.emit('data',JSON.stringify({client:{...screen.dipToScreenRect(null,anchor.getBounds()),foreground:true,minimized:false},game:null})+'\n');
+ const area=screen.getPrimaryDisplay().workArea,anchor=new BrowserWindow({x:area.x+20,y:area.y+30,width:Math.max(500,area.width-580),height:Math.min(850,area.height-80),show:false,focusable:false,webPreferences:{sandbox:true}});await anchor.loadURL('data:text/html,<body>Isolated client</body>');anchor.showInactive();await until(()=>observer,'Observer missing');publishObservation(observer,{client:{...screen.dipToScreenRect(null,anchor.getBounds()),foreground:true,minimized:false}});
  await j(main,'window.buddy.companionMode(true)');const side=await until(()=>windows.find(w=>!w.isDestroyed()&&w.webContents.getURL().includes('surface=companion')),'Sidebar missing');surface=side;await until(()=>j(side,'!!document.querySelector("[data-action=companion-tab][data-tab=plan]")'),'Sidebar ready');await click('[data-action=companion-tab][data-tab=plan]');await until(()=>j(side,'!!document.querySelector(".hex-config-pools")'),'Sidebar pool missing');
  for(const zoom of [1,1.25]){side.webContents.setZoomFactor(zoom);await delay(150);await capture('sidebar-'+zoom+'.png',side);assert.equal(await j(side,'document.documentElement.scrollWidth>innerWidth'),false);}
  await j(side,'document.querySelector(".hex-config-pool-tabs input[value=\\"2\\"]").click()');await capture('pool-stage.png',side);assert.equal(await j(side,'getComputedStyle(document.querySelector(".hex-config-pool-total")).display'), 'none');

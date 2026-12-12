@@ -1,6 +1,15 @@
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs/promises';import os from 'node:os';import path from 'node:path';
 import {createHelperManager} from '../services/client-helper.mjs';
 const pause=()=>new Promise(resolve=>setImmediate(resolve));
+test('a status read cannot return an elevation hint through a replacement transport',async t=>{
+ let root='A';const blocked=Promise.withResolvers();
+ const manager=createHelperManager({getInstallPath:()=>root,readClient:async path=>path==='A'?blocked.promise:{connected:true,phase:'Lobby'}});
+ t.after(()=>manager.shutdown());
+ const pending=manager.statusWithTransport('A'),rejected=assert.rejects(pending,{code:'TRANSPORT_CHANGED'});
+ root='B';const next=await manager.statusWithTransport(root);
+ blocked.resolve({connected:false,needsElevation:true});
+ await rejected;assert.equal(manager.transportCurrent(next.transport),true);
+});
 async function fixture(t){
  const root=await fs.mkdtemp(path.join(os.tmpdir(),'rift-buddy-history-transport-'));let installPath='D:/synthetic-game',down=false,oldPingFails=false,pending=false,release;const calls=[];
  t.after(()=>fs.rm(root,{recursive:true,force:true}));

@@ -49,9 +49,19 @@ test('hero selection is visible while slow configuration is pending and a change
  assert.equal(result.steps.hover.status,'done');assert.equal(result.steps.spells.status,'failed');assert.equal(result.steps.items.status,'skipped');assert.equal(f.items,0);
 });
 test('explicit lane claim only preselects a representative, leaves runes/spells/items and lock untouched',async()=>{
- const f=fixture();f.value.preselectOnly=true;const before=structuredClone(f.pages),spells=[f.own.spell1Id,f.own.spell2Id];const result=await f.run();
+ const f=fixture();f.value.preselectOnly=true;f.value.claimPosition=true;
+ for(const field of ['page','summoners','itemSet'])delete f.value[field];
+ const before=structuredClone(f.pages),spells=[f.own.spell1Id,f.own.spell2Id];const result=await f.run();
  assert.equal(result.preselectOnly,true);assert.equal(result.steps.hover.status,'done');assert.equal(f.action.completed,false);assert.equal(f.items,0);assert.deepEqual(f.pages,before);assert.deepEqual([f.own.spell1Id,f.own.spell2Id],spells);
  assert.deepEqual(f.calls.filter(c=>c.method!=='GET').map(c=>c.route),['/lol-champ-select/v1/session/actions/4']);
+});
+
+test('a lane claim cannot authorize a full configuration or carry configuration fields',async()=>{
+ for(const preselectOnly of [false,true]){
+  const f=fixture();Object.assign(f.value,{preselectOnly,claimPosition:true});
+  await assert.rejects(f.run(),/分路占位/);
+  assert.equal(f.calls.length,0);assert.equal(f.items,0);
+ }
 });
 
 test('a queued hero-only click can replace an earlier hover while full configuration remains bound to its exact target',async()=>{
@@ -126,6 +136,13 @@ test('a teammate taking the previously hovered hero blocks configuration without
  const result=await f.run();assert.equal(result.complete,false);assert.equal(result.steps.hover.status,'failed');assert.equal(f.items,0);
  assert.ok(f.calls.every(call=>call.method==='GET'));
 });
+test('a disabled local hover cannot authorize rune, spell or equipment writes',async()=>{
+ const f=fixture(),request=f.deps.request;f.own.championPickIntent=22;f.action.championId=22;f.value.context.championPickIntent=22;
+ f.deps.request=(auth,route,...args)=>route.endsWith('/disabled-champion-ids')?[22]:request(auth,route,...args);
+ const result=await f.run();assert.equal(result.complete,false);assert.equal(result.steps.hover.status,'failed');
+ assert.equal(result.steps.runes.status,'skipped');assert.equal(result.steps.spells.status,'skipped');assert.equal(f.items,0);
+ assert.ok(f.calls.every(call=>call.method==='GET'));
+});
 test('default preparation preserves the latest client Flash key, including a change while runes are applied',async()=>{
  for(const flashSlot of [0,1]){
   const f=fixture();f.value.summoners=['SummonerFlash','SummonerBarrier'];f.own.spell1Id=4;f.own.spell2Id=7;
@@ -184,7 +201,7 @@ test('a new selection session is rejected even when stale gameflow still matches
  assert.equal(f.calls.filter(c=>c.method!=='GET').length,0);
  const g=fixture(),read=g.deps.request;
  g.deps.request=async(auth,route,method,body)=>{const result=await read(auth,route,method,body);if(method==='PUT')g.session.gameId=778;return result;};
- const result=await g.run();assert.equal(result.steps.spells.status,'failed');assert.equal(g.items,0);
+ const result=await g.run();assert.equal(result.steps.runes.status,'failed');assert.equal(result.steps.runes.savedPageId,11);assert.equal(result.steps.runes.selected,false);assert.equal(result.steps.spells.status,'skipped');assert.equal(g.items,0);
 });
 test('a new game during installation lookup or temporary-file I/O cannot commit the previous selection’s equipment set',async()=>{
  for(const edge of ['install-dir','temporary']){
@@ -210,9 +227,16 @@ test('a teammate hover is not a locked pick and does not block an explicit local
  const f=fixture();f.session.myTeam.push({cellId:1,championId:0,championPickIntent:22});
  const result=await f.run();assert.equal(result.complete,true);assert.equal(f.items,1);assert.equal(f.own.championPickIntent,22);assert.equal(f.session.myTeam[1].championPickIntent,22);assert.equal(f.action.completed,false);
 });
+test('visible selecting opponents and locked mirror picks do not prevent an otherwise legal explicit hover',async()=>{
+ for(const [allowDuplicatePicks,pickState] of [[false,'selecting'],[true,'locked']]){
+  const f=fixture();f.session.allowDuplicatePicks=allowDuplicatePicks;f.session.theirTeam.push({cellId:5,championId:22,pickState});
+  const result=await f.run();assert.equal(result.complete,true);
+  assert.deepEqual(f.calls.filter(call=>call.method==='PATCH'&&call.route.includes('/actions/')).map(call=>call.body),[{championId:22,completed:false}]);
+ }
+});
 test('new bans while reading eligibility cancel before hover and a new game before a later step stops its writes',async()=>{
  const f=fixture(),request=f.deps.request;f.deps.request=async(auth,route,...args)=>{const result=await request(auth,route,...args);if(route.endsWith('/disabled-champion-ids'))f.session.bans.theirTeamBans=[22];return result;};const r=await f.run();assert.equal(r.steps.hover.status,'failed');assert.equal(r.steps.runes.status,'skipped');assert(!f.calls.some(c=>c.method!=='GET'));
- const g=fixture(),read=g.deps.request;g.deps.request=async(auth,route,method,body)=>{const result=await read(auth,route,method,body);if(method==='PUT'){g.session.gameId=778;g.game.gameData.gameId=778;}return result;};const p=await g.run();assert.equal(p.steps.spells.status,'failed');assert.equal(p.steps.items.status,'skipped');assert(!g.calls.some(c=>c.method==='PATCH'&&c.route.endsWith('my-selection')));
+ const g=fixture(),read=g.deps.request;g.deps.request=async(auth,route,method,body)=>{const result=await read(auth,route,method,body);if(method==='PUT'){g.session.gameId=778;g.game.gameData.gameId=778;}return result;};const p=await g.run();assert.equal(p.steps.runes.status,'failed');assert.equal(p.steps.runes.savedPageId,11);assert.equal(p.steps.runes.preparationAbort,true);assert.equal(p.steps.spells.status,'skipped');assert.equal(p.steps.items.status,'skipped');assert(!g.calls.some(c=>c.method==='PATCH'&&c.route.endsWith('my-selection')));
 });
 test('unrelated teammate selections and bans during eligibility reads still prepare the clicked hero',async()=>{
  for(const change of [f=>f.session.myTeam.push({cellId:1,championId:103,assignedPosition:'MIDDLE'}),f=>f.session.bans.theirTeamBans=[1]]){
@@ -226,7 +250,8 @@ test('target availability, own action, game, mode and turn changes during eligib
  const changes={
   banned:f=>{f.session.bans.theirTeamBans=[22];},
   teammate:f=>{f.session.myTeam.push({cellId:1,championId:22});},
-  opponent:f=>{f.session.theirTeam.push({cellId:5,championId:22});},
+  opponent:f=>{f.session.theirTeam.push({cellId:5,championId:22,pickState:'locked'});},
+  completedBan:f=>{f.session.actions.push([{type:'ban',actorCellId:5,championId:22,completed:true}]);},
   disabled:()=>{},unpickable:()=>{},missing:()=>{},
   game:f=>{f.session.gameId=778;},
   action:f=>{f.action.id=5;},

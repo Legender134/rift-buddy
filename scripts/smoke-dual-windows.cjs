@@ -1,5 +1,6 @@
 const {pathToFileURL}=require('node:url');
 const {app,screen,globalShortcut,ipcMain,Tray,dialog}=require('electron');
+const publishObservation=require('./smoke-window-observation.cjs');
 const fs=require('node:fs/promises'),path=require('node:path'),assert=require('node:assert/strict'),https=require('node:https'),cp=require('node:child_process'),{EventEmitter}=require('node:events');
 const root=path.resolve(process.env.RIFT_BUDDY_USER_DATA),windows=[],handlers=new Map(),shortcuts=new Map();let startupHeld=false,resumeStartup=null,startupCatalogRevision=0,bootstrapCalls=0,trayMenu=null,resumeDialog=null,holdDerivedMainId=null,resumeDerived=null,derivedRaceRejections=0,mockClientOffline=false,holdClientStatus=false,resumeClientStatus=null;
 // All test windows stay hidden. No real LCU, native observer or source requests.
@@ -48,7 +49,7 @@ async function run(){
  await until(()=>js(main,'import("./core/rules.mjs").then(m=>m.DUOS.find(d=>d.id==="local-startup-fixture")?.name==="启动更新乙")'),'Startup update was lost by the renderer or rule index');
  const metrics=()=>{const processes=app.getAppMetrics().map(p=>({type:p.type,pid:p.pid,workingSetMB:Math.round(p.memory.workingSetSize/1024),privateMB:Math.round(p.memory.privateBytes/1024)}));return {processes,totalWorkingSetMB:processes.reduce((n,p)=>n+p.workingSetMB,0),surfaces:windows.filter(w=>!w.isDestroyed()).map(w=>({url:w.webContents.getURL().split('/').at(-1),rendererPid:w.webContents.getOSProcessId()}))};};
  const mainOnly=metrics(),normal=main.getBounds(),area=screen.getPrimaryDisplay().workArea,anchor={x:area.x+30,y:area.y+50,width:Math.max(600,Math.min(1200,area.width-500)),height:Math.min(760,area.height-100)},anchorBefore=structuredClone(anchor);
- const snapshot=(bounds=anchor)=>observer.stdout.emit('data',JSON.stringify({client:bounds?{...screen.dipToScreenRect(null,bounds),foreground:false,minimized:false}:null,game:null})+'\n');
+ const snapshot=(bounds=anchor)=>publishObservation(observer,{client:bounds?{...screen.dipToScreenRect(null,bounds),foreground:false,minimized:false}:null});
  snapshot();await until(()=>js(main,'!!document.querySelector("[data-client-connect],[data-action=sync]")'),'Client connection control missing');await click(main,'[data-client-connect],[data-action=sync]');await until(()=>{side=windows.find(w=>!w.isDestroyed()&&w.webContents.getURL().includes('surface=companion'));return side;},'Independent sidebar missing');
  await until(()=>js(side,'!!document.querySelector(".companion-shell")'),'Sidebar UI missing');await until(()=>js(side,'document.querySelectorAll(".companion-candidate").length===6'),'Six directly scrollable sidebar recommendations missing, including with autoSync disabled');
  assert.deepEqual(main.getBounds(),normal);assert.equal(await js(main,'window.buddy.bootstrap().then(b=>b.surface)'),'main');assert.equal(await js(side,'window.buddy.bootstrap().then(b=>b.surface)'),'companion');assert.equal(await js(main,'document.body.classList.contains("companion-mode")'),false);
@@ -182,7 +183,7 @@ async function run(){
  phase='GameStart';await js(main,'window.buddy.client(true)');assert.equal(side.isDestroyed(),true);assert.deepEqual(main.getBounds(),normal);await delay(1400);assert.equal(main.isDestroyed(),false,'Main renderer was destroyed during an in-flight IPC');const gameBeforeMainRelease=metrics();resumeDialog({canceled:true,filePaths:[]});await busyDialog;
  await until(()=>main.isDestroyed(),'Hidden main renderer was not released after operations settled');await delay(300);const game=metrics();assert.equal(game.surfaces.length,0);
  const mainWindow=()=>windows.find(w=>!w.isDestroyed()&&w.webContents.getURL().endsWith('/src/index.html'));
- const gameSnapshot=()=>observer.stdout.emit('data',JSON.stringify({client:null,game:{...screen.dipToScreenRect(null,anchor),foreground:true,minimized:false}})+'\n');
+ const gameSnapshot=()=>publishObservation(observer,{game:{...screen.dipToScreenRect(null,anchor),foreground:true,minimized:false}});
  gameSnapshot();trayMenu.items[0].click();await until(()=>{main=mainWindow();return main;},'Main did not reopen for the game disconnect fixture');
  await until(()=>js(main,'!!document.querySelector("#solo-role")'),'Reopened game fixture not ready');
  interruptPhase=true;const dropping=handlers.get('client-status')(event(main),true);main.destroy();

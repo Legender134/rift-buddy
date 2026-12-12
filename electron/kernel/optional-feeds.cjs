@@ -51,8 +51,8 @@ function createOptionalFeedCoordinator({
     },
     activate: async () => {
       await generation.activate();
-      if (!generation.hasAccepted() && generation.summary().phase !== 'pending') legacyFeed?.activate();
-      communityFeed.activate();
+      if (!generation.hasAccepted() && generation.summary().phase !== 'pending') await legacyFeed?.activate();
+      await communityFeed.activate();
       await Promise.all(optionalList.map(feed => Promise.resolve(feed.flushPending?.()).catch(() => null)));
     },
   };

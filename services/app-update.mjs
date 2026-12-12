@@ -12,7 +12,7 @@ import {atomicJSON} from './data.mjs';
 import {installedPayload} from './incremental-update.mjs';
 import {deltaManifestName,parseDeltaManifest} from '../src/core/app-update.mjs';
 import {partialStore} from './update-partial.mjs';
-import {verifyReleaseManifest,verifySignedChecksum} from './app-update-signature.mjs';
+import {verifiedReleaseProof,verifiedChecksumProof,verifyCachedRelease} from './app-update-signature.mjs';
 export const UPDATE_HOSTS=['github.com','release-assets.githubusercontent.com','objects.githubusercontent.com'];
 export const UPDATE_REDIRECT_LIMIT=5;
 const FEED_TIMEOUT=15000,TEXT_BYTES_LIMIT=65536,SETUP_BYTES_LIMIT=512*1024*1024,FILE_TIMEOUT=600000;
@@ -100,11 +100,18 @@ export function createAppUpdateService({currentVersion,installDir='',tempDir=os.
   return isNewerThan(release.version,currentVersion)?{status:'available',release:info}:{status:'current',release:info};
  }
  const removeFile=async file=>{try{await fs.unlink(file);}catch(error){if(error.code!=='ENOENT')throw error;}};
- const readRecord=async()=>{
+ const readRecord=async({installing=false}={})=>{
   let raw;
   if(!await safeTempRoot())return null;
-  try{raw=JSON.parse(await fs.readFile(storeFile,'utf8'));}catch(error){if(error.code==='ENOENT'||error instanceof SyntaxError)return null;throw error;}
+  try{
+   if(releasePublicKey!=null){
+    const info=await fs.lstat(storeFile);
+    if(!info.isFile()||info.isSymbolicLink()||info.size>192*1024)return null;
+   }
+   raw=JSON.parse(await fs.readFile(storeFile,'utf8'));
+  }catch(error){if(error.code==='ENOENT'||error instanceof SyntaxError)return null;throw error;}
   if(raw?.schema!==1||!ownsInstaller(raw.file)||!/^\d+\.\d+\.\d+$/.test(raw.version||'')||![raw.version,`v${raw.version}`].includes(raw.tag)||!/^[0-9a-f]{64}$/.test(raw.sha256||'')||!Number.isSafeInteger(raw.bytes)||raw.bytes<=0||raw.bytes>SETUP_BYTES_LIMIT)return null;
+  try{verifyCachedRelease(raw,releasePublicKey,currentVersion);}catch(error){if(installing)throw error;return null;}
   let stat;
   try{stat=await fs.lstat(raw.file);}catch(error){if(error.code!=='ENOENT')throw error;}
   if(stat&&(!stat.isFile()||stat.isSymbolicLink()))return null;
@@ -117,6 +124,15 @@ export function createAppUpdateService({currentVersion,installDir='',tempDir=os.
 const HASH_STREAM_BUFFER=1024*1024;
  // 复验已落盘文件的哈希（复用/续装路径）；失败则清理并返回 false。
  async function verify(record){
+  if(releasePublicKey!=null){
+   try{
+    verifyCachedRelease(record,releasePublicKey,currentVersion);
+    if(!ownsInstaller(record.file)||!await safeTempRoot())return false;
+    const stat=await fs.lstat(record.file);
+    if(!stat.isFile()||stat.isSymbolicLink()||stat.size!==record.bytes)return false;
+    if(record.kind==='incremental'&&!await installedPayload(installDir,currentVersion,{expectedHash:record.baseManifestSha256,verifyFiles:true}))return false;
+   }catch{return false;}
+  }
   try{const hash=crypto.createHash('sha256'),handle=await fs.open(record.file,'r');
   try{for await(const chunk of handle.createReadStream({highWaterMark:HASH_STREAM_BUFFER}))hash.update(chunk);}finally{await handle.close();}
   if(hash.digest('hex')!==record.sha256){await cleanup({partials:false});return false;}return true;}catch{await cleanup({partials:false}).catch(()=>{});return false;}
@@ -143,15 +159,15 @@ const HASH_STREAM_BUFFER=1024*1024;
   return removed;
  }
  const missingAsset=e=>/HTTP 404/.test(e?.message||'')?Error('新版安装包缺失，请等待维护者补传发布资产后重试'):e;
- async function downloadVia(release,{signal,onProgress,mirror,fallback=false,gitee=false,delta=null}){
+ async function downloadVia(release,{signal,onProgress,mirror,fallback=false,gitee=false,delta=null,proof=null}){
   const via=gitee?'gitee':mirror?'mirror':'direct';
   const setup=delta?.file||setupFileName(release.version),sum=checksumFileName(release.version);
   let manifest=null;
   if(gitee&&!delta){
    const {body}=await fetchOnce(giteeDownloadUrl(release.tag,mirrorManifestName(release.version)),{request,timeout:FEED_TIMEOUT,byteLimit:TEXT_BYTES_LIMIT,signal,resolveHost,insecureHosts,extraHosts:GITEE_HOSTS});
    const text=body.toString('utf8');
+   proof=verifiedReleaseProof('mirror',text,releasePublicKey);
    manifest=parseMirrorManifest(text,release);
-   if(releasePublicKey)verifyReleaseManifest('mirror',JSON.parse(text),releasePublicKey);
   }
   const localFailure=e=>{e.localFailure=true;return e;};
   const removeLocal=async file=>{try{await removeFile(file);}catch(e){throw localFailure(e);}};
@@ -218,7 +234,8 @@ const HASH_STREAM_BUFFER=1024*1024;
     const sumRes=await fetchOnce(releaseDownloadUrl(release.tag,sum),{request,timeout:FEED_TIMEOUT,byteLimit:TEXT_BYTES_LIMIT,signal,resolveHost,insecureHosts});
     const text=sumRes.body.toString('utf8');
     expected=parseChecksumFile(text,setup);
-    expectedBytes=verifySignedChecksum(text,{schema:1,version:release.version,file:setup,sha256:expected},releasePublicKey);
+    proof=verifiedChecksumProof(text,{schema:1,version:release.version,file:setup,sha256:expected},releasePublicKey);
+    expectedBytes=proof?.manifest.bytes;
    }
   }catch(e){if(!(signal?.aborted&&signal.reason==='pause'))await partials.clear();if(/HTTP 404/.test(e.message||'')){const m=Error('新版安装包缺失，请等待维护者补传发布资产后重试');m.checksumStage=true;throw m;}if(e.message!=='下载已取消')e.checksumStage=true;throw e;}
   const hash=crypto.createHash('sha256'),verifyHandle=await fs.open(target,'r');
@@ -226,10 +243,11 @@ const HASH_STREAM_BUFFER=1024*1024;
   const digest=hash.digest('hex');
   if(digest!==expected||expectedBytes!=null&&received!==expectedBytes||total!=null&&received!==total){await partials.clear();throw Error('下载文件与发布校验不一致，已删除；请稍后重试');}
   const final=target.replace(/\.part$/,'');
-  const record={schema:1,version:release.version,tag:release.tag,file:final,sha256:digest,bytes:received,via,fallback,kind:delta?'incremental':'full',...(delta?{fromVersion:delta.from,baseManifestSha256:delta.baseManifestSha256}:{}),downloadedAt:new Date().toISOString()};
+  const record={schema:1,...(proof?{proof}:{}),version:release.version,tag:release.tag,file:final,sha256:digest,bytes:received,via,fallback,kind:delta?'incremental':'full',...(delta?{fromVersion:delta.from,baseManifestSha256:delta.baseManifestSha256}:{}),downloadedAt:new Date().toISOString()};
   let recorded=false;
   const checkCancelled=()=>{if(signal?.aborted)throw Error('下载已取消');};
   try{
+   verifyCachedRelease(record,releasePublicKey,currentVersion);
    checkCancelled();await fs.rename(target,final);checkCancelled();
    await atomicJSON(storeFile,record);recorded=true;checkCancelled();await removeLocal(partials.checkpoint);return record;
   }catch(e){
@@ -247,12 +265,12 @@ const HASH_STREAM_BUFFER=1024*1024;
   for(const gitee of channels){try{
    const options={request,timeout:FEED_TIMEOUT,byteLimit:TEXT_BYTES_LIMIT,signal,resolveHost,insecureHosts,extraHosts:gitee?GITEE_HOSTS:[]};
    const {body}=await fetchOnce(gitee?giteeDownloadUrl(release.tag,name):releaseDownloadUrl(release.tag,name),options);
+   const text=body.toString('utf8'),proof=verifiedReleaseProof('delta',text,releasePublicKey);
    if(!gitee){const sums=await fetchOnce(releaseDownloadUrl(release.tag,checksumFileName(release.version)),options);if(crypto.createHash('sha256').update(body).digest('hex')!==parseChecksumFile(sums.body.toString('utf8'),name))throw Error('增量清单校验不一致');}
-   const manifest=parseDeltaManifest(body.toString('utf8'),release);
-   verifyReleaseManifest('delta',manifest,releasePublicKey);
+   const manifest=parseDeltaManifest(text,release);
    const delta=manifest.packages.find(item=>item.from===currentVersion&&item.baseManifestSha256===installed.sha256);
    if(!delta||!await installedPayload(installDir,currentVersion,{expectedHash:delta.baseManifestSha256,verifyFiles:true}))return null;
-   return {delta,gitee};
+   return {delta,gitee,proof:proof?{...proof,selected:delta}:null};
   }catch(error){
    if(signal?.aborted)throw error;
    if(error.releaseSignature){error.incremental=true;throw error;}
@@ -277,14 +295,14 @@ const HASH_STREAM_BUFFER=1024*1024;
     const channels=candidate.gitee?[{gitee:true},...(release.githubAvailable===false?[]:[{mirror:''}])]:[...(mirror?[{mirror}]:[]),{mirror:''},...(release.giteeAvailable?[{gitee:true}]:[])];
     let lastError;
     for(const [index,channel] of channels.entries()){
-     try{return await downloadVia(release,{signal,onProgress,...channel,delta:candidate.delta,fallback:index>0});}
-     catch(error){if(signal?.aborted||error.localFailure)throw error;lastError=error;}
+     try{return await downloadVia(release,{signal,onProgress,...channel,delta:candidate.delta,proof:candidate.proof,fallback:index>0});}
+     catch(error){if(signal?.aborted||error.localFailure||error.releaseSignature)throw error;lastError=error;}
     }
     // A transport failure must never silently turn a small delta into a full installer.
     lastError.incremental=true;throw lastError;
    }
   }catch(error){
-   if(signal?.aborted||error.localFailure||error.incremental)throw error;
+   if(signal?.aborted||error.localFailure||error.incremental||error.releaseSignature)throw error;
    onProgress?.({received:0,total:null,stage:'downloading',via:'direct',note:'incremental-fallback',kind:'full'});
   }
   if((release.source==='gitee'&&release.githubAvailable!==true)||preferGitee&&release.giteeAvailable!==false){
@@ -309,7 +327,7 @@ const HASH_STREAM_BUFFER=1024*1024;
   throw missingAsset(attemptError);
  }
  async function install(){
-  const record=await readRecord();
+  const record=await readRecord({installing:true});
   if(!record)throw Error('没有已下载的安装包，请先下载新版');
   if(!isNewerThan(record.version,currentVersion)){await cleanup({partials:false});throw Error('旧安装包已清理，请重新检查更新');}
   if(record.kind==='incremental'&&!await installedPayload(installDir,record.fromVersion,{expectedHash:record.baseManifestSha256,verifyFiles:true})){await cleanup({partials:false});throw Error('本地程序已变化，增量包已清除；重新下载将使用完整包');}
