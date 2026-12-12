@@ -5,7 +5,7 @@ const os = require('node:os');
 function createRoomCoordinator({
  guard,
  createRoomService,
- sanitizeNick,
+ scanRooms,
  initialRelayUrl,
  deriveAutoRoom,
  autoRoomNick,
@@ -17,6 +17,8 @@ function createRoomCoordinator({
  loadBallotRules,
  getState,
  getLatestClient,
+ getRoomAccount = () => null,
+ getPublicGameId = () => null,
  getSaveTask,
  saveCurrentState,
  refreshStatus,
@@ -28,8 +30,6 @@ function createRoomCoordinator({
  now = () => Date.now(),
 }) {
  let roomService = null;
- let roomNickInUse = '';
- let roomNickSourceRank = 0;
  let roomActionRevision = 0;
  let roomSessionGen = 0;
  let enablingRoomReconnect = null;
@@ -71,6 +71,65 @@ function createRoomCoordinator({
  let roomPublicShare = null;
  let ballotRoom = '';
  let roomBallotRound = 0;
+ let memberContext = '';
+ let memberRoster = '';
+ let bindingsSuspended = false;
+ let memberRevision = 0;
+ let lastMembers = '';
+ let memberBindingObservedAt = '';
+ const memberBindings = new Map();
+
+ function localBindings(snapshot){
+  const client = getLatestClient();
+  const ownCell = client?.session?.localPlayerCellId;
+  const self = snapshot?.members?.find(member => member.self);
+  const account = getRoomAccount({pending: true});
+  const gameId = client?.connected && client.phase === 'ChampSelect' ? getPublicGameId(client) : null;
+  const candidate = gameId && account?.key && Number.isInteger(ownCell) && self?.memberId && snapshot.room
+   ? JSON.stringify([roomSessionGen,snapshot.room,self.memberId,account.key,gameId,ownCell])
+   : '';
+  const bound = candidate && !account.verifying &&
+   getRoomUsagePublisher()?.allows?.(roomService,roomSessionGen,{memberId:self.memberId,room:snapshot.room});
+  const context = bound ? candidate : '';
+  // A periodic account probe temporarily hides the bindings. Keep them in
+  // memory only so the same confirmed account and roster can resume.
+  const suspended = !!candidate && account.verifying === true && candidate === memberContext;
+  const retained = suspended ? candidate : context;
+  if (retained !== memberContext) {
+   memberContext = retained;
+   memberBindings.clear();
+  }
+  const peers = (snapshot?.members || []).filter(member => !member.self && member.online !== false && member.memberId);
+  const uniquePeer = id => peers.filter(peer => peer.memberId === id).length === 1;
+  const players = (client?.party?.status === 'known' ? client.party.members || [] : []).filter(member => {
+   if (member.local || member.cellId === ownCell || !Number.isInteger(member.cellId) || !member.publicRiotId) return false;
+   const cells = client.session?.myTeam?.filter(player => player.cellId === member.cellId);
+   return cells?.length === 1 && String(cells[0].nameVisibilityType || '').toUpperCase() !== 'HIDDEN';
+  });
+  const playerAt = cell => players.filter(player => player.cellId === cell).length === 1
+   ? players.find(player => player.cellId === cell)
+   : null;
+  for (const [id,binding] of memberBindings) {
+   const player = playerAt(binding.cellId);
+   if (!uniquePeer(id) || player?.publicRiotId !== binding.publicRiotId) memberBindings.delete(id);
+  }
+  const eligiblePlayers = players.filter(player => playerAt(player.cellId) === player);
+  const roster = JSON.stringify([
+   eligiblePlayers.map(player => [player.cellId,player.publicRiotId]).sort(([a],[b]) => a-b),
+   peers.filter(peer => uniquePeer(peer.memberId)).map(peer => peer.memberId).sort(),
+  ]);
+  if ((suspended || bindingsSuspended) && roster !== memberRoster) memberBindings.clear();
+  memberRoster = roster;
+  bindingsSuspended = suspended;
+  const bindings = [...memberBindings].map(([memberId,{cellId}]) => ({memberId,cellId}));
+  const members = JSON.stringify([context,context ? [roster,bindings] : null]);
+  if (members !== lastMembers) {
+   lastMembers = members;
+   memberRevision++;
+   memberBindingObservedAt = client?.receivedAt || '';
+  }
+  return {gameId, context, uniquePeer, playerAt, bindings};
+ }
 
  const clearRoomBallot = () => {
   roomBallotRound++;
@@ -91,8 +150,25 @@ function createRoomCoordinator({
    error: roomAutoError,
    retryAt: roomAutoFailedUntil || null,
   });
-  return snapshot && snapshot.mode !== 'idle' ? {...decorated, sessionGen: roomSessionGen} : decorated;
+  const local = localBindings(snapshot);
+  return snapshot && snapshot.mode !== 'idle'
+   ? {...decorated, sessionGen: roomSessionGen, memberBindingRevision: memberRevision, ...(local.context ? {
+    memberBindingGameId: local.gameId, memberBindingObservedAt, memberBindings: local.bindings,
+   } : {})}
+   : decorated;
  };
+
+ let localBindingSignature = '';
+ function observeMemberBindings(){
+  const snapshot = roomService?.snapshot();
+  if (!snapshot || snapshot.mode === 'idle') return;
+  const decorated = decorateRoom(snapshot);
+  const signature = JSON.stringify([decorated.sessionGen,decorated.memberBindingRevision]);
+  if (signature !== localBindingSignature) {
+   localBindingSignature = signature;
+   publishRoomUpdate(decorated);
+  }
+ }
 
  const closeAutoRoom = reason => {
   if (!roomAutoKey) return false;
@@ -127,42 +203,36 @@ function createRoomCoordinator({
   return true;
  };
 
- const ensureRoom = wanted => {
-  const client = getLatestClient();
-  const prefs = getState().preferences;
-  const name = sanitizeNick(wanted);
-  const clean = name && name !== '队友' ? name : autoRoomNick({identity: client?.own, savedNick: prefs.roomNick});
-  if (roomService && roomNickInUse === clean) return roomService;
+ const beginRoom = () => {
   if (roomService) {
-   if (roomService.snapshot().mode !== 'idle') throw Error('请先离开房间再修改昵称');
+   if (roomService.snapshot().mode !== 'idle') throw Error('请先离开当前房间');
    roomService.dispose();
    roomService = null;
    onServiceChange(null);
   }
-  const detected = sanitizeNick(client?.own?.riotId) || sanitizeNick(client?.own?.summonerName);
-  roomNickInUse = clean;
-  roomNickSourceRank = clean === detected ? (detected.includes('#') ? 2 : 1) : 0;
-  roomService = createRoomService({
-   nick: clean,
+  const generation = roomSessionGen;
+  const service = createRoomService({
+   nick: autoRoomNick(),
+   allowChampionUsage: identity => generation === roomSessionGen && getRoomUsagePublisher()?.allows?.(service,generation,identity) === true,
    onUpdate: snapshot => {
+    if (service !== roomService) return;
     publishRoomUpdate(decorateRoom(snapshot));
     getRoomUsagePublisher()?.sync();
    },
    diagnostic,
   });
+  roomService = service;
   onServiceChange(roomService);
+  getRoomUsagePublisher()?.begin?.(service,generation);
   return roomService;
  };
 
- const forcedRoomNick = wanted =>
-  autoRoomNick({identity: getLatestClient()?.own, savedNick: wanted || getState().preferences.roomNick});
-
- const beginManualRoom = nick => {
+ const beginManualRoom = () => {
   roomActionRevision++;
   closeAutoRoom('manual-replacement');
-  const service = ensureRoom(forcedRoomNick(nick));
-  if (service.snapshot().mode === 'idle') roomSessionGen++;
-  return service;
+  if (roomService && roomService.snapshot().mode !== 'idle') throw Error('请先离开当前房间');
+  roomSessionGen++;
+  return beginRoom();
  };
 
  const observeRoomAuto = client => {
@@ -207,16 +277,6 @@ function createRoomCoordinator({
    roomAutoPin = null;
   }
   const decision = observeRoomAuto(client);
-  let renamedShare = null;
-  if (decision.action === 'hold' && decision.key === roomAutoKey && decision.reason === 'connected') {
-   const detected = sanitizeNick(client?.own?.riotId) || sanitizeNick(client?.own?.summonerName);
-   const rank = detected ? (detected.includes('#') ? 2 : 1) : 0;
-   if (detected === roomNickInUse) roomNickSourceRank = Math.max(roomNickSourceRank, rank);
-   if (detected && roomNickInUse !== detected && rank > roomNickSourceRank) {
-    renamedShare = {ballot: roomBallot, share: roomPublicShare, round: roomBallotRound};
-    decision.action = 'switch';
-   }
-  }
   if (decision.action === 'hold') return;
   if (decision.action === 'leave') {
    closeAutoRoom(decision.reason);
@@ -266,7 +326,7 @@ function createRoomCoordinator({
   roomAutoPin = derived.pin;
   try {
    const prefs = getState().preferences;
-   await ensureRoom(autoRoomNick({identity: client?.own, savedNick: prefs.roomNick})).relay({
+   await beginRoom().relay({
     url: initialRelayUrl(prefs.relayUrl),
     room: derived.code,
     pin: derived.pin,
@@ -289,17 +349,6 @@ function createRoomCoordinator({
   roomAutoFailedKey = null;
   roomAutoFailedUntil = 0;
   diagnostic(`auto room joined ${derived.code} (${decision.reason})`);
-  if (renamedShare && renamedShare.round === roomBallotRound && getLatestClient()?.party?.key === key) {
-   roomBallot = roomBallot || renamedShare.ballot;
-   roomPublicShare = roomPublicShare || renamedShare.share;
-   if (!roomPublicShare) return;
-   try {
-    getRoomUsagePublisher().publish({...roomPublicShare, ...(roomBallot ? {ballot: roomBallot} : {})}, {restoring: true});
-   } catch (error) {
-    roomAutoError = error?.message || '已连接房间，恢复分享失败';
-    publishRoomUpdate(decorateRoom(roomService.snapshot()));
-   }
-  }
  };
 
  const queueRoomAuto = () => {
@@ -330,9 +379,27 @@ function createRoomCoordinator({
     : roomAutoError
      ? decorateAutoRoom({mode: 'idle', members: [], transport: 'relay'}, {error: roomAutoError, retryAt: roomAutoFailedUntil || null})
      : null,
-  'room-host': async nick => decorateRoom(await beginManualRoom(nick).host()),
-  'room-join': async (target, nick) => decorateRoom(await beginManualRoom(nick).join(target || {})),
-  'room-relay': async (target, nick) => decorateRoom(await beginManualRoom(nick).relay(target || {})),
+  'room-host': async () => decorateRoom(await beginManualRoom().host()),
+  'room-join': async target => decorateRoom(await beginManualRoom().join(target || {})),
+  'room-relay': async target => decorateRoom(await beginManualRoom().relay(target || {})),
+  'room-bind-member': raw => {
+   const snapshot = roomService?.snapshot();
+   const local = localBindings(snapshot);
+   if (!local.context || raw?.sessionGen !== roomSessionGen || raw.roomId !== snapshot.room || raw.gameId !== local.gameId ||
+       raw.memberBindingRevision !== memberRevision ||
+       !local.uniquePeer(raw.memberId)) throw Error('房间或对局已变化，请重新确认成员');
+   if (raw.cellId === null) memberBindings.delete(raw.memberId);
+   else {
+    const player = local.playerAt(raw.cellId);
+    if (!player) throw Error('当前玩家身份待确认');
+    for (const [id,binding] of memberBindings) {
+     if (id !== raw.memberId && binding.cellId === raw.cellId) throw Error('该玩家已经对应房间中的另一位成员');
+    }
+    memberBindings.set(raw.memberId,{cellId:raw.cellId,publicRiotId:player.publicRiotId});
+   }
+   observeMemberBindings();
+   return decorateRoom(snapshot);
+  },
   'room-leave': () => {
    const pendingParty = enablingRoomReconnect?.key;
    roomActionRevision++;
@@ -447,7 +514,7 @@ function createRoomCoordinator({
    roomBallot = ballot;
    return decorateRoom(result);
   },
-  'room-scan': () => ensureRoom(getState().preferences.roomNick).scan(),
+  'room-scan': () => scanRooms({excludeRoom: roomService?.snapshot().room}),
   'room-addresses': () => {
    const list = [];
    for (const [name, items] of Object.entries(networkInterfaces())) {
@@ -457,13 +524,35 @@ function createRoomCoordinator({
    }
    return list;
   },
-  'room-reconnect': async () => {
+  'room-retry-current': async target => {
+   const service = roomService, snapshot = service?.snapshot();
+   if (!target || target.sessionGen !== roomSessionGen || target.roomId !== snapshot?.room ||
+       roomAutoKey || snapshot?.mode !== 'client' || snapshot.transport !== 'relay' || snapshot.link !== 'failed') {
+    throw Error('房间已变化或正在重连');
+   }
+   const action = ++roomActionRevision;
+   const result = await service.retryCurrent();
+   if (action !== roomActionRevision || service !== roomService || target.sessionGen !== roomSessionGen ||
+       result.room !== target.roomId || result.link !== 'connected') throw Error('房间已变化，已取消重新连接');
+   return decorateRoom(result);
+  },
+  'room-reconnect': async target => {
+   const matchesTarget = () => {
+    const current = roomService?.snapshot();
+    if (!current || current.mode === 'idle') return !target;
+    return !!roomAutoKey && current.transport === 'relay' && current.room === roomAutoCode &&
+     target?.sessionGen === roomSessionGen && target.roomId === current.room;
+   };
+   if (!matchesTarget()) throw Error('房间已变化，请按当前状态操作');
+   const initialPartyKey = getLatestClient()?.party?.key;
+   const expectedAutoGeneration = roomSessionGen + (roomAutoKey ? 0 : 1);
    const roomAction = ++roomActionRevision;
    const requireCurrent = () => {
     if (roomAction !== roomActionRevision) throw Error('房间操作已变化，已取消重新连接');
    };
    await refreshStatus(true);
    requireCurrent();
+   const requestedPartyKey = initialPartyKey || getLatestClient()?.party?.key;
    await roomAutoTask;
    requireCurrent();
    await getSaveTask().catch(() => {});
@@ -473,6 +562,25 @@ function createRoomCoordinator({
    if (!client.connected) throw Error('请先连接游戏客户端，再连接组队房间');
    if (!party?.key || Number(party.lobbyCount) < 1) {
     throw Error('尚未读取到当前组队标识；请回到组队大厅同步，或使用房间码加入');
+   }
+   // The refresh can finish the same automatic join an idle click requested.
+   // Reuse that handshake without accepting a room from a later generation.
+   const joined = roomService?.snapshot();
+   if (!target && party.key === requestedPartyKey && roomAutoKey === party.key &&
+       roomSessionGen === expectedAutoGeneration && joined?.mode === 'client' &&
+       joined.transport === 'relay' && joined.room === roomAutoCode && joined.link === 'connected') {
+    return decorateRoom(joined);
+   }
+   if (!matchesTarget()) throw Error('房间已变化，已取消重新连接');
+   if (target) {
+    if (roomAutoKey !== party.key) throw Error('房间已变化，已取消重新连接');
+    const service = roomService;
+    if (joined.link === 'connected') return decorateRoom(joined);
+    if (joined.link !== 'failed') throw Error('房间正在重连');
+    const result = await service.retryCurrent();
+    requireCurrent();
+    if (!matchesTarget() || service !== roomService) throw Error('房间已变化，已取消重新连接');
+    return decorateRoom(result);
    }
    const prefs = getState().preferences;
    if (prefs.roomAuto !== true || prefs.autoSync === false) {
@@ -489,6 +597,7 @@ function createRoomCoordinator({
      if (enablingRoomReconnect === enable) enablingRoomReconnect = null;
     }
    }
+   if (!matchesTarget()) throw Error('房间已变化，已取消重新连接');
    if (!closeAutoRoom('reconnect')) roomSessionGen++;
    roomService?.leave();
    roomAutoBlockedKey = null;
@@ -501,6 +610,9 @@ function createRoomCoordinator({
    if (!snapshot || snapshot.mode === 'idle' || snapshot.link !== 'connected') {
     throw Error(roomAutoError || '房间暂未连接，请稍后重试');
    }
+   if (roomAutoKey !== party.key || snapshot.room !== roomAutoCode) {
+    throw Error('房间已变化，已取消重新连接');
+   }
    return snapshot;
   },
  };
@@ -512,6 +624,8 @@ function createRoomCoordinator({
  return {
   handlers,
   getService: () => roomService,
+  getLocalRoom: () => roomService ? decorateRoom(roomService.snapshot()) : null,
+  observeMemberBindings,
   queueRoomAuto,
   roomAutoStep,
   closeAutoRoom,

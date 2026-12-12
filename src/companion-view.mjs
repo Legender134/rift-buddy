@@ -16,7 +16,7 @@ import {rankedConfigurationAdviceView} from './ranked-configuration-view.mjs';
 import {candidateRoster} from './core/candidate-roster.mjs';
 import {resultCooperation} from './core/creative-plan.mjs';
 import {subgroupNotice,reviewedPartySubgroups,reviewedSubgroupsSummary,reviewedSubgroupsNotice} from './subgroup-view.mjs';
-import {candidateReferencePortrait,heroClickAffordance,heroSelectionHint} from './hero-selection-affordance.mjs';
+import {candidateReferencePortrait,heroClickAffordance,heroActionAttributes,heroSelectionHint} from './hero-selection-affordance.mjs';
 import {pregamePhase,partyWithPregameIntents} from './core/pregame-intent.mjs';
 import {memberActionSummary} from './cooperation-view.mjs';
 import {companionHeroAction} from './core/companion-action.mjs';
@@ -48,7 +48,7 @@ import {escape as e,portrait,rosterPortrait,asset,button,gameDescription,roleIco
 import {ROLES,conventionalRole} from './core/rules.mjs';
 import {SHARDS,validCurrentHexReference} from './core/builds.mjs';
 import {configurationEvidenceView,sourceOpponentNotice} from './build-options-view.mjs';
-import {scopeSlots,clientDraftStatus,CLIENT_POSITION_ROLES,manualPlayerSlot,publicClientGameId} from './core/draft.mjs';
+import {scopeSlots,clientDraftStatus,CLIENT_POSITION_ROLES,manualPlayerSlot,localDraftPosition,publicClientGameId} from './core/draft.mjs';
 import {analyzeTeam} from './core/recommend.mjs';
 import {candidateSummary,candidateDetails,recommendationLoading,preferenceNoticeView,resultReviewedSubgroups} from './draft-result-view.mjs';
 import {findSavedBuild} from './core/build-favorites.mjs';
@@ -105,24 +105,28 @@ export function companionPlanView(data,plan,favorites=[],{surface='companion',it
  return s.readOnly?readOnlyConfigurationMarkup(html):html;
 }
 
-export function companionView({data,client,reconnectDraft=null,hexRound=null,enemyRoles=[],displayedRoster=null,slots,unassigned,enemy=[],bans=[],scope,soloRole,partyRangeMode='auto',playerPosition=null,style,tab,results,ballotKeys=[],generating,error,preparation,plan=preparation,favorites=[],configurationStatus={},applied=false,guideAutoShow=true,appVersion='',preferences={},room=null,roomContent='',rankings='',activePlan=null,pairRefresh={},overlap,recovery,adoptedShare='',draftNotice='',preparationStatus=null,taskControls='',taskPlan=null,taskComparing=false,claimingPosition=false,showAllCandidates=false,preselection=null,connectionBusy=false}){
+export function companionView({data,client,heroAction:actionForHero,reconnectDraft=null,hexRound=null,enemyRoles=[],displayedRoster=null,slots,unassigned,enemy=[],bans=[],scope,soloRole,partyRangeMode='auto',playerPosition=null,style,tab,results,ballotKeys=[],generating,error,preparation,plan=preparation,favorites=[],configurationStatus={},applied=false,guideAutoShow=true,appVersion='',preferences={},room=null,roomContent='',rankings='',activePlan=null,pairRefresh={},overlap,recovery,adoptedShare='',draftNotice='',preparationStatus=null,taskControls='',taskPlan=null,taskComparing=false,claimingPosition=false,showAllCandidates=false,preselection=null,connectionBusy=false}){
  if(client.mode?.id==='hex'||reconnectDraft)return hexCompanionView({data,client,reconnectDraft,slots,round:hexRound,tab,plan,favorites,configurationStatus,room,roomContent,preferences,connectionBusy});
  const ranked=rankedDraftPolicy(client).ranked,includePreselected=!ranked&&preferences.includePreselected===true;
  const hero=id=>data.champions.find(c=>c.id===id),analysis=analyzeTeam(slots,data.champions,{catalogStatus:data.catalogInfo?.status,patch:data.patch}),live=clientDraftStatus(client,slots,data.champions);
  const own=preparation?.own,b=preparation?.build;
- const heroAction=(id,role)=>companionHeroAction(client,hero(id),preferences.clickPrepare!==false);
+ const heroAction=actionForHero||((id,role)=>companionHeroAction(client,hero(id),preferences.clickPrepare!==false));
  const assigned=CLIENT_POSITION_ROLES[String(client.session?.myTeam?.find(p=>p.cellId===client.session.localPlayerCellId)?.assignedPosition||'').toUpperCase()];
  const manual=manualPlayerSlot(slots,client.session?.localPlayerCellId);
  const intent=!own&&companionPickIntent(client,data.champions,slots,{scope,soloRole,playerPosition,catalogStatus:data.catalogInfo?.status,patch:data.patch});
  const pendingOwn=intent?{id:intent.selection.id,role:intent.selection.role,positionKnown:intent.positionKnown}:null,actionOwn=own||pendingOwn;
- const ownRole=pregamePhase(client.phase)?preselection?.role||'':manual?.role||(playerPosition?.cellId===client.session?.localPlayerCellId?playerPosition?.role:'')||assigned||soloRole||(actionOwn?.positionKnown?actionOwn.role:'');
- const party=ranked?client.party:partyWithPregameIntents(client.party,room,preselection);
- const visibleRoster=recommendationDraft(slots,client.connected?client.session:null,data.champions,{ownRole,party});
- const rosterDisplayed=displayedRoster||companionRosterDraft(slots,client.connected?client.session:null,data.champions,{ownRole,party});
+ const fallbackRole=soloRole||(actionOwn?.positionKnown?actionOwn.role:'');
+ const ownRole=pregamePhase(client.phase)?preselection?.role||'':client.connected&&client.session?
+  localDraftPosition(slots,client.session,playerPosition,fallbackRole).role:fallbackRole;
+ const party=ranked?client.party:partyWithPregameIntents(client.party,room,preselection,{gameId:publicClientGameId(client)});
+ const eligibility=localPickEligibility(client,slots,data.champions,{scope,soloRole,playerPosition});
+ const draftOptions={ownRole,party,playerPosition,includePreselected,eligibleByRole:eligibility.eligibleByRole,bans};
+ const visibleRoster=recommendationDraft(slots,client.connected?client.session:null,data.champions,draftOptions);
+ const rosterDisplayed=displayedRoster||companionRosterDraft(slots,client.connected?client.session:null,data.champions,draftOptions);
  const availableResults=results.map((result,index)=>({result,index})).filter(({result})=>results.length===1||!activePlan?.id||result.creativePlan?.id!==activePlan.id);
  const candidates=availableResults.map(({result:r,index:i},rank)=>{
   const members=candidateRoster(r,visibleRoster,scope),combo=r.trio||r.duo||r.creativePlan?.curated;
-  const summary=candidateSummary(r,data),fit=lineupFit(r.slots,visibleRoster,data.champions,{scope:r.scope||scope,soloRole:r.soloRole||r.targets?.[0],clientSession:client.connected?client.session:null,party,includePreselected,editableRoles:r.targets,patch:data.patch,catalogStatus:data.catalogInfo?.status,catalogSelectionId:r.communityCombinationId});
+  const summary=candidateSummary(r,data),fit=lineupFit(r.slots,visibleRoster,data.champions,{scope:r.scope||scope,soloRole:r.soloRole||r.targets?.[0],clientSession:client.connected?client.session:null,...draftOptions,publicBans:bans,editableRoles:r.targets,patch:data.patch,catalogStatus:data.catalogInfo?.status,catalogSelectionId:r.communityCombinationId});
   const communityBadge=communityCombinationBadge(r,data);
   const caption=companionCandidateCaption(r,summary,communityBadge);
   return `<article class="companion-candidate" data-result-index="${i}"><div class="candidate-row"><span class="candidate-rank">#${rank+1}</span><div class="candidate-members" data-member-count="${members.length}">${members.map(s=>{
@@ -131,7 +135,7 @@ export function companionView({data,client,reconnectDraft=null,hexRound=null,ene
    if(s.referenceOnly)return candidateReferencePortrait(s,champion,{own,roleLabel:role});
    const action=heroAction(s.champion,s.role),unusual=!conventionalRole(champion,s.role);
    const label=`${e(champion?.name)} · ${role} · ${e(action.label)}`;
-   return `<button class="companion-hero candidate-member ${(r.targets||[]).includes(s.role)?'candidate-new':''}" data-own="${own}" data-action="companion-preview" data-result-index="${i}" data-id="${e(s.champion)}" data-role="${e(s.role)}" ${combo?`data-combo="${e(combo.id)}"`:''} aria-label="${label}" title="${label}${unusual?' · 非常规位置':''}">${portrait(champion,'sm')}${heroClickAffordance(action)}${roleIcon(s.role,'candidate-role-mark')}${own?'<span class="candidate-self">你</span>':''}${unusual?'<span class="candidate-unusual" title="非常规位置" aria-label="非常规位置">!</span>':''}</button>`;
+   return `<button class="companion-hero candidate-member ${(r.targets||[]).includes(s.role)?'candidate-new':''}" data-own="${own}" data-action="companion-preview" ${heroActionAttributes(action)} data-result-index="${i}" data-id="${e(s.champion)}" data-role="${e(s.role)}" ${combo?`data-combo="${e(combo.id)}"`:''} aria-label="${label}" title="${label}${unusual?' · 非常规位置':''}">${portrait(champion,'sm')}${heroClickAffordance(action)}${roleIcon(s.role,'candidate-role-mark')}${own?'<span class="candidate-self">你</span>':''}${unusual?'<span class="candidate-unusual" title="非常规位置" aria-label="非常规位置">!</span>':''}</button>`;
   }).join('')}</div>
    <div class="candidate-side"><div class="candidate-actions">${candidateBallotActions(room,ballotKeys[i],i)}</div><div class="candidate-fit">${lineupFitView(fit,{disclosure:'candidate-fit-'+i,ranking:true,community:!!communityBadge,prominent:true})}</div></div>
   </div><details class="candidate-details" data-companion-disclosure="candidate-${i}"><summary aria-label="查看${e(r.title)}的详情" aria-description="${e(caption.description)}">${caption.markup}</summary>${candidateDetails(r,i,data)}${button('use-result','采用整套方案','','small',`data-index="${i}" aria-label="采用${e(r.title)}"`)}</details>${rank===0?preferenceNoticeView(r):''}${subgroupNotice(r.creativePlan?.archetype==='curated'?r.creativePlan:!resultCooperation(r)?r.trio||r.duo:null,r.slots,data,members)}${reviewedSubgroupsSummary(resultReviewedSubgroups(r,data),r.slots,data)}</article>`;
@@ -142,11 +146,10 @@ export function companionView({data,client,reconnectDraft=null,hexRound=null,ene
  const picks=(ids,label)=>`<section class="companion-section companion-public"><h3>${label}</h3><div class="companion-public-picks">${ids.length?ids.map(id=>`<span>${portrait(hero(id),'sm')}${e(hero(id)?.name)}</span>`).join(''):'<small>尚无公开信息</small>'}</div></section>`;
  const team=`${picks(enemy,'敌方公开已选')}${picks(bans,'公开禁选')}<div class="companion-roster">${slots.map(s=>`<div class="companion-roster-row">${rosterPortrait(hero(s.champion),'sm')}<span><b>${roleName(s.role)}</b><small>${e(hero(s.champion)?.name||'尚未安排')}</small></span>${s.champion?button('move-slot','换位','','quiet small',`data-role="${s.role}"`):''}${scope!=='solo'?button('toggle-party',s.party?'我们':'队友','','small',`data-role="${s.role}"`):''}</div>`).join('')}</div>${unassigned.length?`<h3>已选 · 位置待确认</h3><div class="unassigned">${unassigned.map(p=>button('assign-import',portrait(hero(p.champion),'sm')+e(hero(p.champion)?.name)+(p.local?' · 你':''),'','small',`data-id="${p.champion}"`)).join('')}</div>`:''}<section class="companion-section"><h3>我方覆盖 · 已安排 ${analysis.known} / 5</h3><div class="companion-coverage">${[['frontline','前排'],['engage','开团'],['peel','保护'],['sustain','持续输出'],['poke','消耗'],['aoe','范围伤害']].map(([k,label])=>`<div><span>${label}</span><b>${analysis.known?(analysis.traits[k]?'已有 '+analysis.traits[k]:'尚缺'):'待确认'}</b></div>`).join('')}</div>${analysis.warnings.map(w=>`<p class="companion-caution">${e(w)}</p>`).join('')}${analysis.known?`<p class="companion-hint">${e(analysis.curve.label)} · ${e(analysis.control)}</p>`:''}${teamWindowsView(analysis)}</section>`;
 
- const eligibility=localPickEligibility(client,slots,data.champions,{scope,soloRole,playerPosition});
  const eligibilityLabel=({checked:'本机可选范围已核对',manual:'尚未核对客户端可选英雄',partial:'本机可选范围部分核对',position:'可选英雄与分路',unknown:'尚未核对客户端可选英雄'})[eligibility.status]||'查看可选范围';
  const eligibilityInfo=`<details class="companion-eligibility-status" data-companion-disclosure="eligibility" data-eligibility="${e(eligibility.status)}"><summary><span role="status">${e(eligibilityLabel)}</span></summary>${pickEligibilityView(eligibility)}${manual&&assigned&&manual.role!==assigned?`<p class="companion-position-note">方案：${roleName(manual.role)} · 客户端分路：${roleName(assigned)}。任务权益按客户端分路。</p>`:''}${manual?button('position-auto','恢复客户端位置','','quiet small'):''}${!['checked','manual'].includes(eligibility.status)?button('sync','重新同步','','quiet small'):''}</details>`;
  const curvesReady=rankedCurveReady(client,data,{slots});
- const incoming=rankedCurveView(client,data,{slots,enemyRoles})+(rankedCurveReplacesProposals(client,data,{slots})?'':roomBallotView(room,visibleRoster,data.champions,{scope,soloRole:ownRole,clientSession:client.connected?client.session:null,party,includePreselected,patch:data.patch,catalogStatus:data.catalogInfo?.status,streamer:preferences.ongoing?.streamer===true}));
+ const incoming=rankedCurveView(client,data,{slots,enemyRoles})+(rankedCurveReplacesProposals(client,data,{slots})?'':roomBallotView(room,visibleRoster,data.champions,{heroAction,scope,soloRole:ownRole,clientSession:client.connected?client.session:null,...draftOptions,publicBans:bans,patch:data.patch,catalogStatus:data.catalogInfo?.status,streamer:preferences.ongoing?.streamer===true}));
  const chosen=companionChosenViews({data,client,activePlan,own:actionOwn,ownRole,heroAction,preparationStatus,pending:!!pendingOwn});
  const compact=preferences.compactTeam!==false;
  const roster=companionRosterView({client,slots:rosterDisplayed,hero,ownRole,ranked,compact});

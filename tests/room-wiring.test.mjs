@@ -1,10 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
+import dgram from 'node:dgram';
+import {EventEmitter} from 'node:events';
+import {harness} from './fixtures/auto-room-harness.mjs';
+import {encodeDiscovery} from '../src/core/room.mjs';
+import {DISCOVERY_PORT} from '../services/room.mjs';
 
-// The room IPC surface spans three files that cannot run together on this
-// machine (Electron smoke tests are Windows-only), so pin the names
-// statically: preload, main guards and renderer usage must all agree.
+// Check that preload, the guarded handler registration, and renderer usage
+// all agree on the IPC surface.
 test('every room IPC channel exposed by preload has a guarded handler in main',async()=>{
  const preload=await fs.readFile(new URL('../electron/preload.cjs',import.meta.url),'utf8');
  const main=await fs.readFile(new URL('../electron/main.cjs',import.meta.url),'utf8');
@@ -13,7 +17,7 @@ test('every room IPC channel exposed by preload has a guarded handler in main',a
  const roomActions=await fs.readFile(new URL('../src/controllers/room-actions.mjs',import.meta.url),'utf8');
  const rendererRoom=app+'\n'+roomActions;
  const exposed=[...preload.matchAll(/ipcRenderer\.invoke\('([a-z-]+)'/g)].map(m=>m[1]).filter(name=>name.startsWith('room-'));
- assert.deepEqual(exposed.sort(),['room-addresses','room-ballot','room-host','room-join','room-leave','room-publish','room-reconnect','room-relay','room-scan','room-status']);
+ assert.deepEqual(exposed.sort(),['room-addresses','room-ballot','room-bind-member','room-host','room-join','room-leave','room-publish','room-reconnect','room-relay','room-retry-current','room-scan','room-status']);
  assert.match(main,/createRoomCoordinator\(\{/,'main must mount room-coordinator kernel');
  for(const channel of exposed)assert.match(roomKernel,new RegExp(`'${channel}':`),`${channel} is exposed but not registered in room-coordinator`);
  assert.match(main,/publishWindows\('room-update'/,'main must broadcast room updates to both app windows');
@@ -21,6 +25,42 @@ test('every room IPC channel exposed by preload has a guarded handler in main',a
  const used=[...new Set([...rendererRoom.matchAll(/api\.(room[A-Z]\w*|onRoomUpdate)/g)].map(m=>m[1]))];
  assert.ok(used.length>=8,`expected the renderer to use the full room API, saw ${used.join(',')}`);
  for(const name of used)assert.match(preload,new RegExp(`\\b${name}:`),`${name} is used by the renderer but not exposed in preload`);
+});
+
+test('room-scan discovers LAN rooms from idle and while joined without changing room identity',async t=>{
+ const h=harness();t.after(()=>h.dispose());
+ const sockets=[];
+ t.mock.method(dgram,'createSocket',()=>{
+  const socket=new EventEmitter();
+  socket.bind=(port,callback)=>{assert.equal(port,DISCOVERY_PORT);callback();};
+  socket.addMembership=()=>{};
+  socket.close=()=>{};
+  sockets.push(socket);
+  return socket;
+ });
+ t.mock.timers.enable({apis:['setTimeout']});
+ const status=h.handlers.get('room-status');
+ async function scan(joinedRoom){
+  const before=sockets.length,result=h.handlers.get('room-scan')();
+  assert.equal(sockets.length,before+1);
+  sockets.at(-1).emit('message',Buffer.from(encodeDiscovery({room:'482913',port:47834})),{address:'192.0.2.9'});
+  if(joinedRoom)sockets.at(-1).emit('message',Buffer.from(encodeDiscovery({room:joinedRoom,port:47835})),{address:'192.0.2.10'});
+  t.mock.timers.tick(2500);
+  assert.deepEqual(await result,[{room:'482913',port:47834,host:'192.0.2.9'}]);
+ }
+ assert.equal(status(),null);
+ await scan();
+ assert.equal(status(),null,'discovery must not create an idle room membership');
+ const joining=h.handlers.get('room-relay')({url:'ws://127.0.0.1',room:'123456',pin:'654321'});
+ for(let n=0;n<100&&!h.sockets.length;n++)await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(h.sockets.length,1);
+ const socket=h.sockets[0];socket.open();socket.welcome();
+ await joining;
+ const before=status(),sent=[...socket.sent];
+ await scan(before.room);
+ assert.deepEqual(status(),before);
+ assert.deepEqual(socket.sent,sent);
+ assert.equal(h.services.length,1,'discovery must not replace the joined service');
 });
 test('the automatic room decoration wraps updates, guards, leave state and the client poll',async()=>{
  const main=await fs.readFile(new URL('../electron/main.cjs',import.meta.url),'utf8');
@@ -35,12 +75,11 @@ test('the automatic room decoration wraps updates, guards, leave state and the c
  assert.match(main,/queueRoomAuto\(\)/,'the client poll must feed the auto room step');
  assert.match(roomKernel,/auto: !!roomAutoKey && !!roomAutoPin/,'only an established auto room may be marked as one');
  assert.match(roomKernel,/autoRoomDecision\(\{[\s\S]{0,120}?enabled,[\s\S]{0,80}?connected: !!client\?\.connected/);
- assert.match(roomKernel,/forcedRoomNick = wanted =>[\s\S]{0,100}?autoRoomNick\(\{identity: getLatestClient\(\)\?\.own/,'manual rooms must force the detected game id over the typed nickname');
- assert.match(roomKernel,/decision\.key === roomAutoKey && decision\.reason === 'connected'/,'a nickname upgrade runs only in a steady connected auto room');
- assert.match(roomKernel,/roomNickInUse !== detected && rank > roomNickSourceRank/,'a fallback nick upgrades toward the detected game id, never away from a name');
+ assert.match(roomKernel,/nick: autoRoomNick\(\)/,'the room service receives a fresh alias at entry');
+ assert.match(roomKernel,/getRoomUsagePublisher\(\)\?\.allows\?\.\(service,generation,identity\)/);
+ assert.doesNotMatch(roomKernel,/roomNickSourceRank|riotId/);
  assert.match(roomKernel,/Number\(client\.party\?\.lobbyCount\) >= 1 && client\.party\?\.key\) roomAutoGoneSince = null/,'an unreadable identifier counts as missing evidence');
  assert.match(roomKernel,/blockedKey: roomAutoBlockedKey,[\s\S]{0,60}?failedKey: roomAutoFailedKey,[\s\S]{0,60}?failedRetryAt: roomAutoFailedUntil/);
- assert.match(roomKernel,/identity: client\?\.own, savedNick: prefs\.roomNick/,'the room nickname comes from the public game id');
  assert.match(roomKernel,/roomAutoGoneSince = roomAutoGoneSince \?\? now\(\)/);
  assert.match(roomKernel,/roomAutoOfflineSince = roomAutoOfflineSince \?\? now\(\)/);
  assert.match(roomKernel,/if \(roomAutoKey && roomService && roomService\.snapshot\(\)\.mode === 'idle'\) \{[\s\S]{0,100}?roomAutoKey = null;/,'a service that went idle must release the key');
@@ -55,7 +94,7 @@ test('only this process keeps the lobby identifier and the auto room closes with
  const main=await fs.readFile(new URL('../electron/main.cjs',import.meta.url),'utf8');
  const roomKernel=await fs.readFile(new URL('../electron/kernel/room-coordinator.cjs',import.meta.url),'utf8');
  assert.match(main,/const forRenderer=client=>\{/,'the renderer must not receive the lobby identifier');
- assert.match(main,/const \{own,party,\.\.\.rest\}=client,\{key,\.\.\.cleanParty\}=party\|\|\{\};/,'the identity used as the room nickname must be stripped');
+ assert.match(main,/const \{own,party,usageConnection,region,\.\.\.rest\}=client,\{key,\.\.\.cleanParty\}=party\|\|\{\};/,'account and connection validation fields stay in main');
  assert.match(main,/return \{\.\.\.rest,.*\.\.\.\(party\?\{party:cleanParty\}:\{\}\)\};/,'a missing party must stay missing');
  for(const boundary of [/publishWindows\('client-update',forRenderer\(latestClient\)\)/,/guard\('client-status',async force=>forRenderer\(await status\(force\)\)\)/,/guard\('authorize-client'[\s\S]{0,200}?forRenderer\(await status\(true\)\)/,/guard\('window-info'[\s\S]{0,300}?client:forRenderer\(latestClient\)/])assert.match(main,boundary,'every renderer-facing client snapshot must be stripped');
  const bootstrap=main.slice(main.indexOf(" guard('bootstrap'"),main.indexOf(' const {windowInfo}'));

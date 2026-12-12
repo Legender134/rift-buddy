@@ -4,8 +4,8 @@ import {communityFitException} from './recommendation-community.mjs';
 
 // Use the very same public-roster projection as the visible score, including
 // incomplete evidence and fixed-position conflict caps. Never use grade.score.
-export function recommendationFit(entry,{slots,champions,scope,soloRole,clientSession,party,includePreselected,patch,catalogStatus,context,details}={}){
- return lineupFit(entry.slots,slots,champions,{scope:scope||entry.scope,soloRole:soloRole||entry.soloRole||entry.targets?.[0],clientSession,party,includePreselected,editableRoles:entry.targets,patch,catalogStatus,catalogSelectionId:entry.communityCombinationId,context,details});
+export function recommendationFit(entry,{slots,champions,scope,soloRole,clientSession,party,includePreselected,patch,catalogStatus,context,details,publicBans,enemy,eligibleByRole,ownRole,playerPosition}={}){
+ return lineupFit(entry.slots,slots,champions,{scope:scope||entry.scope,soloRole:soloRole||entry.soloRole||entry.targets?.[0],clientSession,party,includePreselected,editableRoles:entry.targets,patch,catalogStatus,catalogSelectionId:entry.communityCombinationId,context,details,publicBans,enemy,eligibleByRole,ownRole,playerPosition});
 }
 export function meetsRecommendationFit(fit,minimum=60){
  if(fit.compatible===false)return false;

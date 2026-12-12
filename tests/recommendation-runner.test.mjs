@@ -98,3 +98,21 @@ test('application calculation and cancellation keep the latest task through old 
  f.reply(f.workers[1],0,[{id:'replacement'}]);assert.deepEqual((await second).rows,[{id:'replacement'}]);assert.equal(context.activeRecommendation,null);
  const third=context.calculateRecommendation(f.input);assert.equal(f.workers.length,3);f.reply(f.workers[2]);await third;assert.equal(context.activeRecommendation,null);
 });
+
+test('managed factory initialization and changes use revision and references without a factory string',async t=>{
+ const f=fixture();t.after(()=>f.runner.dispose());
+ const input={...f.input,builds:{},champions:[],pairStatistics:{}},stringify=JSON.stringify;
+ let full=0;
+ try{
+  JSON.stringify=(value,...args)=>{if(value?.catalog&&value?.champions&&value?.pairStatistics&&value?.builds)full++;return stringify(value,...args);};
+  async function run(revision,initialize){
+   const task=f.runner.run(input,{snapshotRevision:revision}),worker=f.workers[0];
+   assert.equal(worker.sent.at(-1).initialize,initialize);f.reply(worker);await task.promise;
+  }
+  await run(0,true);await run(0,false);await run(1,true);
+  for(const name of ['catalog','champions','builds','pairStatistics']){
+   input[name]=structuredClone(input[name]);await run(1,true);
+  }
+  assert.equal(full,0);
+ }finally{JSON.stringify=stringify;}
+});

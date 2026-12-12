@@ -1,6 +1,6 @@
-import {isReadableHexData} from './hex-data-current.mjs';
+import {isCurrentHexData,isReadableHexData} from './hex-data-current.mjs';
 import {hexCatalogDisabled} from './hex-catalog.mjs';
-import {ULTIMATE_AUGMENT_IDS} from './hex-mechanics.mjs';
+import {reviewedHexMechanic,ULTIMATE_AUGMENT_IDS} from './hex-mechanics.mjs';
 import {validHexReference} from './builds.mjs';
 import {validHexPoolRecord,validHexAugmentStats} from './hex-pool-evidence.mjs';
 import {describeRadarEvidenceScope,getRadarEvidenceAugmentIds,getRadarGameplayNote} from './community-radar.mjs';
@@ -14,6 +14,7 @@ const STAT_RARITY_TO_KEY=Object.freeze({Prismatic:'kPrismatic',Gold:'kGold',Silv
 const TIER_RANK=Object.freeze({S:4,A:3,B:2,'—':1,C:0});
 const TIER_LABELS=Object.freeze({S:'必看',A:'强推',B:'可用',C:'慎选','—':'样本少'});
 const RADAR_EVIDENCE_RANK=Object.freeze({'stat-backed':2,'community-trending':1,'conflict-warning':0});
+export const HEX_NO_CLEAR_CHOICE='当前证据不足，暂无法区分优先级';
 
 // Cross-patch durable mechanic relationships (independent of per-patch text hashes).
 const SYNERGY_PAIRS=[
@@ -259,7 +260,8 @@ const AUGMENT_ITEM_AFFINITY={
 function lookupAugmentComboStat({data,hero,offerId,ownedIds,catalog}){
  if(!ownedIds?.length||!offerId||!data?.hexBuilds)return null;
  const ref=data.hexBuilds[hero];
- const heroStats=ref&&ref.patch===data.patch?validHexAugmentStats(ref.augmentStats,hero,data.patch):null;
+ const champion=data.champions?.find(row=>row.id===hero);
+ const heroStats=champion&&isReadableHexData(data)&&validHexReference(ref,champion,data)?validHexAugmentStats(ref.augmentStats,hero,data.patch):null;
  const heroCombos=heroStats?.combos||[];
  const heroMatches=[];
  for(const ownId of ownedIds){
@@ -283,7 +285,7 @@ function lookupAugmentComboStat({data,hero,offerId,ownedIds,catalog}){
   let wSum=0,wrSum=0,dSum=0,count=0;
   for(const [otherHero,otherRef] of Object.entries(data.hexBuilds)){
    if(!otherRef||otherRef.patch!==data.patch||!otherRef.augmentStats?.combos?.length)continue;
-   const hit=otherRef.augmentStats.combos.find(c=>c.a===a&&c.b===b);
+   const hit=validHexAugmentStats(otherRef.augmentStats,otherHero,data.patch)?.combos?.find(c=>c.a===a&&c.b===b);
    if(!hit)continue;
    const w=Math.max(0.15,hit.pickRate||0.2);
    wSum+=w;wrSum+=hit.winRate*w;dSum+=hit.delta*w;count++;
@@ -375,7 +377,7 @@ export function buildHexOwnedEquipmentPlan({data,hero,owned=[],liveInventory=nul
 
 // Strictly current-patch combos by default (no cross-patch stale routes unless opted in).
 export function hexAdaptiveCombos({data,hero,owned=[],options=[],limit=8,allowCrossPatch=false}={}){
- if(!hero||!isReadableHexData(data))return [];
+ if(!hero||!isReadableHexData(data)||(!allowCrossPatch&&!isCurrentHexData(data)))return [];
  const champion=data.champions.find(c=>c.id===hero);
  if(!champion)return [];
  const catalog=new Map((data.augments||[]).map(a=>[a.id,a]));
@@ -426,47 +428,34 @@ export function hexAdaptiveCombos({data,hero,owned=[],options=[],limit=8,allowCr
 
 export {formatHexPoints};
 
-function samePoolRerollAdvice({tierModel,cards,catalog,statRows,bestCard,rerollSuggested,uniqueOffers,owned,round}){
- if(cards.length!==3||tierModel.mode!=='winrate')return null;
- const poolRarity=cards[0].rarity;
- // The tier display defaults unclassified entries to gold. A reroll estimate needs a reported rarity.
- if(!cards.every(card=>card.rarity===poolRarity&&tierModel.byId.has(card.id)&&
-  (HEX_RARITY_ORDER.includes(catalog.get(card.id)?.rarity)||statRows.some(row=>row.id===card.id))))return null;
- const allConflict=cards.every(card=>card.conflicts.length>0);
- if(!allConflict&&(!Number.isFinite(bestCard?.delta)||tierModel.byId.get(bestCard.id)?.withheld))return null;
- const bestDelta=allConflict?0:bestCard.winRate-bestCard.baselineWinRate;
-
- const excludedIds=new Set([...owned.map(Number),...uniqueOffers]);
- const pool=tierModel.all.filter(row=>row.rarity===poolRarity&&!excludedIds.has(row.id)
-  &&!row.withheld&&row.games>=40&&Number.isFinite(row.delta));
- if(pool.length<6)return null;
- const effectiveRound=Number.isInteger(round)&&round>=1&&round<=4?round:Math.min(4,owned.length+1);
- let upgrades=0,totalDelta=0;
- for(const row of pool){
-  // A conflicting draw contributes no improvement, even if its measured rate is high.
-  if(row.conflicts.length)continue;
-  const delta=row.winRate-row.baselineWinRate;
-  totalDelta+=delta-bestDelta;
-  if(allConflict||delta>bestDelta)upgrades++;
- }
- const evDelta=totalDelta/pool.length;
- const poolMeanDelta=round1(bestDelta+evDelta);
- const upgradeChance=upgrades/pool.length;
- const shouldReroll=rerollSuggested||!bestCard||bestCard.tier==='C'||(evDelta>=1.5&&upgradeChance>=0.65&&bestDelta<0);
- const label=`第${effectiveRound}轮同池均差 ${formatHexPoints(poolMeanDelta,'点')}`+
-  `，重随提升概率 ${Math.round(upgradeChance*100)}%（${pool.length} 项等权估算${allConflict?'，以避开冲突计':''}）`;
- return {effectiveRound,poolRarity,poolSize:pool.length,poolMeanDelta,
-  upgradeChance:Math.round(upgradeChance*100)/100,evDelta:round1(evDelta),shouldReroll,allConflict,label};
+// Selected-game statistics describe past outcomes. Neither the eligible draw
+// pool nor its sampling distribution is known, even for a confirmed round.
+function historicalComparison({tierModel,cards,catalog,statRows,reference,round}){
+ if(!reference||tierModel.mode!=='winrate'||cards.length!==3)return null;
+ const rarity=reference.rarity;
+ const measured=row=>row&&!row.owned&&!row.conflicts.length&&!row.withheld&&row.games>=40&&
+  Number.isFinite(row.winRate)&&Number.isFinite(row.baselineWinRate);
+ if(!measured(tierModel.byId.get(reference.id)))return null;
+ const reported=new Set(statRows.filter(row=>STAT_RARITY_TO_KEY[row.rarity]===rarity).map(row=>row.id));
+ if(!cards.every(card=>card.rarity===rarity&&tierModel.byId.has(card.id)&&
+  (catalog.get(card.id)?.rarity===rarity||reported.has(card.id))))return null;
+ const offered=new Set(cards.map(card=>card.id));
+ const compared=tierModel.all.filter(row=>measured(row)&&row.rarity===rarity&&reported.has(row.id)&&!offered.has(row.id));
+ if(compared.length<6)return null;
+ const delta=reference.winRate-reference.baselineWinRate;
+ return {kind:'historical-comparison',rarity,referenceId:reference.id,comparedCount:compared.length,
+  higherCount:compared.filter(row=>row.winRate-row.baselineWinRate>delta).length,
+  round:Number.isInteger(round)&&round>=1&&round<=4?round:null};
 }
 
 export function evaluateHexOffers({data,hero,offers=[],owned=[],round=null,liveInventory=null,inventoryKnown}={}){
- owned??=[];
+ owned=[...new Set((owned||[]).map(Number).filter(id=>Number.isSafeInteger(id)&&id>0))];
  const uniqueOffers=[...new Set((offers||[]).map(Number).filter(id=>Number.isSafeInteger(id)&&id>0))].slice(0,4);
  const tierModel=hexHeroAugmentTiers({data,hero,owned});
  const inventory=confirmedInventory(liveInventory,inventoryKnown);
  const combos=hexAdaptiveCombos({data,hero,owned,options:uniqueOffers,limit:12,allowCrossPatch:false});
  const ref=data?.hexBuilds?.[hero];
- const validRef=ref&&ref.patch===data?.patch?ref:null;
+ const validRef=tierModel.hero&&validHexReference(ref,data.champions.find(c=>c.id===hero),data)?ref:null;
  const mayhemItems=currentHexItemChoices(data,hero);
  const coreItemIds=(validRef?.core?.[0]?.items||[]).filter(id=>purchasableHexItem(data,id));
  const bootId=(validRef?.boots?.[0]?.items||[]).find(id=>purchasableHexItem(data,id));
@@ -506,7 +495,24 @@ export function evaluateHexOffers({data,hero,offers=[],owned=[],round=null,liveI
    synergies.push(`社区套路成型「${radarMatch.title}」`);
   }
   const comboBonus=comboStat&&!conflicts.length?Math.max(-40,Math.min(90,comboStat.delta*(comboStat.scope==='hero'?4.5:2))):0;
-  const score=(entry?.score??0)+(combo&&combo.augment.id===id?18:0)+comboBonus;
+  const routeBonus=combo?.augment.id===id?18:0;
+  const score=(entry?.score??0)+routeBonus+comboBonus;
+  const supportedStats=entry&&!entry.withheld&&entry.games>=40&&Number.isFinite(entry.delta);
+  // A descriptive link, an OP.GG badge or a different champion's results
+  // cannot confer first-choice eligibility. Check both sides of a reviewed
+  // interaction, or use independently measured current champion pairs.
+  const reviewedPair=entry&&isCurrentHexData(data)&&reviewedHexMechanic(rawAug,data.patch)&&SYNERGY_PAIRS.some(([a,b])=>{
+   const other=a===id?b:b===id?a:null;
+   return other&&owned.includes(other)&&reviewedHexMechanic(catalog.get(other),data.patch);
+  });
+  const measuredPair=comboStat?.scope==='hero'&&comboStat.delta>0&&comboStat.pickRate>0&&
+   tierModel.byId.has(comboStat.partnerId)&&!!entry;
+  const supported=!!(supportedStats||reviewedPair||measuredPair);
+  // A source highlight can affect catalogue presentation, never a tie
+  // between otherwise identical measurements in the three-card decision.
+  const measuredTier=supportedStats?classifyStatisticalTier({...entry,opggFeatured:false}):'—';
+  const rankingScore=TIER_RANK[measuredTier]*100+(supportedStats?entry.smoothedDelta*10:0)
+   +(reviewedPair?35:0)+(measuredPair?comboBonus:0);
   return {
    slot:index,id,
    name,
@@ -523,28 +529,35 @@ export function evaluateHexOffers({data,hero,offers=[],owned=[],round=null,liveI
    comboTitle:combo?.title||null,comboTip:combo?.summary||null,comboCrossPatch:false,
    keyItems,nextItemHint,description:entry?.description||cleanText(rawAug?.description),
    score:Math.round(score*100)/100,
+   rankingScore:Math.round(rankingScore*100)/100,
+   supported,
    recommended:false,
   };
  });
 
- const incompleteOffers=cards.length>0&&cards.length<3;
- const rerollSuggested=cards.length===3&&cards.every(c=>c.conflicts.length>0||c.tier==='C');
- const bestCard=cards.filter(c=>!c.conflicts.length&&!c.owned).sort((a,b)=>b.score-a.score)[0];
- const best=incompleteOffers||rerollSuggested?null:bestCard;
- const rerollAdvice=samePoolRerollAdvice({tierModel,cards,catalog,statRows:validRef?.augmentStats?.rows||[],bestCard,rerollSuggested,uniqueOffers,owned,round});
+ const recognized=cards.filter(card=>tierModel.byId.has(card.id)||card.conflicts.length).length;
+ const incompleteOffers=offers?.length!==3||cards.length!==3||recognized!==3;
+ const rerollSuggested=!incompleteOffers&&cards.every(card=>!card.owned&&card.conflicts.length>0);
+ const allWeak=!incompleteOffers&&cards.every(card=>card.tier==='C'&&!card.conflicts.length&&!card.owned);
+ const [leader,runnerUp]=cards.filter(c=>!c.conflicts.length&&!c.owned).sort((a,b)=>b.rankingScore-a.rankingScore||a.id-b.id);
+ const clearLead=leader?.supported&&(!runnerUp||leader.rankingScore>runnerUp.rankingScore);
+ const reference=!incompleteOffers&&clearLead?leader:null;
+ const best=allWeak?null:reference;
+ const comparison=historicalComparison({tierModel,cards,catalog,statRows:validRef?.augmentStats?.rows||[],reference,round});
  if(best)best.recommended=true;
  const conflictingCard=incompleteOffers?cards.find(c=>c.conflicts.length):null;
  const summary=incompleteOffers
-  ?`${conflictingCard?`【${conflictingCard.name}】${conflictingCard.conflicts[0]}。`:''}仅识别到 ${cards.length}/3 张候选，请补全其余选项后再比较首选`
+  ?`${conflictingCard?`【${conflictingCard.name}】${conflictingCard.conflicts[0]}。`:''}${recognized<3?`仅识别到 ${recognized}/3 张候选，请补全其余选项后再比较首选`:'候选数量不匹配，请重新确认三张候选'}`
   :rerollSuggested
-  ?'三张均偏弱或冲突，建议重随'
+  ?'三张均与已选强化冲突，可考虑刷新'
+  :allWeak?'三张候选的历史表现均偏弱，实际刷新结果未知。'
   :best
    ?`推荐【${best.name}】${best.tier!=='—'?' · '+best.tier+'级':''}${best.winRate!==null?' · 胜率 '+best.winRate.toFixed(1)+'%':''}${best.delta!==null?' · 较英雄基准 '+formatHexPoints(best.delta):''}`
-   :'当前版本统计样本较少，请结合局内效果选择';
+   :HEX_NO_CLEAR_CHOICE;
 
  const ownedAugments=(owned||[]).map(id=>{const a=data?.augments?.find(x=>x.id===id);return a?{id:a.id,name:a.name}:null;}).filter(Boolean);
  return {
   hero:tierModel.hero,patch:tierModel.patch,mode:tierModel.mode,source:tierModel.source,
-  ownedAugments,cards,bestId:best?.id??null,incompleteOffers,rerollSuggested,summary,rerollAdvice,
+  ownedAugments,cards,bestId:best?.id??null,incompleteOffers,rerollSuggested,summary,comparison,
  };
 }

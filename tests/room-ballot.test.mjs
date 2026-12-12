@@ -36,6 +36,20 @@ test('ignored hovers and incomplete identity do not withdraw proposals; preselec
  session.myTeam.push({...session.myTeam[1]});assert.equal(roomBallotBoard(room,current,champions,{clientSession:session}).length,1);
 });
 
+test('completed bans and enemy locks withdraw proposals, but invalid hovers release their lane',()=>{
+ const room={members:[{nick:'甲',share:state(a,null)}]},current=a.lineup.map(slot=>({...slot,party:true})),key=id=>champions.find(c=>c.id===id).key;
+ const session={localPlayerCellId:0,allowDuplicatePicks:false,myTeam:[{cellId:0,championId:0},{cellId:1,championPickIntent:key('Jinx'),assignedPosition:'BOTTOM'}],bans:{myTeamBans:[],theirTeamBans:[]}};
+ const board=(clientSession,options={})=>roomBallotBoard(room,current,champions,{clientSession,includePreselected:true,...options});
+ assert.equal(board(session).length,0,'The valid teammate hover reserves bottom');
+ const released={...session,actions:[{type:'ban',actorCellId:5,championId:key('Jinx'),completed:true}]};
+ assert.equal(board(released).length,1);
+ assert.equal(board({...released,actions:[...released.actions,{type:'ban',actorCellId:6,championId:key('Ashe'),completed:true}]}).length,0);
+ for(const [allowDuplicatePicks,pickState,count] of [[false,'locked',0],[false,'selecting',1],[true,'locked',1]]){
+  const enemy={...released,allowDuplicatePicks,theirTeam:[{cellId:5,championId:key('Ashe'),pickState}]};
+  assert.equal(board(enemy).length,count);
+ }
+});
+
 test('manual player positions take precedence over assigned lanes when checking proposal availability',()=>{
  const room={members:[{nick:'甲',share:state(a,null)}]},current=a.lineup.map((s,i)=>({...s,party:true,clientCellId:i,manualPosition:true})),key=champions.find(c=>c.id==='Ashe').key;
  const session={localPlayerCellId:0,myTeam:[{cellId:0,championId:0},{cellId:1,championId:key,pickState:'locked',assignedPosition:'SUPPORT'}]};

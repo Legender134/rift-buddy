@@ -5,6 +5,7 @@ import {validateItemSet} from '../src/core/item-sets.mjs';
 import {validateSummonerIds,summonerOptions} from '../src/core/summoner-selection.mjs';
 import {runeWriteContext,validateRuneWriteContext,sameRuneWriteContext,champSelectGameId} from '../src/core/rune-context.mjs';
 import {normalizeChampionIds} from '../src/core/pick-eligibility.mjs';
+import {otherAllyDraftKeys,unavailableDraftKeys} from '../src/core/ranked-draft.mjs';
 import {sanitizeGame,identifyMode} from '../src/core/game-mode.mjs';
 import {selectionRead} from './hex-selection-queue.mjs';
 
@@ -14,6 +15,7 @@ export function validateClientPreparation(value,data){
  const champion=data.champions.find(c=>c.id===value?.champion),context=validateRuneWriteContext(value?.context);
  const hexHover=value?.mode==='hex'&&value?.preselectOnly===true&&context.phase==='ChampSelect';
  if(!champion)throw Error('请在选人阶段核对英雄');
+ if(value.claimPosition===true&&(value.preselectOnly!==true||value.mode!=='rift'||['page','summoners','itemSet','notice'].some(field=>Object.hasOwn(value,field))))throw Error('分路占位只允许预选英雄');
  if(!hexHover&&(!['top','jungle','mid','bottom','support'].includes(value.role)||value.mode!=='rift'||context.phase!=='ChampSelect'))throw Error('请在峡谷选人阶段核对英雄、位置和方案');
  const sessionGameId=String(value.sessionGameId||'');
  if(!/^[1-9]\d{0,19}$/.test(sessionGameId)||context.gameId&&context.gameId!==sessionGameId)throw Error('尚未确认本局编号，请同步客户端后重试');
@@ -30,7 +32,7 @@ export function validateClientPreparation(value,data){
   summoners:[...summoners],preserveFlashSlot:value.preserveFlashSlot!==false,preselectOnly:value.preselectOnly===true,claimPosition:value.claimPosition===true,itemSet,...preserveExistingPick,
   ...(value.notice?{notice:value.notice}:{})};
 }
-export async function prepareClientSelection({value,data,installPath='',ownedPageId},{discover=path=>discoverClient(path,{reuseSnapshot:true}),request=lcuRequest,writeRunes=writeRunePage,writeItems=importItemSet,isCurrent=()=>true,isCurrentSession=()=>true,signal,beforeWrite=()=>{}}={}){
+export async function prepareClientSelection({value,data,installPath='',ownedPageId,itemSetOwnershipRoot},{discover=path=>discoverClient(path,{reuseSnapshot:true}),request=lcuRequest,writeRunes=writeRunePage,writeItems=importItemSet,isCurrent=()=>true,isCurrentSession=()=>true,signal,beforeWrite=()=>{}}={}){
  const selected=validateClientPreparation(value,data);let writing=false;
  const readOnly=read=>selectionRead(read,writing?undefined:signal),auth=await readOnly(()=>discover(installPath));
  if(!auth?.port)throw Error('请先连接客户端并确认 Windows 权限');
@@ -77,17 +79,17 @@ export async function prepareClientSelection({value,data,installPath='',ownedPag
   if(pickable===null||disabled===null)throw Error('未能确认本局可选范围，尚未预选');
   return {pickable,disabled};
  };
- const takenByTeammate=session=>session.myTeam.some(p=>p.cellId!==session.localPlayerCellId&&p.championId===selected.championId);
- const blockedRiftPick=session=>session.bans.includes(selected.championId)||takenByTeammate(session)||
-  session.allowDuplicatePicks===false&&session.theirTeam.some(p=>p.championId===selected.championId);
+ const takenByTeammate=session=>otherAllyDraftKeys(session,{includePreselected:false}).includes(selected.championId);
+ const blockedPick=session=>{
+  const {bans,enemy}=unavailableDraftKeys(session);
+  return bans.includes(selected.championId)||enemy.includes(selected.championId)||takenByTeammate(session);
+ };
  const assertSelectable=(session,{pickable,disabled})=>{
   if(selected.mode==='hex'){
    const benchIds=session.bench?.championIds||[];
    if(!benchIds.includes(selected.championId))throw Error('目标英雄不在备选池，请选择备选池中的英雄');
-   if(!pickable.includes(selected.championId)||disabled.includes(selected.championId)||session.bans.includes(selected.championId)||takenByTeammate(session))throw Error('这个英雄本局不可选，请更换推荐');
-   return;
   }
-  if(!pickable.includes(selected.championId)||disabled.includes(selected.championId)||blockedRiftPick(session))throw Error('这个英雄本局不可选，请更换推荐');
+  if(!pickable.includes(selected.championId)||disabled.includes(selected.championId)||blockedPick(session))throw Error('这个英雄本局不可选，请更换推荐');
  };
  if(!locked&&mustPick)assertSelectable(initial.session,await readEligibility());
  const result={champion:selected.champion,gameId:selected.sessionGameId,steps:Object.fromEntries(['hover','runes','spells','items'].map(k=>[k,{status:'pending'}]))};
@@ -98,16 +100,18 @@ export async function prepareClientSelection({value,data,installPath='',ownedPag
   catch(error){if(error&&typeof error==='object')error.preparationAbort=true;throw error;}
   if(!isCurrent()||!isCurrentSession(now.session))throw contextAbort('组合或选人已变化，请重新选择');
   if(!sameContext(now,expected)||selected.mode!=='hex'&&now.action.id!==initial.action.id||confirmedTarget&&!targetMatches(now))throw contextAbort('选人对象或阶段已变化，已停止后续配置；请在客户端核对');
-  if(selected.mode==='rift'&&!now.action.completed&&(!mustPick||confirmedTarget)&&blockedRiftPick(now.session))throw contextAbort('这个英雄本局不可选，请更换推荐');
+  if(selected.mode==='rift'&&!now.action.completed&&(!mustPick||confirmedTarget)&&blockedPick(now.session))throw contextAbort('这个英雄本局不可选，请更换推荐');
   if(confirmedTarget)expected=now.context;
   return now;
  };
  const runeRequest=async(auth,route,...args)=>{
-  const result=await currentRequest(auth,route,...args);
+  // Permit the read-back of a dispatched page even if a later selection
+  // invalidated this click. All further writes still require current context.
+  const result=await (route==='/lol-perks/v1/pages'&&(!args[0]||args[0]==='GET')?request:currentRequest)(auth,route,...args);
   if(route==='/lol-gameflow/v1/session'&&identifyMode(sanitizeGame(result)).id!=='rift')throw contextAbort('当前模式已变化，已停止符文配置；请在客户端核对');
   if(route==='/lol-champ-select/v1/session'){
    const session=sanitizeSession(result),own=result?.myTeam?.find(p=>p.cellId===initial.context.cellId),actions=(Array.isArray(result?.actions)?result.actions:[]).flat().filter(a=>a?.type==='pick'&&a.actorCellId===initial.context.cellId);
-   if(!isCurrentSession(session)||result.localPlayerCellId!==initial.context.cellId||!own||actions.length!==1||actions[0].id!==initial.action.id||!targetMatches({own,action:actions[0]})||!actions[0].completed&&blockedRiftPick(session))throw contextAbort('组合、目标英雄或选人操作已变化，已停止符文配置；请在客户端核对');
+   if(!isCurrentSession(session)||result.localPlayerCellId!==initial.context.cellId||!own||actions.length!==1||actions[0].id!==initial.action.id||!targetMatches({own,action:actions[0]})||!actions[0].completed&&blockedPick(session))throw contextAbort('组合、目标英雄或选人操作已变化，已停止符文配置；请在客户端核对');
   }
   return result;
  };
@@ -116,13 +120,15 @@ export async function prepareClientSelection({value,data,installPath='',ownedPag
   // Refresh target availability while rechecking this player's game and action; the reads are independent, so they share one round trip.
   // Unrelated teammates can select or ban without invalidating this click.
   // Hex bench reselects even after a lock, so the hover write always runs.
-  const [eligibilityRead,beforeRead]=await Promise.allSettled([mustPick?readEligibility():null,ensure()]);
-  if(eligibilityRead.status==='rejected')throw eligibilityRead.reason;
+  const [eligibilityRead,beforeRead]=await Promise.allSettled([!locked||hexHover?readEligibility():null,ensure()]);
   if(beforeRead.status==='rejected')throw beforeRead.reason;
-  const eligibility=eligibilityRead.value,before=beforeRead.value;
+  const before=beforeRead.value;
+  if(hexHover||before.action.completed!==true){
+   if(eligibilityRead.status==='rejected')throw eligibilityRead.reason;
+   assertSelectable(before.session,eligibilityRead.value);
+  }
   const needsWrite=mustPick&&(hexHover||!targetMatches(before));
   if(needsWrite){
-   assertSelectable(before.session,eligibility);
    if(!hexHover&&(before.action.completed===true||before.timer!=='PLANNING'&&before.action.isInProgress!==true))throw Error('选人轮次已变化，尚未预选');
    if(hexHover)await currentRequest(auth,`/lol-champ-select/v1/session/bench/swap/${selected.championId}`,'POST');
    else await currentRequest(auth,`/lol-champ-select/v1/session/actions/${before.action.id}`,'PATCH',{championId:selected.championId,completed:false});
@@ -145,7 +151,8 @@ export async function prepareClientSelection({value,data,installPath='',ownedPag
   await runStep('runes',async()=>{
    await ensure();
    const rune=await writeRunes({page:selected.page,context:expected,ownedPageId,installPath,trees:data.runes},{discover:async()=>auth,request:runeRequest,contextMatches:(actual,before)=>sameRuneWriteContext(actual,before)||sameTargetContext(actual,before)});
-   result.steps.runes={status:'done',pageId:rune.pageId,name:rune.name};
+   result.steps.runes={...rune,status:rune.complete===false||rune.selected===false?'failed':'done'};
+   if(rune.preparationAbort)aborted=true;
   });
   await runStep('spells',async()=>{
    const beforeSpells=await ensure(),summoners=[...selected.summoners];
@@ -165,8 +172,9 @@ export async function prepareClientSelection({value,data,installPath='',ownedPag
   });
   await runStep('items',async()=>{
    await ensure();
-   const items=await writeItems({itemSet:selected.itemSet,data,installPath},{discover:async()=>auth,request:currentRequest,beforeCommit:ensure});
-   result.steps.items={status:'done',title:items.title,...(items.cleanupIncomplete?{message:'部分旧的开黑搭子装备集仍在。'}:{})};
+   const items=await writeItems({itemSet:selected.itemSet,data,installPath,ownershipRoot:itemSetOwnershipRoot},{discover:async()=>auth,request:currentRequest,beforeCommit:ensure});
+   const message=items.ownershipUnrecorded?'本机写入记录不可用，下次更新将保留这份文件。':items.cleanupIncomplete?'部分旧的开黑搭子装备集仍在。':'';
+   result.steps.items={status:'done',title:items.title,...(message?{message}:{})};
   });
   for(const value of Object.values(result.steps))if(value.status==='pending')value.status='skipped';
  }catch(error){

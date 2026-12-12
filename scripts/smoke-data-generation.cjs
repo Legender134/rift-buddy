@@ -2,6 +2,7 @@
 // only in this process's loader; the ASAR, production pin and verifier stay intact.
 const {app,screen}=require('electron'),fs=require('node:fs/promises'),path=require('node:path'),assert=require('node:assert/strict'),crypto=require('node:crypto'),https=require('node:https'),cp=require('node:child_process'),{EventEmitter}=require('node:events'),{promisify}=require('node:util'),{registerHooks}=require('node:module');
 const root=path.resolve(process.env.RIFT_BUDDY_USER_DATA),phase=process.env.RIFT_BUDDY_GENERATION_PHASE,windows=[],delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+const publishObservation=require('./smoke-window-observation.cjs');
 app.setPath('userData',root);app.on('browser-window-created',(_event,window)=>windows.push(window));
 async function until(check,label){for(let i=0;i<180;i++){if(await check())return;await delay(100);}throw Error(label);}
 async function run(){
@@ -27,7 +28,7 @@ async function run(){
  let main;await until(()=>{main=windows.find(w=>w.webContents.getURL().endsWith('/src/index.html'));return main;},'Packaged main missing');
  const js=(window,code)=>window.webContents.executeJavaScript(code,true).catch(error=>{console.error('Failed isolated renderer command:',code);throw error;}),bootstrap=window=>js(window,'window.buddy.bootstrap()'),click=(window,selector)=>js(window,`document.querySelector(${JSON.stringify(selector)}).click()`);
  await until(()=>js(main,'!!document.querySelector("[data-action=navigate][data-route=settings]")'),'Main renderer missing');await js(main,'window.buddy.client(true)');await click(main,'[data-action=navigate][data-route=settings]');
- await until(()=>observer,'Isolated window observer missing');const area=screen.getPrimaryDisplay().workArea;observer.stdout.emit('data',JSON.stringify({client:{...screen.dipToScreenRect(null,{x:area.x+20,y:area.y+30,width:Math.max(500,area.width-500),height:Math.min(900,area.height-60)}),foreground:false,minimized:false},game:null})+'\n');
+ await until(()=>observer,'Isolated window observer missing');const area=screen.getPrimaryDisplay().workArea;publishObservation(observer,{client:{...screen.dipToScreenRect(null,{x:area.x+20,y:area.y+30,width:Math.max(500,area.width-500),height:Math.min(900,area.height-60)}),foreground:false,minimized:false}});
  await js(main,'window.__generationEvents=[];window.buddy.onData(value=>{if(value.replace)window.__generationEvents.push(value)});window.buddy.companionMode(true)');
  let sidebar;await until(()=>{sidebar=windows.find(w=>w.webContents.getURL().includes('surface=companion'));return sidebar;},'Sidebar missing');await until(()=>js(sidebar,'!!document.querySelector(".companion-shell")'),'Sidebar renderer missing');await js(sidebar,'window.__generationEvents=[];window.buddy.onData(value=>{if(value.replace)window.__generationEvents.push(value)});true');
  const heroSource=async window=>(await bootstrap(window)).data.champions.find(c=>c.id==='Ahri').mechanicSource.character.sha256;

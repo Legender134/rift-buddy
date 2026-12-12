@@ -1,13 +1,13 @@
 import {proposalKey,ballotVotes} from './room.mjs';
-import {CROSS_SYNERGIES,RULES_PATCH,RULES_VERSION} from './rules.mjs';
+import {CROSS_SYNERGIES,ROLES,RULES_PATCH,RULES_VERSION} from './rules.mjs';
 import {analyzeTeam,selectedCatalogCombo,currentCombo} from './team-analysis.mjs';
 import {communityRecommendation} from './recommendation-community.mjs';
 import {createCooperationGraph} from './cooperation.mjs';
 import {compositionFit} from './composition-fit.mjs';
 import {effectiveDraftScope,CLIENT_POSITION_ROLES} from './draft.mjs';
 import {clientContextDraft,publicAllyIds} from './client-context-draft.mjs';
-import {editableLocalDraft,lockedOwnSlot,confirmedPlayerPick} from './draft-intents.mjs';
-import {publicDraftTeam} from './ranked-draft.mjs';
+import {clientRecommendationDraft,editableLocalDraft,lockedOwnSlot,confirmedPlayerPick} from './draft-intents.mjs';
+import {publicUnavailableChampions} from './pick-eligibility.mjs';
 
 // A lobby proposal survives entering that draft, but never carries into the
 // next game. Unknown/disconnected reads alone are not a new round.
@@ -97,8 +97,11 @@ export function lineupFit(lineup,current,champions,options={}){
   const cellId=options.clientSession?.localPlayerCellId,role=(Number.isInteger(cellId)?current.find(s=>s.clientCellId===cellId)?.role:'')||options.soloRole;
   if(options.editableRoles.includes(role)){const editable=editableLocalDraft(current,options.clientSession,champions,role);current=editable.slots;options={...options,clientSession:editable.session};}
  }
- current=clientContextDraft(current,champions,options.clientSession,{scope:effectiveDraftScope(current,options.scope||'party'),soloRole:options.soloRole||'',party:options.party,includePreselected:options.includePreselected===true});
- const range=fitLineupSlots(lineup,current,options),mandatoryOwn=lockedOwnSlot(current,options.clientSession),context={...(options.context||fitContext(champions,options)),requireReviewedCatalog:options.requireReviewedCatalog===true,catalogReviewPatch:options.patch,mandatoryOwn,publicAllies:['context','solo'].includes(range.scope)?publicAllyIds(options.clientSession,champions,{includePreselected:options.includePreselected===true}):[]};
+ const availability={bans:options.publicBans,enemy:options.enemy,eligibleByRole:options.eligibleByRole,ownRole:options.ownRole||options.soloRole,playerPosition:options.playerPosition,includePreselected:options.includePreselected===true};
+ current=clientContextDraft(current,champions,options.clientSession,{scope:effectiveDraftScope(current,options.scope||'party'),soloRole:options.soloRole||'',party:options.party,...availability});
+ const range=fitLineupSlots(lineup,current,options),mandatoryOwn=lockedOwnSlot(current,options.clientSession),context={...(options.context||fitContext(champions,options)),requireReviewedCatalog:options.requireReviewedCatalog===true,catalogReviewPatch:options.patch,mandatoryOwn,publicAllies:['context','solo'].includes(range.scope)?publicAllyIds(options.clientSession,champions,{slots:current,...availability}):[]};
+ const publicUnavailable=publicUnavailableChampions(options.clientSession,champions);
+ const blocked=new Set([...publicUnavailable.bans,...publicUnavailable.enemy,...(options.publicBans||[]),...(options.enemy||[])]);
  const own=options.clientSession?.myTeam?.find(player=>player.cellId===options.clientSession.localPlayerCellId);
  if(confirmedPlayerPick(own,options.clientSession)&&!mandatoryOwn)return {score:null,rawScore:0,known:0,size:range.expectedSize,compatible:false,exact:false,scope:range.scope,breakdown:[],strengths:[],gaps:['请先确认已锁定英雄的分路'],reason:'请先确认已锁定英雄的分路，再核对这套阵容'};
  if(mandatoryOwn&&!range.slots.some(slot=>slot.champion===mandatoryOwn.champion))range.expectedSize++;
@@ -109,18 +112,22 @@ export function lineupFit(lineup,current,champions,options={}){
  const unplacedAllies=context.publicAllies.filter(id=>!current.some(s=>s.champion===id));
  const taken=proposed.some(s=>range.controlledRoles.includes(s.role)&&unplacedAllies.includes(s.champion));
  const ownConflict=mandatoryOwn&&lineup.some(slot=>slot.role===mandatoryOwn.role&&slot.champion&&slot.champion!==mandatoryOwn.champion);
- const compatible=unique&&!taken&&!ownConflict&&heroMatches===fixed.length,exact=compatible&&roleMatches===fixed.length;
+ const unavailableProposal=proposed.some(slot=>blocked.has(slot.champion)||
+  Array.isArray(options.eligibleByRole?.[slot.role])&&!options.eligibleByRole[slot.role].includes(slot.champion)&&
+   !(mandatoryOwn?.role===slot.role&&mandatoryOwn.champion===slot.champion));
+ const compatible=unique&&!taken&&!ownConflict&&!unavailableProposal&&heroMatches===fixed.length,exact=compatible&&roleMatches===fixed.length;
  // The displayed full team may contain a public championId without a lock
  // action. Use it only as labelled fit evidence, never as confirmation or a
  // selectable/proposable member. Explicit unfinished picks still obey the
  // preselection switch. Unknown lanes retain unknown-lane scoring.
  const references=[];let referenceConflict=false;
  if(range.scope==='context')for(const slot of visible){
-  if(!slot.champion||range.controlledRoles.includes(slot.role)||range.slots.some(row=>row.champion===slot.champion&&!row.publicIntent&&!range.controlledRoles.includes(row.role)))continue;
+  if(!slot.champion||blocked.has(slot.champion)||range.controlledRoles.includes(slot.role)||range.slots.some(row=>row.champion===slot.champion&&!row.publicIntent&&!range.controlledRoles.includes(row.role)))continue;
   const hero=champions.find(c=>c.id===slot.champion),team=options.clientSession?.myTeam||[];
   const matching=team.filter(p=>Number(p.championId)===Number(hero?.key)&&(!Number.isInteger(slot.clientCellId)||slot.clientCellId===p.cellId));
   if(!hero||matching.length!==1||team.filter(p=>p.championId&&Number(p.championId)===Number(hero.key)).length!==1)continue;
   const player=matching[0];if(!Number.isInteger(player.cellId)||player.cellId===options.clientSession.localPlayerCellId||team.filter(p=>p.cellId===player.cellId).length!==1||confirmedPlayerPick(player,options.clientSession))continue;
+  if(options.includePreselected&&!context.publicAllies.includes(slot.champion))continue;
   if(!options.includePreselected&&(options.clientSession.actions||[]).flat().some(a=>a.type==='pick'&&a.actorCellId===player.cellId&&a.completed===false))continue;
   if(references.some(row=>row.clientCellId===player.cellId))continue;
   if(range.slots.some(row=>row.champion===slot.champion&&range.controlledRoles.includes(row.role))||references.some(row=>row.champion===slot.champion)){referenceConflict=true;continue;}
@@ -149,15 +156,16 @@ export function lineupFit(lineup,current,champions,options={}){
 }
 // A proposal cannot assign a public pick to another player, or replace a
 // confirmed pick. Offline plans and ignored hovers are not client evidence.
-function proposalAvailable(lineup,current,champions,{clientSession,includePreselected=false}={}){
+function proposalAvailable(lineup,current,champions,{clientSession,includePreselected=false,publicBans,enemy,eligibleByRole,ownRole,soloRole,playerPosition}={}){
  if(!Array.isArray(clientSession?.myTeam))return true;
- const team=publicDraftTeam(clientSession),byKey=new Map(champions.map(c=>[Number(c.key),c.id]));
- const bans=Array.isArray(clientSession.bans)?clientSession.bans:[...(clientSession.bans?.myTeamBans||[]),...(clientSession.bans?.theirTeamBans||[])];
- const blocked=new Set([...bans,...(clientSession.actions||[]).flat().filter(a=>a?.type==='ban'&&a.completed===true).map(a=>a.championId)].map(id=>byKey.get(Number(id))).filter(Boolean));
- // Mirrored heroes are legal in blind pick. Only a session explicitly
- // disallowing duplicates turns an enemy lock into an unavailable hero.
- if(clientSession.allowDuplicatePicks===false)for(const enemy of publicDraftTeam(clientSession,'theirTeam'))if(enemy.pickState==='locked'&&Number.isInteger(enemy.cellId)&&enemy.cellId>=0&&enemy.cellId<30&&clientSession.theirTeam.filter(player=>player.cellId===enemy.cellId).length===1&&byKey.has(Number(enemy.championId)))blocked.add(byKey.get(Number(enemy.championId)));
+ const unavailable=publicUnavailableChampions(clientSession,champions);
+ const blocked=new Set([...unavailable.bans,...unavailable.enemy,...(publicBans||[]),...(enemy||[])]);
  if(lineup.some(slot=>blocked.has(slot.champion)))return false;
+ const allRoles=ROLES.map(({id})=>current.find(slot=>slot.role===id)||{role:id,champion:null,locked:false,party:false});
+ const normalized=clientRecommendationDraft(allRoles,clientSession,champions,{includePreselected,bans:publicBans,enemy,eligibleByRole,ownRole:ownRole||soloRole,playerPosition});
+ const own=lockedOwnSlot(normalized.slots,normalized.session);
+ if(lineup.some(slot=>slot.champion&&Array.isArray(eligibleByRole?.[slot.role])&&!eligibleByRole[slot.role].includes(slot.champion)&&!(own?.role===slot.role&&own.champion===slot.champion)))return false;
+ const team=normalized.session.myTeam,byKey=new Map(champions.map(c=>[Number(c.key),c.id]));
  for(const player of team){
   const confirmed=confirmedPlayerPick(player,clientSession);
   if(!confirmed&&!includePreselected)continue;

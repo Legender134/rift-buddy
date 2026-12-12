@@ -55,7 +55,8 @@ export function createSharedPreparationController(deps) {
       return;
     }
     if (event.current === false) return;
-    const claimOnly = event.kind === 'selection' && (event.value?.preselectOnly === true || event.value?.claimPosition === true);
+    const preselectOnly = event.kind === 'selection' && event.value?.preselectOnly === true;
+    const claimOnly = preselectOnly && event.value.claimPosition === true;
     if (claimOnly) {
       deps.setPositionClaim(
         event.result?.steps?.hover?.status === 'done'
@@ -80,8 +81,8 @@ export function createSharedPreparationController(deps) {
     ) {
       return;
     }
-    if (claimOnly) {
-      if (activeRoleClaim(deps.getPositionClaim(), client)) {
+    if (preselectOnly) {
+      if (claimOnly && activeRoleClaim(deps.getPositionClaim(), client)) {
         deps.resetTaskSelectionForClaim();
       }
       deps.render();
@@ -91,7 +92,7 @@ export function createSharedPreparationController(deps) {
     const page = event.kind === 'selection' ? event.value?.page : event.page;
     const championId = event.kind === 'selection' ? event.value?.championId : context?.championId || context?.championPickIntent;
     const id = data.champions.find(c => c.key === championId)?.id;
-    if (event.kind === 'runes' && page && event.result?.complete !== false && !event.result?.message) {
+    if (event.kind === 'runes' && page && event.result && event.result.complete !== false && event.result.selected !== false && !event.result.message) {
       confirmPreparationResource(deps.clientPreparationStatuses, 'runes', payload => samePreparationPayload({page: payload.page}, {page}));
       if (id) {
         deps.runeAppliedKeys.confirm(
@@ -146,7 +147,7 @@ export function createSharedPreparationController(deps) {
           deps.clientPreparationStatuses.set(clientPreparationKey(client, prepared), event.result);
         }
       }
-      if (id && event.result?.steps?.runes?.status === 'done' && page) {
+      if (id && event.result?.steps?.runes?.status === 'done' && event.result.steps.runes.selected !== false && page) {
         deps.runeAppliedKeys.confirm(deps.runeAppliedKeys.begin(runeApplicationKey(id, event.value.role, page)));
       }
     }

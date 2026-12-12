@@ -6,7 +6,7 @@ import {isDeepStrictEqual} from 'node:util';
 import {createRequire} from 'node:module';
 import * as guideCore from '../src/core/guide.mjs';
 import {createHexRoundStore} from '../src/core/hex-round.mjs';
-import {publicClientGameId} from '../src/core/draft.mjs';
+import {publicClientGameId,confirmedManualRole} from '../src/core/draft.mjs';
 import {mergeConfiguration,upsertPreparation} from '../src/core/preparation.mjs';
 
 const {mergeSavedFields,mergeSavedPreparations}=createRequire(import.meta.url)('../electron/kernel/state-merge.cjs');
@@ -17,18 +17,32 @@ const deferred=()=>{let resolve;const promise=new Promise(r=>resolve=r);return {
 function setup({fresh=false,phase='ChampSelect'}={}){
  const handlers=new Map();let queue=Promise.resolve(),writeError=null;
  const selected=guideCore.selectGuide(null,own);selected.match={phase,gameId:'471001'};
- const context=vm.createContext({isDeepStrictEqual,structuredClone,mergeSavedFields,mergeSavedPreparations,publicClientGameId,mergeConfiguration,upsertPreparation,
+ const context=vm.createContext({isDeepStrictEqual,structuredClone,mergeSavedFields,mergeSavedPreparations,publicClientGameId,confirmedManualRole,mergeConfiguration,upsertPreparation,
   guideCore:{...guideCore,createGuideModel:(_data,guide)=>({completedItems:guide.completedItems})},data:{champions:[]},
   state:{guide:fresh?null:selected,preparations:[],preferences:{autoLive:false}},guideRevision:0,selectionWriteRevision:0,manualGuideReference:null,detachedGuideSelection:false,
   actualGuideSelection:()=>own,guideManualRole:()=>null,
-  latestClient:{connected:true,phase,game:{gameId:470000},session:{gameId:471001}},latestLive:null,liveTask:null,liveOnlyGuide:null,syncLiveOnlyGuide(){},clientPlaying:()=>true,observedGuideActive:false,gameWindowRevision:0,
-  hexRounds:createHexRoundStore(),currentGame:{current:()=>own},guideHexContext:null,currentGuideSelection:()=>own,appWindows:()=>[],guide:{show:()=>({}),publish(){},isVisible:()=>true,needsAutoShow:()=>false},
+  latestClient:{connected:true,phase,game:{gameId:470000},session:{gameId:471001}},latestLive:null,liveTask:null,feedObservation:{live(){}},liveOnlyGuide:null,syncLiveOnlyGuide(){},clientPlaying:()=>true,observedGuideActive:false,gameWindowRevision:0,
+  hexRounds:createHexRoundStore(),hexScanner:null,currentGame:{current:()=>own},guideHexContext:null,currentGuideSelection:()=>own,appWindows:()=>[],guide:{show:()=>({}),publish(){},isVisible:()=>true,needsAutoShow:()=>false},
   liveService:{liveSnapshot:async()=>({available:false})},guard:(name,handler)=>handlers.set(name,handler)});
  context.saveCurrentState=(update,_exclude,onCommitted)=>{const task=queue.catch(()=>{}).then(()=>{if(writeError){const error=writeError;writeError=null;throw error;}context.state=structuredClone(update(structuredClone(context.state)));onCommitted?.();});queue=task;return task;};
  vm.runInContext(slice(' const guideConfirmedSlots=', ' const rememberAppliedGuide=')+slice(' const setGuideState=', ' const publicEnemyIds=')+slice(' const pollLive=', " guard('client-status'")+slice(" guard('open-guide'", " guard('matchup-focus'"),context);
  const sync=vm.runInContext('(async()=>{const enemyIds=[];'+slice('   const previousGuide=state.guide,reconcileGame=', '   const readFirstLive=')+'})',context);
  return {context,handlers,sync,prepare:()=>vm.runInContext('prepareCurrentGuide()',context),live:()=>vm.runInContext('pollLive()',context),failNextWrite:error=>{writeError=error;},hold(){const gate=deferred();queue=queue.catch(()=>{}).then(()=>gate.promise);return gate;}};
 }
+
+test('guide snapshots ignore pending teammate lane declarations and retain a previous own binding',()=>{
+ const {context}=setup();
+ Object.assign(context.latestClient.session,{localPlayerCellId:0,myTeam:[
+  {cellId:0,championId:81,assignedPosition:'BOTTOM'},{cellId:1,championId:103,assignedPosition:'MIDDLE'}
+ ]});
+ context.state.draft={playerPosition:{role:'mid',cellId:0},slots:[
+  {role:'mid',clientCellId:1,champion:'Ahri'},{role:'bottom',clientCellId:0,champion:'Ezreal'}
+ ]};
+ const read=()=>vm.runInContext("guideSnapshot('471001',{id:'Ezreal',role:'bottom'}).manualRole",context);
+ assert.equal(read(),null);
+ context.state.draft.slots[1].manualPosition=true;
+ assert.equal(read(),'bottom');
+});
 
 test('an old automatic guide queued after an explicit opening yields to the newer reference',async()=>{
  const s=setup();s.context.state.guide.selection.role='top';const gate=s.hold();

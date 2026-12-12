@@ -6,6 +6,7 @@ import {scopeSlots} from './draft.mjs';
 import {currentCombo,automaticCreativePlan,validateSlots,mergeClientSession} from './recommend.mjs';
 import {captureCreativePlan,creativeComboContext,validateCreativePlan} from './creative-plan.mjs';
 import {publicUnavailableChampions} from './pick-eligibility.mjs';
+import {publicDraftTeam} from './ranked-draft.mjs';
 
 export const resultSoloRole=result=>result.soloRole||result.targets?.[0]||'';
 // A saved standalone selection keeps its own identity; an unrelated pending
@@ -73,15 +74,15 @@ export function captureTeamConfigurations(result,data,store,guide=null){
 }
 
 // Restore reusable members; previous non-party picks are never a current draft.
-export function restoreTeamFavorite(favorite,current,champions,session=null,{eligibleByRole={},confirmedPick=null,moveUnbound=false,catalogStatus=null,patch=null}={}){
+export function restoreTeamFavorite(favorite,current,champions,session=null,{eligibleByRole={},confirmedPick=null,playerPosition=null,moveUnbound=false,catalogStatus=null,patch=null}={}){
  validateSlots(favorite.slots,champions);validateSlots(current,champions);
  if(favorite.scope==='solo'&&!favorite.soloRole)throw Error('旧单人收藏未保存位置，请重新推荐并收藏');
  const desired=favorite.slots.filter(s=>s.champion&&(favorite.scope==='solo'?s.role===favorite.soloRole:favorite.scope==='bot'?['bottom','support'].includes(s.role):s.party));
  if(!desired.length)throw Error('这项收藏没有可载入的开黑成员，请重新推荐并收藏');
- const conflicts=[],publicIds=new Set((session?.myTeam||[]).map(p=>champions.find(c=>c.key===Number(p.championId))?.id).filter(Boolean));
+ const conflicts=[],publicIds=new Set(publicDraftTeam(session).map(p=>champions.find(c=>c.key===p.championId)?.id).filter(Boolean));
  const publicCells=new Set((session?.myTeam||[]).map(p=>p.cellId).filter(Number.isInteger));
  const unavailable=publicUnavailableChampions(session,champions);
- const next=session?mergeClientSession(current,session,champions).slots:structuredClone(current);
+ const next=session?mergeClientSession(current,session,champions,{playerPosition}).slots:structuredClone(current);
  // Loading a party also restores its empty role checkboxes. Otherwise the
  // default three roles remain selected around a saved duo and the next search
  // fills extra positions instead of reopening that duo's accepted plan.
@@ -106,7 +107,7 @@ export function restoreTeamFavorite(favorite,current,champions,session=null,{eli
  }
  validateSlots(next,champions);
  let creativePlan=null;if(favorite.creativePlan){try{if(conflicts.some(c=>c.role))throw Error('Member conflict');creativePlan=validateCreativePlan(favorite.creativePlan,next);}catch{conflicts.push({kind:'plan'});}}
- const merged=session?mergeClientSession(next,session,champions):{slots:next,unassigned:[]};
+ const merged=session?mergeClientSession(next,session,champions,{playerPosition}):{slots:next,unassigned:[]};
  const configurations=(favorite.configurations||[]).filter(selection=>{
   if(conflicts.some(c=>c.role===selection.role)||!desired.some(s=>s.role===selection.role&&s.champion===selection.id)||!merged.slots.some(s=>s.role===selection.role&&s.champion===selection.id))return false;
   // An explicit recipe still needs its exact identity. An independently

@@ -19,7 +19,7 @@ async function run(){
  pickable=phase==='empty'?[]:[key('Ahri')];
  makeClient=()=>{
   if(['offline','locked','library','restart','position-restart'].includes(phase))return {connected:false,phase:'Offline',message:'Isolated manual fixture'};
-  const current={gameId:'12345',localPlayerCellId:1,myTeam:[{cellId:1,championId:ownChampion,...(ownChampion?{pickState:'locked'}:{}),assignedPosition:phase==='library-solo'?'':phase.startsWith('position')?ownChampion?'JUNGLE':'':'MIDDLE'},{cellId:2,championId:0,assignedPosition:'JUNGLE'}],theirTeam:['enemy','mirror'].includes(phase)?[{cellId:6,championId:key('Ahri'),assignedPosition:'MIDDLE'}]:[],bans:phase==='banned'?[key('Ahri')]:[],allowDuplicatePicks:phase==='mirror'};
+  const current={gameId:'12345',localPlayerCellId:1,myTeam:[{cellId:1,championId:ownChampion,...(ownChampion?{pickState:'locked'}:{}),assignedPosition:phase==='library-solo'?'':phase.startsWith('position')?ownChampion?'JUNGLE':'':'MIDDLE'},{cellId:2,championId:0,assignedPosition:'JUNGLE'}],theirTeam:['enemy','enemy-selecting','mirror'].includes(phase)?[{cellId:6,championId:key('Ahri'),assignedPosition:'MIDDLE',pickState:phase==='enemy-selecting'?'selecting':'locked'}]:[],bans:[],actions:phase==='banned'?[{type:'ban',actorCellId:6,championId:key('Ahri'),completed:true}]:[],allowDuplicatePicks:phase==='mirror'};
   const receivedAt=new Date().toISOString();return {connected:true,phase:'ChampSelect',session:current,mode:{id:'rift',label:'峡谷模拟'},receivedAt,eligibility:{pickable,disabled:[],localPlayerCellId:1,context:pickEligibilityContext(current),receivedAt},message:'Isolated public selection'};
  };
  app.getVersion=()=>JSON.parse(require('node:fs').readFileSync(path.join(base,'package.json'),'utf8')).version;require(path.join(base,'electron/main.cjs'));
@@ -60,7 +60,7 @@ async function run(){
    await capture('unavailable-'+phase);
   }else{
    await until(()=>js('!!document.querySelector(".result-card")'),'Result missing');const cards=await js('document.querySelector(".result-card").textContent');
-   if(phase==='mirror')assert.match(cards,/阿狸/);else if(phase!=='offline')assert.match(cards,/阿狸/);
+   if(phase!=='offline')assert.match(cards,/阿狸/);
    if(phase==='owned'){
     const layouts=[];
     for(const scale of [1,1.25]){await js('window.buddy.presentation({field:"textScale",value:'+scale+'})');await delay(150);for(const width of [820,1051,1180]){main.setContentSize(width,720);await delay(100);const layout=await js('({width:innerWidth,scroll:document.documentElement.scrollWidth,buttons:[...document.querySelectorAll(".top-actions button")].map(b=>({right:b.getBoundingClientRect().right,left:b.getBoundingClientRect().left,label:b.textContent}))})');assert.ok(layout.scroll<=layout.width+1,JSON.stringify(layout));assert.ok(layout.buttons.every(b=>b.left>=0&&b.right<=layout.width+1),'Toolbar clipped '+JSON.stringify(layout));layouts.push({scale,...layout});}}

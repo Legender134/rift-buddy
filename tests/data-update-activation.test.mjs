@@ -7,7 +7,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import {createHash} from 'node:crypto';
 import * as dataService from '../services/data.mjs';
-import {createDataFeedActivationGate} from '../services/data-feed.mjs';
+import {createFeedObservation} from '../services/data-feed.mjs';
 import {preserveGameContext} from '../services/data-generation-cache.mjs';
 import {pureGameSnapshot,validateGenerationGame,generationBaseIdentity} from '../services/data-generation.mjs';
 import {createGameDataPreparer} from '../services/game-data-prepare.mjs';
@@ -30,7 +30,7 @@ async function fixture(t,{write=dataService.atomicJSON,promote=renameSync}={}){
  assert.ok(dataService.validSnapshot(next));await dataService.atomicJSON(path.join(cache,'game.json'),old);await dataService.atomicJSON(path.join(bundle,'game.json'),old);
  const imageEntered=deferred(),images=deferred(),handlers=new Map(),published=[],manualTokens=[],itemEntered=deferred(),itemRelease=deferred();let itemData=null;
  const context=vm.createContext({path,fs,renameSync:promote,process:{pid:process.pid},structuredClone,updating:false,root:path.dirname(bundle),storeRoot:path.join(root,'user'),data:old,
-  latestClient:{connected:true,phase:'Lobby'},observeFeedPhase:createDataFeedActivationGate(),applyingRunes:false,importingItemSet:false,
+  latestClient:{connected:true,phase:'Lobby'},feedObservation:createFeedObservation(),optionalFeedRevision:0,feedWriterBusy:()=>context.applyingRunes||context.importingItemSet,applyingRunes:false,importingItemSet:false,
   dataService:{...dataService,collectSnapshot:async()=>structuredClone(next),atomicJSON:(...args)=>write(...args)},
   guard:(name,fn)=>handlers.set(name,fn),publishWindows(){},diagnostic(){},state:{preferences:{}},selectBuildSource(){},pairFiles:[],
   loadBuildSources:async()=>({}),loadOpponentBuildSources:async()=>({}),loadPairStatisticsCache:async()=>({}),loadRankings:async()=>({}),loadPatchNotes:async()=>({}),loadAbilities:async()=>({}),loadHexBuilds:async()=>({}),
@@ -40,6 +40,7 @@ async function fixture(t,{write=dataService.atomicJSON,promote=renameSync}={}){
   dataRevision:0,publishData:()=>{context.dataRevision++;published.push(digest(context.data));},guide:{publish(){}},refreshPreparedBuild(){}});
  Object.assign(context.imageCache,{imageEntries:imageCache.imageEntries,loadImageOverrides:async()=>({})});
  context.prepareBaseData=await createGameDataPreparer({bundleRoot:bundle,localRoot:cache,catalogSummary:()=>({catalog:BUNDLED_CATALOG,info:{}}),images:context.imageCache});
+ context.feedObservation.observe(context.latestClient,0);
  vm.runInContext(handler+'\n'+importHandler,context);
  const hero=old.champions.find(row=>row.id==='Ashe'),itemSet=itemSetCore.createItemSet(hero,getBuild(hero,'bottom',old),old);
  return {root,cache,bundle,old,next,context,images,imageEntered,published,manualTokens,itemEntered,itemRelease,itemData:()=>itemData,importItems:()=>handlers.get('import-item-set')(itemSet),update:handlers.get('update-data'),restart:()=>dataService.loadSnapshot(cache,bundle)};
@@ -60,13 +61,13 @@ for(const issue of ['empty augments','missing description','missing source','sou
 test('entering draft during image preparation leaves the active cache unchanged across restart',async t=>{
  const f=await fixture(t),before=await fs.readFile(path.join(f.cache,'game.json'),'utf8'),update=f.update();await f.imageEntered.promise;
  assert.equal(digest(await f.restart()),digest(f.old),'A restart while preparation is pending must load the active base');
- f.context.latestClient={connected:true,phase:'ChampSelect'};f.images.resolve();await assert.rejects(update,/已进入选人或对局/);
+ f.context.latestClient={connected:true,phase:'ChampSelect'};f.context.feedObservation.observe(f.context.latestClient,0);f.images.resolve();await assert.rejects(update,/已进入选人或对局/);
  assert.equal(bytesHash(await fs.readFile(path.join(f.cache,'game.json'))),bytesHash(before));assert.equal(digest(f.context.data),digest(f.old));assert.equal(digest(await f.restart()),digest(f.old));assert.deepEqual(f.published,[]);assert.equal(f.context.updating,false);
  assert.deepEqual(await fs.readdir(f.cache),['game.json']);
 });
 
 test('a draft observed while staging finishes cannot promote that snapshot',async t=>{
- let f;f=await fixture(t,{write:async(...args)=>{await dataService.atomicJSON(...args);f.context.latestClient={connected:true,phase:'ChampSelect'};}});
+ let f;f=await fixture(t,{write:async(...args)=>{await dataService.atomicJSON(...args);f.context.latestClient={connected:true,phase:'ChampSelect'};f.context.feedObservation.observe(f.context.latestClient,0);}});
  f.images.resolve();await assert.rejects(f.update(),/已进入选人或对局/);assert.equal(digest(await f.restart()),digest(f.old));assert.deepEqual(f.published,[]);assert.deepEqual(await fs.readdir(f.cache),['game.json']);
 });
 
@@ -82,7 +83,7 @@ test('a blocked atomic promotion keeps the old disk and memory generation',async
 
 test('an idle completed update promotes the validated base and restart sees the same source',async t=>{
  const f=await fixture(t);f.images.resolve();const result=await f.update();
- assert.equal(digest(result.data),digest(f.next));assert.equal(result.dataRevision,1);assert.equal(digest(await f.restart()),digest(f.next));assert.deepEqual(f.published,[digest(f.next)]);assert.equal(f.context.updating,false);
+ assert.equal(digest(f.context.data),digest(f.next));assert.deepEqual(Object.keys(result).sort(),['dataRevision','imageCache']);assert.equal(result.dataRevision,1);assert.equal(digest(await f.restart()),digest(f.next));assert.deepEqual(f.published,[digest(f.next)]);assert.equal(f.context.updating,false);
  const saved=JSON.parse(await fs.readFile(path.join(f.cache,'game.json'),'utf8'));assert.equal(saved.builds,undefined);assert.equal(saved.catalog,undefined);assert.deepEqual(await fs.readdir(f.cache),['game.json']);
  assert.deepEqual(f.manualTokens,[bytesHash(await fs.readFile(path.join(f.cache,'game.json')))]);
 });

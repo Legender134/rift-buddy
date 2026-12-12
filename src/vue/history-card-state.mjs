@@ -1,7 +1,7 @@
 // Preserve native browser state only around a changed card's HTML boundary.
 // Vue owns list identity; this directive does not diff DOM or scan other cards.
 import {expandLazyDetails} from '../lazy-details.mjs';
-const snapshots=new WeakMap();
+const snapshots=new WeakMap(),tableOffsets=new WeakMap();
 const summary=detail=>Array.from(detail.children).find(child=>child.tagName==='SUMMARY')?.textContent.trim()||'';
 function disclosures(root){
  const unique=new Map(),ambiguous=new Set();
@@ -16,12 +16,22 @@ function disclosures(root){
 }
 const fields=['id','data-action','data-history-chart','data-chart-field','data-value','data-tip-player','data-history-tip','data-tip-id'];
 const controlKey=node=>JSON.stringify([node.tagName,...fields.map(field=>node.getAttribute(field))]);
+function tables(root){
+ return [...root.querySelectorAll('.history-table-scroll')].flatMap((table,index)=>{
+  const label=table.closest('[role="tabpanel"]')?.getAttribute('aria-labelledby');
+  return label?[[`${label}:${index}`,table]]:[];
+ });
+}
 export const preserveHistoryCard={
  beforeUpdate(root,binding){
   if(binding.value===binding.oldValue)return;
   const active=root.ownerDocument.activeElement,focused=root.contains(active)&&active.matches('input,textarea,select,button,summary')?active:null;
   const states=new Map([...disclosures(root)].map(([key,node])=>[key,node.open]));
   const focus=focused?{key:controlKey(focused),start:focused.selectionStart,end:focused.selectionEnd}:null;
+  for(const [key,table] of tables(root)){
+   if(!tableOffsets.has(root))tableOffsets.set(root,new Map());
+   tableOffsets.get(root).set(key,{left:table.scrollLeft,top:table.scrollTop});
+  }
   snapshots.set(root,{states,focus});
  },
  updated(root){
@@ -32,6 +42,11 @@ export const preserveHistoryCard={
   if(snapshot.focus){
    const targets=[...root.querySelectorAll('input,textarea,select,button,summary')].filter(node=>controlKey(node)===snapshot.focus.key);
    if(targets.length===1&&!targets[0].disabled){const target=targets[0];target.focus({preventScroll:true});try{target.setSelectionRange(snapshot.focus.start,snapshot.focus.end);}catch{}}
+  }
+  const offsets=tableOffsets.get(root);
+  if(offsets)for(const [key,table] of tables(root)){
+   const scroll=offsets.get(key);
+   if(scroll){table.scrollLeft=scroll.left;table.scrollTop=scroll.top;}
   }
  },
 };

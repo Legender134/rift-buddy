@@ -254,8 +254,13 @@ export function analyzeAkariHistory(games,{timelines={}}={}){
   const output=analyzeGames(rows.map(row=>({gameId:row.game.id,summary:row.summary,...(row.timeline?{details:row.timeline.details}:{})})),target);
   const availability=aggregateAvailability(output,rows);
   // Run all upstream aggregates before mutating the cached single results.
+  const byChampion=new Map();
+  for(const row of rows){
+    const champion=row.game.self.champion,bucket=byChampion.get(champion)||[];
+    bucket.push(row);byChampion.set(champion,bucket);
+  }
   for(const champion of Object.values(output.champions)){
-    const championRows=rows.filter(row=>row.game.self.champion===champion.championId);
+    const championRows=byChampion.get(champion.championId)||[];
     champion.availability=aggregateAvailability(champion,championRows);
     gateJungle(champion.jungle,championRows);
   }
@@ -288,13 +293,8 @@ export function analyzeAkariTeam(playerAnalyses){
   return output;
 }
 
-/** Historical pairwise minimum co-occurrence inference. Caller owns region/source scoping. */
-export function inferHistoricalGroups(games,visiblePuuids,threshold=5){
-  const visibleSet=new Set(Array.from(visiblePuuids||[]).filter(validPuuid));
-  if(visibleSet.size<2)return [];
-  if(visibleSet.size>16)throw Error('Historical group inference is limited to 16 visible players');
-  if(!Number.isSafeInteger(threshold)||threshold<1)throw Error('Invalid historical group threshold');
-  const seen=new Set(),matches=[];
+function* historicalTeams(games,visibleSet){
+  const seen=new Set();
   for(const game of Array.isArray(games)?games:[]){
     if(!game||!completeRoster(game)||!Number.isSafeInteger(game.id))continue;
     // The caller supplies a source/region-unique game key when combining server histories.
@@ -305,8 +305,17 @@ export function inferHistoricalGroups(games,visiblePuuids,threshold=5){
       if(!validPuuid(p.puuid)||!visibleSet.has(p.puuid))continue;
       const members=groups.get(p.team)||new Set();members.add(p.puuid);groups.set(p.team,members);
     }
-    for(const members of groups.values())if(members.size>1)matches.push({id:scope,players:[...members]});
+    for(const members of groups.values())if(members.size>1)yield {id:scope,players:[...members]};
   }
+}
+
+/** Historical pairwise minimum co-occurrence inference. Caller owns region/source scoping. */
+export function inferHistoricalGroups(games,visiblePuuids,threshold=5){
+  const visibleSet=new Set(Array.from(visiblePuuids||[]).filter(validPuuid));
+  if(visibleSet.size<2)return [];
+  if(visibleSet.size>16)throw Error('Historical group inference is limited to 16 visible players');
+  if(!Number.isSafeInteger(threshold)||threshold<1)throw Error('Invalid historical group threshold');
+  const matches=[...historicalTeams(games,visibleSet)];
   const appearances=new Map();
   for(const match of matches){
     for(const puuid of match.players)appearances.set(puuid,(appearances.get(puuid)||0)+1);
@@ -317,4 +326,32 @@ export function inferHistoricalGroups(games,visiblePuuids,threshold=5){
   }
   if(eligible.length<2)return [];
   return calculateTogetherTimes(matches,eligible,threshold);
+}
+
+/** Pair-only form for large public rosters, preserving the individual pair reads' order and weights. */
+export function inferHistoricalPairs(games,visiblePuuids,threshold=5){
+  const visible=Array.from(visiblePuuids||[]).filter(validPuuid),visibleSet=new Set(visible);
+  if(visibleSet.size<2)return [];
+  if(visibleSet.size>30)throw Error('Historical pair inference is limited to 30 visible players');
+  if(!Number.isSafeInteger(threshold)||threshold<1)throw Error('Invalid historical group threshold');
+  const order=new Map([...visibleSet].map((puuid,i)=>[puuid,i])),pairs=new Map();
+  const pairKey=(a,b)=>{
+    const left=order.get(a),right=order.get(b);
+    return Math.min(left,right)*order.size+Math.max(left,right);
+  };
+  for(const {id,players} of historicalTeams(games,visibleSet)){
+    for(let i=0;i<players.length-1;i++)for(let j=i+1;j<players.length;j++){
+      const key=pairKey(players[i],players[j]),pair=pairs.get(key)||{times:0,ids:new Set()};
+      pair.times++;
+      pair.ids.add(id);
+      pairs.set(key,pair);
+    }
+  }
+  const result=[];
+  for(let i=0;i<visible.length-1;i++)for(let j=i+1;j<visible.length;j++){
+    if(visible[i]===visible[j])continue;
+    const pair=pairs.get(pairKey(visible[i],visible[j]));
+    if(pair?.times>=threshold)result.push({ids:[...pair.ids],players:[visible[i],visible[j]],times:pair.times});
+  }
+  return result;
 }

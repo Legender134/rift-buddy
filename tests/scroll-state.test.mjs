@@ -13,3 +13,16 @@ test('inner scroll offsets survive a rebuilt page by key and unscrolled boxes ar
  assert.deepEqual(rebuilt.map(node=>[node.scrollTop,node.scrollLeft]),[[0,300],[120,0],[0,0]]);
  assert.equal(restoreScroll(root(rebuilt),new Map()),0);assert.equal(captureScroll(null).size,0);
 });
+
+test('RB-10 main draft uses a bounded independent Hex scroller and resolves augment tooltips in Hex mode',async()=>{
+ const {readFile}=await import('node:fs/promises'),{default:vm}=await import('node:vm');
+ const read=name=>readFile(new URL('../src/'+name,import.meta.url),'utf8');
+ const [app,css,page]=await Promise.all([read('app.mjs'),read('companion.css'),read('recommendation.css')]);
+ const vmState={client:{mode:{id:'hex'}},route:'draft',buildView:null,windowLayout:{docked:false},document:{},createGameTooltips:opts=>opts};
+ const tooltip=vm.runInNewContext(app.split('\n').find(line=>line.startsWith('const gameTooltips='))+'gameTooltips',vmState);
+ assert.equal(tooltip.getMode(),'hex');vmState.client.mode.id='rift';assert.equal(tooltip.getMode(),'rift');
+ assert.match(app,/class="hex-main-workspace recommendation-ui" data-scroll-key="hex-main"/);
+ assert.ok(/\.page\[data-page=draft\]\s*\{[^}]*display:flex[^}]*flex-direction:column/.test(page),'The recovery banner and workspace share the available page height');
+ assert.ok(/\.page\[data-page=draft\]\s*>\s*\.hex-main-workspace\s*\{[^}]*flex:1[^}]*min-height:0[^}]*overflow-y:auto[^}]*overscroll-behavior:contain/.test(css),'Only the remaining height belongs to the Hex scroll area');
+ const rebuilt=box('hex-main');restoreScroll(root([rebuilt]),captureScroll(root([box('hex-main',860)])));assert.equal(rebuilt.scrollTop,860);
+});

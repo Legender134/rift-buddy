@@ -16,12 +16,41 @@ export const GENERATION_V3_MIN_BUILD_COVERAGE=0.97,GENERATION_V3_MIN_HEX_COVERAG
 export const GENERATION_COVERAGE_KEYS=Object.freeze({rankings:'rankings',builds:'builds','hex-builds':'hex'});
 const hash=/^[a-f0-9]{64}$/,hero=/^[A-Za-z][A-Za-z0-9]+$/;
 const baseFields=new Set('schema contentRevision mechanicSourceRevision itemTooltipRevision version patch fetchedAt checkedAt contentCheckedAt sources cnVersion augmentVersion augmentError champions items runes spells augments patchNotes'.split(' '));
-export const pureGameSnapshot=game=>structuredClone(Object.fromEntries([...baseFields].filter(key=>Object.hasOwn(game,key)).map(key=>[key,game[key]])));
+const containsBaseField=(game,key)=>managedBases.has(game)?Object.prototype.propertyIsEnumerable.call(game,key):Object.hasOwn(game,key);
+export const pureGameSnapshot=game=>structuredClone(Object.fromEntries([...baseFields].filter(key=>containsBaseField(game,key)).map(key=>[key,game[key]])));
 // Source observations and transport checks do not order two different manual
 // and automatic snapshots. Compare their actual base content separately from
 // the raw local-file token identifying an explicit manual update.
+const identityFields=[...baseFields].filter(key=>!['fetchedAt','checkedAt','contentCheckedAt','patchNotes'].includes(key));
+const managedBases=new WeakMap();
+function freezeBase(value){
+ if(!value||typeof value!=='object')return;
+ for(const child of Object.values(value))freezeBase(child);
+ Object.freeze(value);
+}
+// Protect even optional roots absent from this JSON snapshot. Nonenumerable
+// placeholders stay out of disk, IPC and subsequent base projections.
+function protectBase(game,inherited){
+ const identity=inherited||generationBaseIdentity(game);
+ for(const key of identityFields){
+  const present=Object.hasOwn(game,key);
+  if(present&&!inherited)freezeBase(game[key]);
+  Object.defineProperty(game,key,{value:present?game[key]:undefined,enumerable:present,writable:false,configurable:false});
+ }
+ managedBases.set(game,identity);
+ return game;
+}
+export function prepareGameSnapshot(game){
+ const identity=managedBases.get(game);
+ if(!identity)return protectBase(pureGameSnapshot(game));
+ // Reuse only immutable roots. Metadata, including patch notes, remains local.
+ const next={};
+ for(const key of baseFields)if(containsBaseField(game,key))next[key]=identityFields.includes(key)?game[key]:structuredClone(game[key]);
+ return protectBase(next,identity);
+}
 export function generationBaseIdentity(game){
- const base=Object.fromEntries([...baseFields].filter(key=>Object.hasOwn(game,key)&&!['fetchedAt','checkedAt','contentCheckedAt','patchNotes'].includes(key)).map(key=>[key,game[key]]));
+ const known=managedBases.get(game);if(known)return known;
+ const base=Object.fromEntries(identityFields.filter(key=>Object.hasOwn(game,key)).map(key=>[key,game[key]]));
  base.champions=base.champions.map(champion=>{const value={...champion};if(value.mechanicSource){value.mechanicSource={...value.mechanicSource};delete value.mechanicSource.observedAt;}return value;});
  const stable=value=>Array.isArray(value)?value.map(stable):value&&typeof value==='object'?Object.fromEntries(Object.keys(value).sort().map(key=>[key,stable(value[key])])):value;
  return feedHash(JSON.stringify(stable(base)));

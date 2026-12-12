@@ -11,6 +11,7 @@ import {communityRadarFeedRelease, decodeCommunityRadarAsset} from '../services/
 import {createLcuEventSubscriber} from '../services/lcu-events.mjs';
 import {publishCommunityRadarFeed} from '../services/community-radar-publish.mjs';
 import {feedHash} from '../services/data-feed.mjs';
+import * as hexMatcher from '../services/hex-card-matcher.mjs';
 import {sanitizePublicEvents} from '../services/live-events.mjs';
 import {createPostGameLifecycle} from '../services/post-game-lifecycle.mjs';
 import {parsePostGameReport} from '../services/post-game.mjs';
@@ -18,6 +19,7 @@ import {buildCommunityRadar, getRadarEvidenceAugmentIds, validateCommunityRadar}
 import {publicClientGameId} from '../src/core/draft.mjs';
 import {buildHexOwnedEquipmentPlan, evaluateHexOffers} from '../src/core/hex-augment-tiers.mjs';
 import {createHexAutoSession} from '../src/core/hex-auto-session.mjs';
+import {createHexRoundStore,hexRoundForHero} from '../src/core/hex-round.mjs';
 import {currentHexAugmentStatistics} from '../src/core/hex-current-statistics.mjs';
 import {computeHexHudBounds} from '../src/core/hex-hud-layout.mjs';
 import {OBJECTIVE_RULES, objectiveRhythm} from '../src/core/live-rhythm.mjs';
@@ -40,7 +42,7 @@ test('main keeps status polling responsive and binds pushes only to the connecte
   const reads = [], bindings = [], authGate = Promise.withResolvers();
   let elevated = false, onPush, fallback;
   const ctx = vm.createContext({
-    latestClient: client, state: {preferences: {autoSync: true}}, quitting: false,
+    latestClient: client, state: {preferences: {autoSync: true}}, quitting: false,feedObservationEpoch:0,
     helper: {active: () => elevated, transportCurrent: token => token === transport,
       statusWithTransport: async () => ({client, transport})},
     lcu: {discoverClient: () => authGate.promise},
@@ -54,7 +56,7 @@ test('main keeps status polling responsive and binds pushes only to the connecte
   const read = vm.runInContext(mainSection(' const directClientEventsEnabled=', ' const {canSetGameDisplay,') +
     mainSection(' lcuEvents=createLcuEventSubscriber(', ' liveTimer=setInterval(') + 'readClientStatus', ctx);
 
-  assert.equal(await read(), client);
+  assert.equal((await read()).client, client);
   assert.deepEqual(bindings, []);
   elevated = true;
   await read();
@@ -85,7 +87,7 @@ test('main refreshes the Hex HUD on inventory changes even with the guide closed
   const updates = [];
   const ctx = vm.createContext({
     root: '.', diagnostic() {}, data: {champions: []}, state: {preferences: {autoLive: true}},
-    latestLive: null, liveTask: null, latestClient: {phase: 'InProgress', connected: true, mode: {id: 'hex'}},
+    latestLive: null, liveTask:null,feedObservation:{live(){}}, latestClient: {phase: 'InProgress', connected: true, mode: {id: 'hex'}},
     observedGuideActive: false, gameWindowRevision: 0, publicClientGameId: () => '100',
     guide: {isVisible: () => false, needsAutoShow: () => false, publish() {}},
     resolveActiveHexHero: () => 'Ahri', clientPlaying: () => true, liveService: {liveSnapshot: async () => next},
@@ -126,11 +128,14 @@ test('window-observed Hex inventories refresh a hidden guide’s HUD and take ov
   const selection = {id: 'Ahri', role: '', mode: 'hex'};
   const ctx = vm.createContext({
     root: '.', diagnostic() {}, data: {champions: []}, state: {preferences: {autoLive: true}},
-    latestLive: null, latestClient: client, liveTask: null, observedGuideLive: null, observedGuideActive: false,
+    latestLive: null, latestClient: client, liveTask:null,feedObservation:{live(){}}, observedGuideLive: null, observedGuideActive: false,
+    observedAt:1,gameWindowForeground:windows=>windows?.game?.foreground===true,hasLiveGameEvidence:()=>false,
     observedGuideEnded: false, gameWindowRevision: 0, liveOnlyGuide: null, observedWindows: {game: {foreground: true}},
     publicClientGameId, clientPlaying: () => ctx.latestClient.connected && ctx.latestClient.phase === 'InProgress',
     confirmedGameExit: () => false, hasGameWindow: () => true, actualGuideSelection: () => null,
-    currentGame: {current: () => null, observe() {}}, readClientStatus: async () => ({...client, connected: false, phase: 'Offline'}),
+    currentGame: {current: () => null, observe() {}}, detect: async () => ({client:{...client, connected: false, phase: 'Offline'},current:()=>true,epoch:0}),
+    usageCollector:{observe:async()=>{}},roomUsagePublisher:{sync(){}},observeRoomMemberBindings:null,latestHistoryTransport:null,
+    observationEpoch:0,feedObservationEpoch:0,
     hexRounds: {snapshot: () => ({})}, isDeepStrictEqual,
     liveWindowGame: {current: () => selection}, liveMatchesGuide: live => live.champion === selection.id,
     guideCore: {guideIdentity: row => row.id, selectGuide: (_previous, row) => ({selection: row})},
@@ -213,8 +218,8 @@ test('window-observed map-12 game clears observedGuideLive and deactivates Hex s
     data: {champions: [{id: 'Ahri'}]},
     latestClient: client, latestLive: null,
     observedGuideLive: null, observedGuideActive: false, observedGuideEnded: false,
-    liveOnlyGuide: null, liveTask: null,
-    observedWindows: {game: {foreground: true}},
+    liveOnlyGuide: null, liveTask:null,feedObservation:{live(){}},
+    observedWindows: {game: {foreground: true}},observedAt:1,gameWindowForeground:windows=>windows?.game?.foreground===true,
     gameWindowAt: Date.now(), gameWindowRevision: 0, gameWindowLostAt: 0,
     OBSERVATION_MAX_AGE_MS: 8000,
     hasGameWindow: () => ctx.gameWindowAt > 0,
@@ -550,7 +555,7 @@ test('Hex equipment skips confirmed inventory, including an upgraded recipe item
   assert.equal(plan({liveInventory: [...live.liveInventory, ...held(7000)]}).nextItem.id, 1001);
 });
 
-test('Hex reroll advice uses a bounded same-rarity pool and preserves the existing verdict', () => {
+test('Hex compares eligible historical entries without estimating a reroll or inferring the round', () => {
   const offers = [20001, 20002, 20003];
   const owned = [20010];
   const poolRows = [-1, 0, 1, 2, 3, 4].map((delta, index) => hexStat(20004 + index, delta));
@@ -566,56 +571,40 @@ test('Hex reroll advice uses a bounded same-rarity pool and preserves the existi
   const strong = verdictFor([hexStat(20001, 5), ...tail], {round: 4});
   assert.equal(strong.bestId, 20001);
   assert.equal(strong.rerollSuggested, false);
-  const {label, ...advice} = strong.rerollAdvice;
-  assert.deepEqual(advice, {
-    effectiveRound: 4, poolRarity: 'kGold', poolSize: 6, poolMeanDelta: 1.5,
-    upgradeChance: 0, evDelta: -3.5, shouldReroll: false, allConflict: false
+  assert.deepEqual(strong.comparison, {
+    kind:'historical-comparison', round:4, rarity:'kGold', referenceId:20001, comparedCount:6, higherCount:0
   });
-  assert.match(label, /第4轮同池均差 \+1\.5 点，重随提升概率 0%/u);
-
   const weakRows = [hexStat(20001, -1), ...tail];
   const weak = verdictFor(weakRows, {round: 5});
   assert.equal(weak.bestId, 20001);
   assert.equal(weak.rerollSuggested, false);
-  assert.equal(weak.rerollAdvice.effectiveRound, 2);
-  assert.equal(weak.rerollAdvice.upgradeChance, 0.83);
-  assert.equal(weak.rerollAdvice.evDelta, 2.5);
-  assert.equal(weak.rerollAdvice.shouldReroll, true);
-  const adviceWithPoolDeltas = deltas => verdictFor([
-    ...weakRows.slice(0, 3), ...deltas.map((delta, index) => hexStat(poolRows[index].id, delta)), ...excludedRows
-  ]).rerollAdvice;
-  const lowEv = adviceWithPoolDeltas([-1, -1, 0, 0, 1, 1]);
-  assert.equal(lowEv.upgradeChance, 0.67);
-  assert.equal(lowEv.evDelta, 1);
-  assert.equal(lowEv.shouldReroll, false);
-  const lowChance = adviceWithPoolDeltas([-1, -1, -1, 3, 3, 3]);
-  assert.equal(lowChance.upgradeChance, 0.5);
-  assert.equal(lowChance.evDelta, 2);
-  assert.equal(lowChance.shouldReroll, false);
-
+  assert.deepEqual(weak.comparison, {...strong.comparison, round:null, higherCount:5});
+  assert.deepEqual(verdictFor(weakRows).comparison, weak.comparison, 'owned count does not identify a round');
+  for(const [deltas, higher] of [[[-1,-1,0,0,1,1],4],[[-1,-1,-1,3,3,3],3]]){
+    const verdict = verdictFor([...weakRows.slice(0, 3), ...deltas.map((delta, index) => hexStat(poolRows[index].id, delta)), ...excludedRows]);
+    assert.deepEqual(verdict.comparison,{...weak.comparison,higherCount:higher});
+    assert.equal(verdict.rerollSuggested,false);
+  }
   const noDelta = {...hexStat(20001, 0, 0), winRate: null, baselineWinRate: null};
-  assert.equal(verdictFor([noDelta, ...tail]).rerollAdvice, null);
-  assert.equal(verdictFor(weakRows.filter(row => row.id !== 20004)).rerollAdvice, null);
-  assert.equal(verdictFor(weakRows, {offers: [20001, 20002, 20012]}).rerollAdvice, null);
-  assert.equal(verdictFor(weakRows, {offers: [20001, 20002]}).rerollAdvice, null);
+  assert.equal(verdictFor([noDelta, ...tail]).comparison, null);
+  assert.equal(verdictFor(weakRows.filter(row => row.id !== 20004)).comparison, null);
+  assert.equal(verdictFor(weakRows, {offers: [20001, 20002, 20012]}).comparison, null);
+  assert.equal(verdictFor(weakRows, {offers: [20001, 20002]}).comparison, null);
   const unclassified = hexFixture(weakRows);
   unclassified.augments.push({id: 20020, key: 'unclassified', name: 'Unclassified augment'});
-  assert.equal(evaluateHexOffers({data: unclassified, hero: 'Ahri', offers: [20001, 20002, 20020], owned}).rerollAdvice, null);
+  assert.equal(evaluateHexOffers({data: unclassified, hero: 'Ahri', offers: [20001, 20002, 20020], owned}).comparison, null);
   const popularity = verdictFor(undefined);
   assert.equal(popularity.mode, 'popularity');
-  assert.equal(popularity.rerollAdvice, null);
-
+  assert.equal(popularity.comparison, null);
+  assert.equal(popularity.bestId,null);
   const conflictOffers = [1349, 1413, 2134];
   const conflict = verdictFor([...poolRows, ...conflictOffers.map(id => hexStat(id, 5)), hexStat(1004, 0)], {
     offers: conflictOffers, owned: [1004]
   });
   assert.equal(conflict.bestId, null);
   assert.equal(conflict.rerollSuggested, true);
-  assert.equal(conflict.rerollAdvice.poolSize, 6);
-  assert.equal(conflict.rerollAdvice.upgradeChance, 1);
-  assert.equal(conflict.rerollAdvice.evDelta, 1.5);
-  assert.equal(conflict.rerollAdvice.shouldReroll, true);
-  assert.equal(conflict.rerollAdvice.allConflict, true);
+  assert.equal(conflict.comparison, null);
+  for(const verdict of [strong,weak,conflict])assert.doesNotMatch(JSON.stringify(verdict), /rerollAdvice|upgradeChance|evDelta|effectiveRound|shouldReroll|改善概率|刷新期望/u);
 });
 
 test('Hex radar keeps the strict v1 stats shape and verifies optional v2 pairs against the measured combo', async () => {
@@ -863,14 +852,44 @@ test('LCU WAMP retries quietly, rotates authentication and cancels stale socket 
   assert.deepEqual(diagnostics, []);
 });
 
-async function hexScannerFixture(t) {
-  const windows = [], handlers = new Map(), results = [], diagnostics = [];
+async function hexScannerFixture(t, {hero='Ahri',gameId='321',probeStaticFrames=false}={}) {
+  const windows = [], handlers = new Map(), results = [], diagnostics = [], timers = new Map(), picks = [];
   const area = {x: 0, y: 0, width: 1280, height: 720};
   const display = {id: 'display', bounds: area, workArea: area, scaleFactor: 1};
   const data = hexFixture([0, 1, 2, 12].map((delta, i) => hexStat(20001 + i, delta)));
   for (const augment of data.augments) augment.key ??= 'FixtureAugment' + augment.id;
   data.augments.push({id: 20005, key: 'FixtureAugment20005', name: 'Disabled augment', rarity: 'kGold', catalogEnabled: false});
+  if (!data.augments.some(augment => augment.id === 1156)) data.augments.push({id:1156, key:'FixtureAugment1156', name:'Fixture augment'});
   let inventory = {inventory: [{id: 9000, count: 1}], inventoryKnown: true};
+  let frame = {ids: [20001, 20002, 20003], status: 'ok', shade: 20};
+  let decidePick = async () => true, beforeCapture = () => {}, beforeOcr = () => {}, evaluations = 0;
+  let token=0;
+  const roundStore=createHexRoundStore({newToken:()=> String(++token)});
+  const currentRound=hero=>hexRoundForHero(roundStore.snapshot(),hero);
+  const latestClient={connected:!!gameId,phase:'InProgress',mode:{id:'hex'},game:{gameId}};
+  const mainContext=vm.createContext({
+    latestClient,currentGame:{current:()=>hero?{id:hero,mode:'hex'}:null,observe(){}},latestLive:null,
+    usageCollector:{observe:async()=>{}},roomUsagePublisher:{sync(){}},observeRoomMemberBindings:null,latestHistoryTransport:null,
+    observationEpoch:0,feedObservationEpoch:0,
+    clientPlaying:()=>true,
+    state:{},data,liveOnlyGuide:null,observedWindows:{game:{foreground:true}},observedAt:1,gameWindowForeground:windows=>windows?.game?.foreground===true,
+    hasLiveGameEvidence:()=>false,hexScanner:null,hexRounds:roundStore,
+    hexRoundForHero,publicClientGameId,activeHexLive:()=>null,actualGuideSelection:()=>null,
+    guard:(name,handler)=>handlers.set(name,handler),publishHexRound(){},syncHexGuide:async()=>{}
+  });
+  const mainHex=vm.runInContext(
+    mainSection(" guard('hex-round',", ' const reconcileKnownGuide=')+
+    mainSection(' const resolveActiveHexHero=', ' const triggerHexScan=')+
+    '({observeHexRound,syncHexScannerContext,addHexOwnedAugment,removeHexOwnedAugments,closeScannedHexOffers,syncScannedHexOffers})',
+    mainContext
+  );
+  const earlyStatusRead=mainSection('const previousClient=latestClient,previousPhase=', '   // Reading public client data');
+  const observeStatusRound=mainSection('   currentGame.observe(latestClient,data.champions,state.draft?.slots||[]);await observeHexRound();',
+    "   if(latestClient.connected&&latestClient.phase==='ChampSelect')await prepareCurrentGuide();");
+  const readStatus=vm.runInContext('async()=>{'+earlyStatusRead+observeStatusRound+'}',mainContext);
+  await mainHex.observeHexRound();
+  const change = (operation,id,hero='Ahri')=>roundStore.change({...currentRound(hero),operation,id},data);
+  if(hero&&gameId)change('own',1156);
 
   class MockWindow extends EventEmitter {
     constructor({x,y,width,height}) {
@@ -901,7 +920,8 @@ async function hexScannerFixture(t) {
   const image = (width = area.width, height = area.height) => ({
     getSize: () => ({width, height}), isEmpty: () => false,
     crop: size => image(size.width, size.height),
-    resize: size => image(size.width, size.height ?? height), toPNG: () => null, toBitmap: () => null
+    resize: size => image(size.width, size.height ?? height), toPNG: () => null,
+    toBitmap: () => Buffer.alloc(width*height*4,frame.shade)
   });
   const electron = {
     BrowserWindow: MockWindow,
@@ -911,19 +931,30 @@ async function hexScannerFixture(t) {
     },
     screen: {getDisplayMatching: () => display, getPrimaryDisplay: () => display},
     nativeImage: {createFromPath: () => image()},
-    desktopCapturer: {getSources: async () => [{display_id: display.id, thumbnail: image()}]}
+    desktopCapturer: {getSources: async ({thumbnailSize}) => {
+      if(await beforeCapture(thumbnailSize.width)==='unmatched')return [{display_id:'other-1'},{display_id:'other-2'}];
+      return [{display_id: display.id, thumbnail: image()}];
+    }}
   };
   const dependencies = {
     '../services/hex-card-matcher.mjs': {
-      loadAugmentTemplates: async () => [],
-      quickDetectHexCards: () => ({visible: true}),
-      detectAugmentOffersFromOcrLines: () => ({
-        visible: true, geometry: null,
-        slots: [20001, 20002, 20003].map((id, slot) => ({slot, id, name: 'Augment ' + id, ocrScore: 1}))
-      })
+      ...hexMatcher,
+      loadAugmentTemplates: async () => []
     },
-    '../services/hex-card-ocr.mjs': {createPersistentOcrWorker: () => ({recognizeLines: async () => []})},
-    '../src/core/hex-augment-tiers.mjs': {buildHexOwnedEquipmentPlan, evaluateHexOffers},
+    '../services/hex-card-ocr.mjs': {
+      createPersistentOcrWorker: () => ({recognizeFrame: async () => {
+        await beforeOcr();
+        return {
+          rows: frame.ids.flatMap((id,slot)=>id?[{text:'Augment '+id,x:233+slot*240,y:128,width:130,height:20}]:[]),
+          status: frame.status
+        };
+      }}),
+      recognizeCardTitlesWindows: async () => []
+    },
+    '../src/core/hex-augment-tiers.mjs': {
+      buildHexOwnedEquipmentPlan,
+      evaluateHexOffers: input => { evaluations++; return evaluateHexOffers(input); }
+    },
     '../src/core/hex-auto-session.mjs': {createHexAutoSession},
     '../src/core/hex-hud-layout.mjs': {computeHexHudBounds},
     '../src/hex-overlay.mjs': {hexOverlayState}
@@ -935,23 +966,56 @@ async function hexScannerFixture(t) {
   vm.runInNewContext(code, {
     module, require: name => name === 'electron' ? electron : require(name),
     importDependency: async name => dependencies[name],
-    setTimeout: () => ({}), clearTimeout() {}, setInterval: () => ({}), clearInterval() {}
+    setTimeout: (fn, delay) => { const token = {}; timers.set(token, {fn, delay}); return token; },
+    clearTimeout: token => timers.delete(token), setInterval: () => ({}), clearInterval() {}
   });
   const scanner = module.exports({
-    root: process.cwd(), getData: () => data, getHero: () => 'Ahri', getOwned: () => [1156],
-    getLiveInventory: () => inventory, getGameBounds: () => area, isQuitting: () => false,
-    onResult: result => results.push(result), diagnostic: message => diagnostics.push(message)
+    root: process.cwd(), getData: () => data, getHero: () => hero, getOwned: hero => currentRound(hero)?.owned||[],
+    getRecordedId: hero => currentRound(hero)?.recordedId,
+    getLiveInventory: () => inventory, getGameBounds: () => area, getCaptureBounds: () => area, isQuitting: () => false, probeStaticFrames,
+    onPick: async (id,hero,offerGameId) => {
+      picks.push(id);
+      if (!await decidePick()) return false;
+      return mainHex.addHexOwnedAugment(id,hero,offerGameId);
+    },
+    onRemove: (id,hero) => mainHex.removeHexOwnedAugments(hero,id),
+    onClear: hero=>mainHex.removeHexOwnedAugments(hero),
+    onOfferClosed: mainHex.closeScannedHexOffers,
+    onResult: result => {
+      results.push(result);
+      mainHex.syncScannedHexOffers(result).catch(error=>diagnostics.push(error.message));
+    }, diagnostic: message => diagnostics.push(message)
   });
   t.after(() => scanner.destroy());
-  scanner.setContext({active: true, foreground: true, hero: 'Ahri', gameId: '321'});
+  mainContext.hexScanner=scanner;
+  mainHex.syncHexScannerContext();
   await scanner.syncHud();
 
   const sender = win => ({sender: win.webContents, senderFrame: win.webContents.mainFrame});
   return {
-    scanner, results, diagnostics, handlers, sender,
+    scanner, results, diagnostics, handlers, sender, picks, currentRound:()=>currentRound('Ahri'),evaluations:()=>evaluations,
     hud: windows.find(win => win.path.endsWith('hex-hud.html')),
     overlay: () => windows.findLast(win => win.path.endsWith('hex-scan.html')),
     setInventory(value) { inventory = value; },
+    setFrame(ids, {status=ids.some(Boolean)?'ok':'empty',shade=(frame.shade+20)%256}={}) { frame={ids,status,shade}; },
+    setCaptureGate(fn) { beforeCapture=fn; },
+    setOcrGate(fn) { beforeOcr=fn; },
+    identifyGame(id) {
+      mainContext.detect=async()=>({client:{...latestClient,connected:!!id,game:{gameId:id}},current:()=>true,epoch:0});
+      return readStatus();
+    },
+    setPickDecision(fn) { decidePick=fn; },
+    recordFromMain(id) { change('own',id); scanner.syncRound('Ahri'); },
+    removeFromMain(id) { change('remove',id); scanner.syncRound('Ahri'); },
+    timer: delay => [...timers.values()].filter(timer=>timer.delay===delay).length,
+    timerHandler: delay => [...timers.values()].find(timer=>timer.delay===delay)?.fn,
+    tick: delay => {
+      const entry=[...timers].find(([,timer])=>Array.isArray(delay)?delay.includes(timer.delay):timer.delay===delay);
+      assert.ok(entry,`expected a scheduled scanner timer for ${delay}`);
+      const [token,{fn}]=entry;
+      timers.delete(token);
+      return fn();
+    },
     call: (win, channel, ...args) => handlers.get(channel)(sender(win), ...args)
   };
 }
@@ -1022,6 +1086,425 @@ test('Hex scan overrides validate the sender and catalog, recompute the verdict 
   assert.equal(diagnosticOverlay.messages.at(-1).payload.diagnosticOnly, true);
   assert.equal(f.results.length, resultCount);
   assert.deepEqual(f.diagnostics, []);
+});
+
+test('RB-04 records one offer, restores failed or undone picks, and reopens only following confirmed foreground closure', async t => {
+  const f=await hexScannerFixture(t);
+  await f.scanner.scan();
+  const overlay=f.overlay();
+  overlay.emit('ready-to-show');
+  const read=()=>f.call(overlay,'hex-scan-bootstrap');
+  const pick=id=>f.call(overlay,'hex-scan-pick',id,read().layoutVersion);
+  const gate=Promise.withResolvers();
+  f.setPickDecision(()=>gate.promise);
+  const pending=pick(20001);
+  assert.equal(read().kind,'recording');
+  assert.equal(read().verdict,undefined);
+  assert.equal(await pick(20002),false);
+  gate.resolve(false);
+  assert.equal(await pending,false);
+  assert.match(read().notice,/未能记录/u);
+  assert.equal(read().verdict.bestId,20003);
+  assert.deepEqual(f.currentRound().options,[20001,20002,20003]);
+
+  f.setPickDecision(async()=>true);
+  assert.equal(await pick(20001),true);
+  assert.equal(read().kind,'recorded');
+  assert.equal(read().verdict,undefined);
+  assert.deepEqual(f.currentRound().options,[]);
+  assert.equal(await pick(20002),false);
+  const publications=f.results.length;
+  const evaluations=f.evaluations();
+  f.setInventory({inventory:[],inventoryKnown:true});
+  await f.scanner.syncHud();
+  f.setFrame([20004,20002,20003]);
+  assert.equal(await f.scanner.scan(),null);
+  await f.tick([320,420]);
+  assert.equal(f.results.length,publications);
+  assert.equal(f.evaluations(),evaluations);
+  assert.equal(read().kind,'recorded');
+  assert.deepEqual(f.currentRound().options,[]);
+
+  assert.equal(await pick(20001),true,'Scan undo restores comparison for a currently visible round');
+  assert.equal(read().kind,'cards');
+  assert.deepEqual(f.currentRound().options,[20001,20002,20003]);
+  f.recordFromMain(20002);
+  assert.equal(read().kind,'recorded');
+  assert.equal(read().id,20002);
+  await f.scanner.syncHud();
+  f.hud.emit('ready-to-show');
+  assert.equal(await f.call(f.hud,'hex-hud-remove',20002),true);
+  assert.equal(read().kind,'cards');
+  f.recordFromMain(20001);
+
+  const active={active:true,foreground:true,hero:'Ahri',gameId:'321'};
+  f.scanner.setContext({...active,hero:null,gameId:null});
+  assert.equal(f.currentRound().recordedId,20001,'A temporary loss of live identity does not close the current offer');
+  f.scanner.setContext(active);
+  f.setFrame([]);
+  await f.tick([320,420]);
+  f.scanner.setContext({...active,foreground:false});
+  assert.equal(overlay.isVisible(),false);
+  f.scanner.setContext(active);
+  await f.tick([320,420]);
+  f.setFrame([20004,20002,20003]);
+  await f.tick([320,420]);
+  assert.equal(f.currentRound().recordedId,20001);
+  assert.equal(f.results.length,publications);
+  assert.equal(overlay.isVisible(),false);
+
+  f.setFrame([],{status:'unavailable'});
+  await f.tick([320,420]);
+  assert.equal(f.currentRound().recordedId,20001,'OCR errors do not count as disappearance');
+  f.setFrame([]);
+  await f.tick(500);
+  await f.tick([320,420]);
+  assert.equal(f.currentRound().recordedId,20001);
+  await f.tick([320,420]);
+  assert.equal(f.currentRound().recordedId,undefined);
+  f.removeFromMain(20001);
+  assert.deepEqual(f.currentRound().options,[],'An old-round undo cannot revive past offers');
+  f.setFrame([20004,20002,20003]);
+  await f.tick([320,420]);
+  assert.ok(overlay.isVisible());
+  assert.equal(read().verdict.bestId,20004);
+  assert.deepEqual(f.currentRound().options,[20004,20002,20003]);
+  assert.deepEqual(f.picks,[20001,20001]);
+  assert.deepEqual(f.diagnostics,[]);
+});
+
+test('RB-04 a single real OCR title on a static frame cannot confirm closure or allow a second pick',async t=>{
+  const f=await hexScannerFixture(t);
+  await f.tick([320,420]);
+  const overlay=f.overlay();
+  assert.ok(overlay,'the real title matcher detected the initial three-card row');
+  overlay.emit('ready-to-show');
+  const read=()=>f.call(overlay,'hex-scan-bootstrap');
+  const pick=id=>f.call(overlay,'hex-scan-pick',id,read()?.layoutVersion);
+  assert.deepEqual(f.currentRound().options,[20001,20002,20003]);
+  assert.equal(await pick(20001),true);
+
+  f.setFrame([20001,null,null]);
+  for(let index=0;index<4;index++)await f.tick([320,420]);
+  const recordedAfterMiss=f.currentRound().recordedId;
+  f.setFrame([20001,20002,20003]);
+  await f.tick([320,420]);
+  assert.equal(await pick(20002),false,'restoring OCR on the same hand cannot expose another pick');
+  assert.equal(recordedAfterMiss,20001);
+  assert.deepEqual(f.currentRound().owned,[1156,20001]);
+
+  f.setFrame([]);
+  for(let index=0;index<3;index++)await f.tick([320,420]);
+  assert.equal(f.currentRound().recordedId,undefined,'three confident absent observations close the old hand');
+  f.setFrame([20004,20002,20003]);
+  await f.tick([320,420]);
+  assert.equal(await pick(20004),true);
+  assert.deepEqual(f.currentRound().owned,[1156,20001,20004]);
+  assert.deepEqual(f.diagnostics,[]);
+});
+
+test('a changed hand with one recognized title retires the previous comparison and retries OCR',async t=>{
+  const f=await hexScannerFixture(t,{probeStaticFrames:true});
+  await f.tick([320,420]);
+  const overlay=f.overlay();
+  overlay.emit('ready-to-show');
+  const read=()=>f.call(overlay,'hex-scan-bootstrap');
+  const before=read();
+  assert.equal(before.verdict.bestId,20003);
+  assert.deepEqual(f.currentRound().options,[20001,20002,20003]);
+  const oldRound=f.currentRound(),recordOldCard=()=>f.handlers.get('hex-round')({
+    operation:'own',context:oldRound.context,revision:oldRound.revision,id:20003
+  });
+
+  f.setFrame([20004,null,null],{shade:40});
+  const captureStarted=Promise.withResolvers(),captureRelease=Promise.withResolvers();
+  const ocrStarted=Promise.withResolvers(),ocrRelease=Promise.withResolvers();
+  f.setCaptureGate(width=>{
+    if(width>480){captureStarted.resolve();return captureRelease.promise;}
+  });
+  f.setOcrGate(()=>{ocrStarted.resolve();return ocrRelease.promise;});
+  const refresh=f.tick([320,420]);
+  const staleCorrection={slot:0,id:20004,offerRevision:before.offerRevision};
+  try{
+    await captureStarted.promise;
+    assert.equal(await f.call(overlay,'hex-scan-pick',20003,before.layoutVersion),false,
+      'a changed thumbnail suspends clicks while the scanner captures the full frame');
+    captureRelease.resolve();
+    await ocrStarted.promise;
+    assert.equal(await f.call(overlay,'hex-scan-pick',20003,before.layoutVersion),false,
+      'after a visual change, the old card cannot act while recognition is pending');
+    assert.equal(f.call(overlay,'hex-scan-override',staleCorrection),null);
+    await assert.rejects(recordOldCard(),/重新识别|记录已变化/);
+  }finally{
+    captureRelease.resolve();
+    ocrRelease.resolve();
+    await refresh;
+  }
+  assert.equal(await f.call(overlay,'hex-scan-pick',20003,before.layoutVersion),false);
+  await assert.rejects(recordOldCard(),/记录已变化/);
+  assert.equal(f.call(overlay,'hex-scan-override',staleCorrection),null);
+  assert.equal(read()?.verdict?.bestId,undefined);
+  assert.equal(overlay.messages.at(-1).payload,null);
+  assert.deepEqual(f.currentRound().options,[]);
+  assert.deepEqual(f.currentRound().owned,[1156]);
+
+  for(const delay of [500,1000,2000,2500]){
+    await f.tick(delay);
+    assert.equal(read()?.verdict?.bestId,undefined);
+  }
+  f.setFrame([20004,20002,20003],{shade:40});
+  await f.tick(2500);
+  const after=read();
+  assert.ok(overlay.isVisible());
+  assert.notEqual(after.layoutVersion,before.layoutVersion);
+  assert.equal(after.verdict.bestId,20004);
+  assert.deepEqual(f.currentRound().options,[20004,20002,20003]);
+  assert.equal(await f.call(overlay,'hex-scan-pick',20003,before.layoutVersion),false,
+    'a card still offered on the recovered hand cannot act through the old layout');
+  assert.equal(await f.call(overlay,'hex-scan-pick',20004,after.layoutVersion),true);
+  assert.deepEqual(f.picks,[20004]);
+  assert.deepEqual(f.diagnostics,[]);
+});
+
+for(const failure of ['unmatched','error'])test('a changed probe retires old offers when full capture fails: '+failure,async t=>{
+  const f=await hexScannerFixture(t,{probeStaticFrames:true});
+  await f.tick([320,420]);
+  const overlay=f.overlay();
+  overlay.emit('ready-to-show');
+  const before=f.call(overlay,'hex-scan-bootstrap');
+  f.setFrame([20004,20002,20003]);
+  f.setCaptureGate(width=>{
+    if(width<=480)return;
+    if(failure==='error')throw Error('capture interrupted');
+    return failure;
+  });
+  await f.tick([320,420]);
+  assert.equal(await f.call(overlay,'hex-scan-pick',20003,before.layoutVersion),false);
+  assert.equal(f.call(overlay,'hex-scan-bootstrap'),null);
+  assert.deepEqual(f.currentRound().options,[]);
+  assert.deepEqual(f.currentRound().owned,[1156]);
+  f.setCaptureGate(()=>{});
+  await f.tick(500);
+  assert.equal(f.call(overlay,'hex-scan-bootstrap').verdict.bestId,20004);
+  assert.deepEqual(f.currentRound().options,[20004,20002,20003]);
+});
+
+test('a silent rescan of a new hand cannot leave the earlier visible comparison clickable',async t=>{
+  const f=await hexScannerFixture(t);
+  await f.tick([320,420]);
+  const overlay=f.overlay();
+  overlay.emit('ready-to-show');
+  const before=f.call(overlay,'hex-scan-bootstrap');
+  f.setFrame([20001,20002,20004]);
+  const result=await f.scanner.scan({show:false});
+  assert.equal(result.verdict.bestId,20004);
+  assert.deepEqual(f.currentRound().options,[20001,20002,20004]);
+  assert.equal(await f.call(overlay,'hex-scan-pick',20003,before.layoutVersion),false);
+  assert.equal(f.call(overlay,'hex-scan-bootstrap'),null);
+  assert.deepEqual(f.currentRound().owned,[1156]);
+  assert.deepEqual(f.picks,[]);
+});
+
+test('uncertain OCR retries are bounded and renewed detection can restore the same card IDs',async t=>{
+  const f=await hexScannerFixture(t);
+  await f.tick([320,420]);
+  const overlay=f.overlay();
+  overlay.emit('ready-to-show');
+  const read=()=>f.call(overlay,'hex-scan-bootstrap');
+  const before=read();
+  f.setFrame([20001,null,null],{shade:20});
+  await f.scanner.scan({show:false});
+  assert.equal(read().layoutVersion,before.layoutVersion,'matching pixels preserve the comparison on an OCR miss');
+  assert.deepEqual(f.currentRound().options,[20001,20002,20003]);
+
+  f.setFrame([20001,null,null],{shade:40});
+  await f.tick([320,420]);
+  for(const delay of [500,1000,2000,2500,2500])await f.tick(delay);
+  assert.equal(f.timer(2500),0);
+  assert.equal(f.timer(320),1);
+  assert.equal(read(),null);
+  assert.deepEqual(f.currentRound().options,[]);
+
+  f.setFrame([20001,20002,20003],{shade:60});
+  await f.tick(320);
+  assert.equal(read().verdict.bestId,20003);
+  assert.notEqual(read().layoutVersion,before.layoutVersion);
+  assert.deepEqual(f.currentRound().options,[20001,20002,20003]);
+  assert.deepEqual(f.picks,[]);
+});
+
+test('a changed frame whose OCR fails cannot restore a rejected pick from the earlier comparison',async t=>{
+  const f=await hexScannerFixture(t);
+  await f.tick([320,420]);
+  const overlay=f.overlay();
+  overlay.emit('ready-to-show');
+  const read=()=>f.call(overlay,'hex-scan-bootstrap');
+  const layout=read().layoutVersion;
+  const decision=Promise.withResolvers();
+  f.setPickDecision(()=>decision.promise);
+  const pick=f.call(overlay,'hex-scan-pick',20003,layout);
+  assert.equal(read().kind,'recording');
+
+  f.setFrame([],{shade:40});
+  f.setOcrGate(()=>{throw Error('OCR transport unavailable');});
+  await f.tick([320,420]);
+  decision.resolve(false);
+  assert.equal(await pick,false);
+  assert.equal(read(),null);
+  assert.deepEqual(f.currentRound().options,[]);
+  assert.deepEqual(f.currentRound().owned,[1156]);
+  assert.equal(await f.call(overlay,'hex-scan-pick',20003,layout),false);
+
+  f.setOcrGate(()=>{});
+  f.setFrame([20004,20002,20003],{shade:40});
+  await f.tick(500);
+  assert.equal(read().verdict.bestId,20004);
+  assert.deepEqual(f.currentRound().options,[20004,20002,20003]);
+  assert.deepEqual(f.diagnostics,[]);
+});
+
+test('RB-04 a cached zero-title frame cannot replace new OCR evidence when confirming closure',async t=>{
+  const f=await hexScannerFixture(t);
+  await f.tick([320,420]);
+  const overlay=f.overlay();
+  overlay.emit('ready-to-show');
+  const read=()=>f.call(overlay,'hex-scan-bootstrap');
+  const pick=id=>f.call(overlay,'hex-scan-pick',id,read()?.layoutVersion);
+  assert.equal(await pick(20001),true);
+  f.setFrame([],{shade:40});
+  await f.tick([320,420]);
+  f.setFrame([20001,20002,20003],{shade:40});
+  for(let index=0;index<3;index++)await f.tick([320,420]);
+  assert.equal(f.currentRound().recordedId,20001);
+  assert.equal(read().kind,'recorded');
+});
+
+test('RB-04 zero titles on the unchanged hand cannot close it or allow a second pick',async t=>{
+  const f=await hexScannerFixture(t);
+  await f.scanner.scan();
+  const overlay=f.overlay();
+  overlay.emit('ready-to-show');
+  const read=()=>f.call(overlay,'hex-scan-bootstrap');
+  const pick=id=>f.call(overlay,'hex-scan-pick',id,read()?.layoutVersion);
+  assert.equal(await pick(20001),true);
+
+  f.setFrame([],{shade:20});
+  for(let index=0;index<4;index++)await f.tick([320,420]);
+  const recordedAfterMiss=f.currentRound().recordedId;
+  f.setFrame([20001,20002,20003],{shade:40});
+  await f.tick([320,420]);
+  assert.equal(await pick(20002),false,'recovering titles on the same hand cannot expose another pick');
+  assert.equal(recordedAfterMiss,20001);
+  assert.equal(read().kind,'recorded');
+  assert.deepEqual(f.currentRound().owned,[1156,20001]);
+
+  f.setFrame([]);
+  for(let index=0;index<3;index++)await f.tick([320,420]);
+  assert.equal(f.currentRound().recordedId,undefined,'a changed frame without titles closes the old hand');
+  f.setFrame([20004,20002,20003]);
+  await f.tick([320,420]);
+  assert.equal(await pick(20004),true);
+  assert.deepEqual(f.currentRound().owned,[1156,20001,20004]);
+});
+
+test('RB-04 identifying the same game keeps the current offer recorded until confirmed closure',async t=>{
+  const f=await hexScannerFixture(t,{gameId:null});
+  await f.tick([320,420]);
+  const overlay=f.overlay();
+  overlay.emit('ready-to-show');
+  const read=()=>f.call(overlay,'hex-scan-bootstrap');
+  const pick=id=>f.call(overlay,'hex-scan-pick',id,read()?.layoutVersion);
+  assert.equal(await pick(20001),true);
+  assert.equal(f.currentRound().recordedId,20001);
+
+  await f.identifyGame('321');
+  await f.tick([320,420]);
+  assert.equal(await pick(20002),false,'recovering metadata must not reopen the same hand');
+  assert.equal(read().kind,'recorded');
+  assert.equal(f.currentRound().gameId,'321');
+  assert.equal(f.currentRound().recordedId,20001);
+  assert.deepEqual(f.currentRound().owned,[20001]);
+  assert.equal(await pick(20001),true,'the migrated record can still be undone');
+  assert.deepEqual(f.currentRound().options,[20001,20002,20003]);
+  assert.equal(await pick(20001),true,'the same choice can be recorded again after undo');
+
+  f.setFrame([]);
+  for(let index=0;index<3;index++)await f.tick([320,420]);
+  assert.equal(f.currentRound().recordedId,undefined,'closure is associated with the recovered game ID');
+  assert.deepEqual(f.currentRound().owned,[20001]);
+  await f.identifyGame('322');
+  assert.deepEqual(f.currentRound().owned,[],'a new known game has its own notes');
+});
+
+test('RB-05 OCR titles without a known hero produce a transient noninteractive notice',async t=>{
+  const f=await hexScannerFixture(t,{hero:null,gameId:null});
+  const result=await f.scanner.scan();
+  assert.equal(result.slots.filter(Boolean).length,3);
+  assert.equal(result.verdict,null);
+  const overlay=f.overlay();
+  overlay.emit('ready-to-show');
+  assert.equal(overlay.isVisible(),true);
+  assert.equal(await f.call(overlay,'hex-scan-pick',20001,f.call(overlay,'hex-scan-bootstrap').layoutVersion),false);
+  assert.ok(result.error,'an unusable comparison reports why no cards can be acted on');
+  await f.tick(1500);
+  assert.equal(overlay.isVisible(),false);
+  assert.deepEqual(f.picks,[]);
+  assert.deepEqual(f.diagnostics,[]);
+});
+
+test('RB-05 retires a manual empty hand on its own timer and keeps partial results usable',async t=>{
+  const f=await hexScannerFixture(t);
+  f.setFrame([]);
+  const empty=await f.scanner.scan();
+  assert.equal(empty.error,'未识别到强化选项');
+  const overlay=f.overlay();
+  overlay.emit('ready-to-show');
+  assert.equal(overlay.isVisible(),true);
+  assert.equal(f.timer(1500),1);
+  f.setInventory({inventory:[],inventoryKnown:true});
+  await f.scanner.syncHud();
+  await f.tick(1500);
+  assert.equal(overlay.isVisible(),false);
+  assert.deepEqual(f.currentRound().options,[]);
+
+  await f.scanner.scan();
+  assert.equal(f.timer(1500),1);
+  const olderExpiry=f.timerHandler(1500);
+  f.setFrame([20001,null,20003]);
+  const partial=await f.scanner.scan();
+  assert.equal(partial.error,undefined);
+  assert.equal(partial.verdict.bestId,null);
+  assert.equal(f.timer(1500),0);
+  olderExpiry();
+  assert.equal(overlay.isVisible(),true);
+  assert.equal(await f.call(overlay,'hex-scan-pick',20003,f.call(overlay,'hex-scan-bootstrap').layoutVersion),true);
+  assert.deepEqual(f.currentRound().owned,[1156,20003]);
+  const diagnostic=await f.scanner.scan({imagePath:'mock-picture.png'});
+  assert.equal(diagnostic.diagnosticOnly,true);
+  assert.equal(f.timer(1500),0);
+  assert.deepEqual(f.currentRound().owned,[1156,20003]);
+});
+
+test('RB-05 cancels the empty notice timer when the game loses foreground or the overlay closes',async t=>{
+  const f=await hexScannerFixture(t);
+  const active={active:true,foreground:true,hero:'Ahri',gameId:'321'};
+  f.setFrame([]);
+  await f.scanner.scan();
+  const overlay=f.overlay();
+  overlay.emit('ready-to-show');
+  f.scanner.setContext({...active,foreground:false});
+  assert.equal(f.timer(1500),0);
+  assert.equal(overlay.isVisible(),false);
+  f.scanner.setContext(active);
+  await f.scanner.scan();
+  assert.equal(f.timer(1500),1);
+  assert.equal(f.call(overlay,'hex-scan-close'),true);
+  assert.equal(f.timer(1500),0);
+  assert.equal(overlay.isVisible(),false);
+  await f.scanner.scan();
+  assert.equal(f.timer(1500),1);
+  overlay.destroy();
+  assert.equal(f.timer(1500),0);
 });
 
 test('Hex HUD and scan hints refresh on inventory changes and label unconfirmed inventory as a first item reference', async t => {

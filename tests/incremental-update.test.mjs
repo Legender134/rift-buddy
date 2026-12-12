@@ -91,3 +91,62 @@ test('installer manifests reject traversal, case collisions, reserved device nam
  assert.equal(parseDeltaManifest(JSON.stringify(value),release).packages.length,1);
  for(const change of [{file:'../../evil.exe'},{from:'100.0.0'},{bytes:95*1024*1024},{sha256:'invalid'}])assert.throws(()=>parseDeltaManifest(JSON.stringify({...value,packages:[{...value.packages[0],...change}]}),release));
 });
+
+const {signReleaseManifest,signedChecksumLine}=await import('../services/app-update-signature.mjs');
+const {setupFileName,checksumFileName,mirrorManifestName,mirrorPartName,GITEE_REPOSITORY_URL}=await import('../src/core/app-update.mjs');
+const signing=crypto.generateKeyPairSync('ed25519'),wrong=crypto.generateKeyPairSync('ed25519');
+async function signedFixture(t,kind,mode='signed'){
+ const f=await fixture(t),{version,tag}=release,name=setupFileName(version),sum=checksumFileName(version),deltaName=deltaManifestName(version);
+ const manifest={schema:1,version,file:name,bytes:f.fullBytes.length,sha256:sha(f.fullBytes)};
+ const key=mode==='wrong'?wrong.privateKey:signing.privateKey;
+ const sign=(kind,value)=>mode==='unsigned'?value:signReleaseManifest(kind,value,key);
+ if(kind==='delta'){
+  const value=sign('delta',JSON.parse(f.routes.get(deltaName)));
+  if(mode==='tamper')value.packages[0].bytes++;
+  f.routes.set(deltaName,Buffer.from(JSON.stringify(value)));
+ }else f.routes.delete(deltaName);
+ if(kind==='mirror'){
+  const parts=[f.fullBytes.subarray(0,7),f.fullBytes.subarray(7)].map((part,i)=>{
+   const name=mirrorPartName(version,i);f.routes.set(name,part);return {name,bytes:part.length,sha256:sha(part)};
+  });
+  const value=sign('mirror',{...manifest,tag,parts});
+  if(mode==='tamper')value.parts[0].sha256=sha('modified');
+  f.routes.set(mirrorManifestName(version),Buffer.from(JSON.stringify(value)));
+ }
+ const line=mode==='unsigned'?'':signedChecksumLine(manifest,key);
+ f.routes.set(sum,Buffer.from(sha(f.fullBytes)+'  '+name+'\n'+(kind==='delta'?sha(f.routes.get(deltaName))+'  '+deltaName+'\n':'')+(mode==='tamper'?line.replace(' '+manifest.bytes+' ',' 1 '):line)));
+ const options={...f.options,releasePublicKey:mode==='bad-key'?'invalid key':signing.publicKey,...(kind==='mirror'?{mirrorBase:GITEE_REPOSITORY_URL}:{})};
+ return {...f,options,service:createAppUpdateService(options)};
+}
+for(const kind of ['full','mirror','delta']){
+ for(const mode of ['unsigned','wrong','bad-key','tamper'])test('strict '+kind+' rejects '+mode+' without source fallback',async t=>{
+  const f=await signedFixture(t,kind,mode);
+  await assert.rejects(f.service.download({...release,giteeAvailable:true}),e=>e.releaseSignature===true);
+  if(kind!=='full')assert.equal(f.hits.includes(setupFileName(release.version)),false);
+  assert.equal(await f.service.pending(),null);
+ });
+ test('strict '+kind+' persists signed evidence and revalidates cache, file and install offline',async t=>{
+  const f=await signedFixture(t,kind),record=await f.service.download(release);
+  assert.ok(record.proof);assert.equal(record.proof.kind,kind);
+  const offline=createAppUpdateService({...f.options,request:()=>{throw Error('no network');}});
+  const cached=await offline.pending();assert.ok(await offline.verify(cached));
+  assert.equal((await offline.download(release)).file,record.file);
+  assert.equal((await offline.install()).dryRun,true);
+  const bad=[{proof:null},{kind:kind==='delta'?'full':'incremental'},{version:'99.0.2',tag:'v99.0.2'},{sha256:sha('forged')},{proof:{...record.proof,manifest:{...record.proof.manifest,signature:''}}}];
+  if(kind==='delta')bad.push({fromVersion:'98.0.0'},{baseManifestSha256:sha('other')},{proof:{...record.proof,selected:{...record.proof.selected,from:'98.0.0'}}});
+  if(kind==='mirror')bad.push({via:'direct'});
+  for(const edit of bad){
+   await fs.writeFile(f.options.storeFile,JSON.stringify({...record,...edit}));
+   assert.equal(await offline.pending(),null);
+   await assert.rejects(offline.install());
+  }
+  await fs.writeFile(f.options.storeFile,JSON.stringify(record));await fs.writeFile(record.file,Buffer.alloc(record.bytes));
+  await assert.rejects(offline.install(),/不一致/);
+ });
+}
+test('a historical unsigned installer remains compatible only when no release key is configured',async t=>{
+ const f=await fixture(t),record=await f.service.download(release);
+ const strict=createAppUpdateService({...f.options,releasePublicKey:signing.publicKey});
+ assert.equal(await strict.pending(),null);await assert.rejects(strict.install());
+ assert.ok(await f.service.verify(record));
+});

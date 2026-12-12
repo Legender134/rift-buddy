@@ -2,6 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import vm from 'node:vm';
+import {createSlots,mergeClientSession} from '../src/core/recommend.mjs';
+import {draftRoleOwnedByOther,localDraftPosition,moveChampion,unassignedPublicPicks} from '../src/core/draft.mjs';
+import {movePartyMark} from '../src/core/party-range.mjs';
+import {currentPlayerSelection} from '../src/core/guide.mjs';
+import {localPickLocked} from '../src/core/draft-intents.mjs';
+import {ROLES} from '../src/core/rules.mjs';
 import {pregameHeroRoleChange,pregameLobbyContext,validatePregameIntent} from '../src/core/pregame-intent.mjs';
 import {rankedDraftPolicy} from '../src/core/ranked-draft.mjs';
 import {heroClickSelection} from '../src/core/configuration-choices.mjs';
@@ -12,6 +18,37 @@ const source=await fs.readFile(new URL('../src/app.mjs',import.meta.url),'utf8')
 const stage=source.slice(source.includes('let pregameIntentRevision=')?source.indexOf('let pregameIntentRevision='):source.indexOf('async function stagePregameIntent('),source.indexOf('\nfunction setCompanionRole(',source.indexOf('async function stagePregameIntent(')));
 const intent=()=>({role:'mid',champion:'Lux',kind:'hero',selection:{id:'Lux',role:'mid',mode:'rift',runeId:'old-mid-runes',comboId:'old-combo',customRunePage:{selectedPerkIds:[1]},summonerIds:['old']},selectionFields:['runeId','comboId'],catalogChoiceToken:'old-choice'});
 const client=()=>({connected:true,phase:'Lobby',mode:{id:'rift'},game:{queueId:430,gameId:0},own:{puuid:'isolated-own'},party:{status:'lobby',lobbyCount:2,members:[{local:true,displayName:'本人'},{displayName:'队友'}]}});
+
+for(const manual of [false,true])test(`the live own-role dropdown preserves a ${manual?'manual':'client-assigned'} lane on conflict`,async()=>{
+ const {champions}=JSON.parse(await fs.readFile(new URL('../data/game.json',import.meta.url),'utf8'));
+ const session={localPlayerCellId:0,myTeam:[
+  {cellId:0,championId:81,assignedPosition:'BOTTOM',pickState:'selecting'},
+  {cellId:1,championId:103,assignedPosition:'MIDDLE',pickState:'locked'}
+ ]};
+ const initial=mergeClientSession(createSlots(),session,champions).slots;
+ const previousRole=manual?'support':'bottom';
+ const roster=manual?moveChampion(initial,'bottom',previousRole):initial;
+ const choices=[];
+ const context=vm.createContext({client:{...client(),phase:'ChampSelect',session},data:{champions},saved:{draft:{}},slots:roster,
+  ROLES,draftRoleOwnedByOther,localDraftPosition,moveChampion,currentPlayerSelection,movePartyMark,unassignedPublicPicks,localPickLocked,
+  pregamePhase:()=>false,overlay:{firstElementChild:null},clientPreparing:false,runeApplying:false,itemSetPending:false,
+  soloRole:previousRole,companionPreview:null,pendingIntentPreparation:null,unassigned:[],
+  invalidate:()=>{},claimPosition:async role=>choices.push(role),revokeDraftConfiguration:async()=>{},
+  taskOwnRole:()=>context.currentLocalPosition().role});
+ vm.runInContext(source.slice(source.indexOf('async function changeOwnRole('),source.indexOf('function changeConfigurationRole('))+
+  source.slice(source.indexOf('function currentLocalPosition('),source.indexOf('function publicDraftOptions(')),context);
+ await context.changeOwnRole('mid',{claim:true});
+ assert.deepEqual(context.slots,roster);
+ assert.deepEqual({...context.saved.draft.playerPosition},{role:'mid',cellId:0});
+ assert.equal(context.currentLocalPosition().role,previousRole);
+ assert.match(context.draftPositionNotice(),/冲突/);
+ assert.deepEqual(choices,[]);
+ context.slots=mergeClientSession(context.slots,session,champions,{playerPosition:context.saved.draft.playerPosition}).slots;
+ assert.equal(context.slots.find(s=>s.role==='mid').champion,'Ahri');
+ assert.equal(context.slots.find(s=>s.role===previousRole).champion,'Ezreal');
+ assert.equal(!!context.slots.find(s=>s.role===previousRole).manualPosition,manual);
+ assert.match(context.draftPositionNotice(),/冲突/);
+});
 
 test('only a role-only edit of the same unconsumed lobby hero is eligible for retention',()=>{
  const original=intent(),current=client(),captured=pregameHeroRoleChange({role:'support'},original,current);assert.equal(captured.champion,'Lux');assert.equal(captured.role,'support');
@@ -27,19 +64,78 @@ test('only a role-only edit of the same unconsumed lobby hero is eligible for re
 
 function fixture(){
  const requests=[],effects={accepted:[],closed:0,painted:0},data={buildSource:{region:'global',tier:'emerald_plus'}},context=vm.createContext({client:client(),saved:{draft:{preselection:intent()}},data,
-  pendingBuildSourceEpoch:null,buildSourceEpoch:0,stateRevision:0,saveChain:Promise.resolve(),pregameHeroRoleChange,pregameLobbyContext,canonicalJSON,rankedDraftPolicy,heroClickSelection,CONFIGURATION_FIELDS,
+  pendingBuildSourceEpoch:null,buildSourceEpoch:0,stateRevision:0,saveChain:Promise.resolve(),pregameHeroRoleChange,pregameLobbyContext,canonicalJSON,rankedDraftPolicy,heroClickSelection,CONFIGURATION_FIELDS,structuredClone,
   sync:async()=>{},api:{stageSelection:async value=>{requests.push(structuredClone(value));return {}; }},selectionReviewStamp:selection=>'review:'+selection.id+':'+selection.role,
   pendingReviewChanged:()=>false,queueCompanionRecommendation(){},closeOverlay(){effects.closed++;context.overlay.firstElementChild=null;},render(){effects.painted++;},acceptSavedState(value,revision){effects.accepted.push(revision);context.saved=value;context.stateRevision=revision;},
   route:'draft',windowLayout:{docked:false},overlay:{firstElementChild:null},companionPreview:null,companionTab:'plan'});
  vm.runInContext(stage,context);return {context,requests,effects,run:change=>context.stagePregameIntent(change),publish(value,revision){if(revision>context.stateRevision){context.saved=value;context.stateRevision=revision;}}};
 }
 
-test('changing only the staged role keeps the hero and resets every configuration field to the new lane default',async()=>{
+test('changing only the staged role keeps the hero and local defaults without configuration authorization',async()=>{
  const f=fixture();await f.run({role:'support'});assert.equal(f.requests.length,1);const request=f.requests[0];
  assert.equal(request.champion,'Lux');assert.equal(request.role,'support');assert.equal(request.kind,'hero');
  assert.deepEqual(request.selection,heroClickSelection(f.context.data,{id:'Lux',role:'support',mode:'rift'}));
  assert.deepEqual(request.selectionFields,[...CONFIGURATION_FIELDS]);assert.equal(request.catalogChoiceToken,undefined);assert.equal(request.reviewStamp,'review:Lux:support');
+ assert.equal(request.intent,'preselect');assert.equal(request.claimPosition,true);
  assert.equal(validatePregameIntent(request).selection.role,'support');
+});
+
+for(const boundary of ['sync','save'])test(`RB-00C preserves only the staged hero's lane claim when the same party enters selection during ${boundary}`,async()=>{
+ const f=fixture(),gate=Promise.withResolvers(),entered=Promise.withResolvers(),calls=[];
+ f.context.client.lobbyContext='verified-local-party';
+ f.context.api.revokeStagedConfiguration=async expected=>{calls.push(['revoke',expected.preselection.champion]);return {beforeDispatch:true};};
+ f.context.setCompanionRole=role=>calls.push(['lane',role]);
+ f.context.localPickLocked=()=>false;
+ f.context.claimPosition=async(role,hero)=>calls.push(['hover',role,hero]);
+ f.context.prepareHeroClick=async()=>assert.fail('Changing lane has no configuration authorization');
+ f.context.sync=async()=>{entered.resolve();if(boundary==='sync')await gate.promise;};
+ if(boundary==='save')f.context.saveChain=gate.promise;
+ const pending=f.run({role:'support'});await entered.promise;
+ assert.deepEqual(calls,[['revoke','Lux']]);
+ f.context.client.phase='ChampSelect';f.context.client.game.gameId=101;
+ if(boundary==='sync')f.context.saved.draft.preselection={...f.context.saved.draft.preselection,attemptedGameId:'101'};
+ gate.resolve();await pending;
+ assert.deepEqual(calls,[['revoke','Lux'],['lane','support'],['hover','support','Lux']]);
+ assert.equal(f.requests.length,0);
+});
+
+test('RB-00C refuses the phase transition after confirmed party ownership changes',async()=>{
+ const f=fixture();f.context.client.lobbyContext='previous-verified-party';
+ f.context.sync=async()=>{f.context.client.phase='ChampSelect';f.context.client.lobbyContext='new-verified-party';};
+ f.context.claimPosition=()=>assert.fail('No hover belongs to the new party');
+ await assert.rejects(f.run({role:'support'}),/组队已变化/);
+ assert.equal(f.requests.length,0);
+});
+
+test('RB-00C a stale second window revokes by lobby before syncing and keeps the committed hero',async()=>{
+ const f=fixture(),calls=[];
+ f.context.client.lobbyContext='same-party-token';
+ delete f.context.saved.draft.preselection;
+ f.context.api.revokeStagedConfiguration=async request=>{
+  calls.push('revoke');
+  assert.equal(request.lobbyContext,'same-party-token');
+  assert.equal(request.replace,true);
+  assert.equal(request.preselection,undefined);
+  return {beforeDispatch:true,preselection:intent(),stateRevision:4,lobbyActionRevision:9};
+ };
+ f.context.sync=async()=>calls.push('sync');
+ await f.run({role:'support'});
+ assert.deepEqual(calls,['revoke','sync']);
+ assert.equal(f.requests.length,1);
+ assert.equal(f.requests[0].lobbyActionRevision,9);
+ assert.equal(f.requests[0].champion,'Lux');
+ assert.equal(f.requests[0].claimPosition,true);
+ assert.equal(f.requests[0].intent,'preselect');
+});
+
+test('RB-00C a staged configuration entering selection carries the lobby action to the client guards',async()=>{
+ const f=fixture(),calls=[];
+ f.context.client.lobbyContext='same-party-token';
+ f.context.api.revokeStagedConfiguration=async()=>({lobbyActionRevision:9});
+ f.context.sync=async()=>{f.context.client.phase='ChampSelect';};
+ f.context.prepareHeroClick=async(...args)=>calls.push(structuredClone(args));
+ await f.run({role:'mid',champion:'Lux',intent:'configure'});
+ assert.deepEqual(calls,[[{id:'Lux',role:'mid',mode:'rift'},null,false,null,{explicit:true,preserveConfiguration:false,lobbyAction:{lobbyContext:'same-party-token',lobbyActionRevision:9}}]]);
 });
 
 for(const boundary of ['sync','save'])for(const newer of ['hero','source','cancel','consumed','game','mode','ranked','party','phase','offline'])test(`a newer ${newer} at the ${boundary} boundary cannot replay the old hero`,async()=>{

@@ -62,6 +62,24 @@ test('invalid or nonprogressing summary cannot loop forever or mutate accepted c
 test('a revoked channel is cleared before any of its successful late data is published',async()=>{
  let valid=true,release;const f=fixture({transportCurrent:()=>valid,request:(_t,op)=>op==='own-summary-context'?{session:a,server:'KR'}:new Promise(resolve=>release=resolve)}),work=f.collector.observe(client,{});while(!release)await pause();valid=false;release(result(a,100,true));await work;assert.equal(f.collector.snapshot().status,'offline');assert.equal(f.collector.snapshot().usage.sampled,0);
 });
+test('disconnect retires a pending import so a different account can collect before the old disk write finishes',async()=>{
+ const first={},next={},entered=Promise.withResolvers(),release=Promise.withResolvers();
+ const collector=createChampionUsageCollector({champions:()=>heroes,cache:{get:()=>null,put:async(_,record)=>{
+  if(record.source==='wegame'){entered.resolve();await release.promise;}
+ }},request:async(t,op)=>op==='own-summary-context'?{session:t===first?a:b,server:'KR',cacheKey:(t===first?a:b).repeat(2)}
+  :t===first?result(a,3,true):result(b,7,true,{22:7})});
+ await collector.observe(client,first);
+ const old=collector.importUsage({version:1,basis:'current-season-screenshot',observedAt:'2026-10-20T00:00:00.000Z',usage:{sampled:1,counts:{Ahri:1}}});
+ const rejected=assert.rejects(old,/客户端已变化/);await entered.promise;
+ try{
+  await collector.observe({connected:false},null);
+  assert.equal(collector.snapshot().session,'');assert.equal(collector.roomAccount(),null);
+  const work=collector.observe(client,next);await pause();
+  assert.equal(collector.snapshot().session,b);assert.deepEqual(collector.snapshot().usage.counts,{Ashe:7});
+  await work;
+ }finally{release.resolve();await rejected;}
+ assert.equal(collector.snapshot().session,b);assert.deepEqual(collector.snapshot().usage.counts,{Ashe:7});
+});
 test('new match completion and explicit refresh rescan, while repeated EndOfGame observations do not',async()=>{
  const f=fixture(),transport={};await f.collector.observe(client,transport);await f.collector.observe({...client,phase:'EndOfGame'},transport);assert.equal(f.pages(),10);await f.collector.observe({...client,phase:'EndOfGame'},transport);assert.equal(f.pages(),10);await f.collector.observe({...client,phase:'EndOfGame'},transport,{refresh:true});assert.equal(f.pages(),15);
 });

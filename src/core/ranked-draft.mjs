@@ -1,5 +1,6 @@
 import {identifyMode} from './game-mode.mjs';
-import {CLIENT_POSITION_ROLES} from './draft.mjs';
+
+export const CLIENT_POSITION_ROLES={TOP:'top',JUNGLE:'jungle',MIDDLE:'mid',MID:'mid',BOTTOM:'bottom',UTILITY:'support',SUPPORT:'support'};
 
 // Queue metadata is authoritative. A CLASSIC map alone cannot identify ranked.
 export function rankedDraftPolicy(client={}){
@@ -15,19 +16,40 @@ export function selectionReferenceScope(draft,client){
  return {queue,scope:['party','context'].includes(draft?.scopeSelection)?draft.scopeSelection:policy.ranked?'context':'party'};
 }
 
-const championKey=value=>Number.isSafeInteger(Number(value))&&Number(value)>0&&Number(value)<10000000?Number(value):0;
+export const publicChampionKey=value=>(typeof value==='number'||typeof value==='string'&&/^\d{1,7}$/.test(value))&&Number.isSafeInteger(Number(value))&&Number(value)>0&&Number(value)<10000000?Number(value):0;
+export const validPublicCellId=value=>Number.isInteger(value)&&value>=0&&value<30;
+const publicActions=session=>(Array.isArray(session?.actions)?session.actions:[]).flat();
+
+export function confirmedDraftBans(session){
+ const value=session?.bans;
+ const list=Array.isArray(value)?value:[...(Array.isArray(value?.myTeamBans)?value.myTeamBans:[]),...(Array.isArray(value?.theirTeamBans)?value.theirTeamBans:[])];
+ const completed=publicActions(session).filter(action=>action?.type==='ban'&&action.completed===true&&validPublicCellId(action.actorCellId));
+ return [...new Set([...list,...completed.map(action=>action.championId)].map(publicChampionKey).filter(Boolean))].sort((a,b)=>a-b);
+}
 // Only completed public actions can fill a lagging roster row. An intent or
 // in-progress action never establishes a locked champion. No role inference.
 export function publicDraftTeam(session,side='myTeam'){
- const actions=(Array.isArray(session?.actions)?session.actions:[]).flat();
- return (Array.isArray(session?.[side])?session[side]:[]).slice(0,5).map(player=>{
-  const picks=actions.filter(action=>action?.type==='pick'&&action.actorCellId===player.cellId),completed=[...new Set(picks.filter(action=>action.completed===true).map(action=>championKey(action.championId)).filter(Boolean))];
+ const actions=publicActions(session),team=Array.isArray(session?.[side])?session[side]:[];
+ return team.slice(0,5).filter(player=>player&&typeof player==='object').map(player=>{
+  const picks=actions.filter(action=>action?.type==='pick'&&action.actorCellId===player.cellId),completed=[...new Set(picks.filter(action=>action.completed===true).map(action=>publicChampionKey(action.championId)).filter(Boolean))];
   // Completed actions retain the original pick after a champion trade. The
   // current nonzero roster is therefore authoritative over the action's ID.
-  const locked=completed.length===1?completed[0]:0,championId=championKey(player.championId)||locked;
-  const confirmed=!!championId&&completed.length<=1&&!picks.some(action=>action.completed===false)&&(picks.some(action=>action.completed===true)||player.pickState==='locked');
+  const locked=completed.length===1?completed[0]:0,championId=publicChampionKey(player.championId)||locked;
+  const confirmed=!!championId&&validPublicCellId(player.cellId)&&team.filter(row=>row?.cellId===player.cellId).length===1&&completed.length<=1&&!picks.some(action=>action.completed===false)&&(completed.length===1||player.pickState==='locked');
   return {...player,championId,pickState:confirmed?'locked':championId?'selecting':'empty',role:CLIENT_POSITION_ROLES[String(player.assignedPosition||'').toUpperCase()]||null};
  });
+}
+
+export function unavailableDraftKeys(session){
+ const bans=confirmedDraftBans(session);
+ const enemy=session?.allowDuplicatePicks===false?publicDraftTeam(session,'theirTeam').filter(player=>player.pickState==='locked').map(player=>player.championId):[];
+ return {bans,enemy:[...new Set(enemy)].sort((a,b)=>a-b)};
+}
+
+// Explicit client writes also preserve another ally's current public choice.
+export function otherAllyDraftKeys(session,{includePreselected=true}={}){
+ return [...new Set(publicDraftTeam(session).filter(player=>validPublicCellId(player.cellId)&&player.cellId!==session?.localPlayerCellId)
+  .flatMap(player=>includePreselected?[player.championId,publicChampionKey(player.championPickIntent)]:[player.championId]).filter(Boolean))];
 }
 
 export function publicRankedDraft(client,champions=[]){

@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
 import {createSlots,mergeClientSession} from '../src/core/recommend.mjs';
-import {moveChampion,clearManualPlayerPosition,publicClientGameId,reconcileClientDraft} from '../src/core/draft.mjs';
+import {moveChampion,draftRoleOwnedByOther,clearManualPlayerPosition,publicClientGameId,reconcileClientDraft} from '../src/core/draft.mjs';
 import {currentPlayerSelection,selectGuide,createGuideModel} from '../src/core/guide.mjs';
 import {createCurrentGameTracker} from '../src/core/game-context.mjs';
 import {getBuild} from '../src/core/builds.mjs';
@@ -27,10 +27,15 @@ test('lane controls keep the same marked players as dragging, including an expli
   if(preview){s.myTeam[0].championPickIntent=s.myTeam[0].championId;s.myTeam[0].championId=0;Object.assign(initial.find(slot=>slot.clientCellId===1),{champion:null,locked:false,manualPosition:true});}
   if(preview==='planned')initial.find(slot=>slot.role==='support').champion='Zyra';
   const context=vm.createContext({slots:structuredClone(initial),client:client('ChampSelect',s),data,saved:{draft:{partyCount:1}},clientPreparing:false,runeApplying:false,itemSetPending:false,
-   ROLES:initial.map(slot=>({id:slot.role})),currentPlayerSelection,moveChampion,movePartyMark,
+   ROLES:initial.map(slot=>({id:slot.role})),currentPlayerSelection,moveChampion,movePartyMark,draftRoleOwnedByOther,
    taskOwnRole:()=> 'top',assignedPlayerRole:()=> 'top',invalidate:()=>{},unassignedPublicPicks:()=>[],unassigned:[],soloRole:'top',companionPreview:null,pendingIntentPreparation:null});
   vm.runInContext(source.slice(start,end),context);
-  if(preview&&target==='mid'){assert.throws(()=>context.setCompanionRole(target),/阵容板交换位置/);assert.deepEqual(JSON.parse(JSON.stringify(context.slots)),initial);continue;}
+  if(target==='mid'){
+   assert.equal(context.setCompanionRole(target),false);
+   assert.deepEqual(context.slots,initial);
+   assert.deepEqual({...context.saved.draft.playerPosition},{role:'mid',cellId:1});
+   continue;
+  }
   context.setCompanionRole(target);
   if(preview==='planned'&&target==='support'){
    assert.equal(context.slots.find(slot=>slot.role==='support').champion,'Zyra');assert.equal(context.slots.find(slot=>slot.role==='support').clientCellId,undefined);

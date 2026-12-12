@@ -7,7 +7,7 @@ import {defaultState,saveState} from '../services/storage.mjs';
 import {selectGuide} from '../src/core/guide.mjs';
 
 const results=[];
-const samples=[{order:'client-first',scenario:'safe'},{order:'app-first',scenario:'safe'},...(process.argv.includes('--safety')?['game-background','game-minimized','noobserver','auto-off','refused'].map(scenario=>({order:'client-first',scenario})):[])];
+const samples=[{order:'client-first',scenario:'safe'},{order:'app-first',scenario:'safe'},...(process.argv.includes('--safety')?['game-background','game-minimized','process-before-window','unknown-process','noobserver','auto-off','refused'].map(scenario=>({order:'client-first',scenario})):[])];
 for(const {order,scenario} of samples){
  const root=await fs.mkdtemp(path.resolve('.local/startup-connection-')),state=defaultState();
  Object.assign(state.preferences,{installPath:path.join(root,'client'),autoSync:true,autoCheck:false,appUpdateCheck:false,autoLive:false,clientCompanion:false,guideAutoShow:false,roomAuto:true,chatNotice:false});

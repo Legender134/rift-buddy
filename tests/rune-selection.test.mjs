@@ -1,4 +1,9 @@
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs/promises';
+import vm from 'node:vm';
+import {createSharedPreparationController} from '../src/controllers/shared-preparation.mjs';
+import {createPreparationLedger,preservePreparationResult} from '../electron/preparation-ledger.cjs';
+import {runeWriteContext} from '../src/core/rune-context.mjs';
+import {runeApplicationKey} from '../src/preparation-view.mjs';
 import {writeRunePage,lcuRequest} from '../services/lcu.mjs';import {getBuild} from '../src/core/builds.mjs';
 import {createRuneApplicationState} from '../src/core/preparation.mjs';
 const data=JSON.parse(await fs.readFile('data/game.json')),page=getBuild(data.champions.find(c=>c.id==='Ashe'),'bottom',data).runePage;
@@ -37,18 +42,19 @@ test('confirming the same hovered hero retains an already checked rune page but 
   }
  }
 });
-function fixture({selectOnWrite=false,switchFailure=false,switchIgnored=false,phaseChanged=false,corruptOnSwitch=false,create=false}={}){
- const preset={id:8000,isEditable:false,current:true,selectedPerkIds:[1]},editable={id:12,isEditable:true,current:false,selectedPerkIds:[2]};let pages=[preset,...(create?[]:[editable])],written=false;const calls=[];
- return {calls,pages:()=>structuredClone(pages),discover:async()=>({port:12345,password:'test-only'}),request:async(_auth,route,method='GET',body)=>{
+function fixture({selectOnWrite=false,switchFailure=false,switchIgnored=false,phaseChanged=false,corruptOnSwitch=false,create=false,failReadBack=false,personalPage=false,deletable=true}={}){
+ const preset={id:8000,isEditable:false,current:!personalPage,selectedPerkIds:[1]},editable={id:12,isEditable:true,isTemporary:false,isDeletable:deletable,current:personalPage,selectedPerkIds:[2]},personal={id:13,isEditable:true,isDeletable:true,current:false,name:'Personal B',selectedPerkIds:[3]};let pages=[preset,...(create?[]:[editable,...(personalPage?[personal]:[])])],written=false;const calls=[];
+ return {calls,pages:()=>structuredClone(pages),selectPage:id=>{pages=pages.map(p=>({...p,current:p.id===id}));},allowSwitch:()=>{switchFailure=false;switchIgnored=false;},discover:async()=>({port:12345,password:'test-only'}),request:async(_auth,route,method='GET',body)=>{
   calls.push({route,method,body});
   if(route==='/lol-gameflow/v1/gameflow-phase')return phaseChanged&&written?'InProgress':'ChampSelect';
+  if(route==='/lol-gameflow/v1/session')return {gameData:{gameId:1501}};
   if(route==='/lol-champ-select/v1/session')return {localPlayerCellId:1,myTeam:[{cellId:1,championId:22,assignedPosition:'bottom'}]};
-  if(method==='GET'&&route==='/lol-perks/v1/pages')return structuredClone(pages);
+  if(method==='GET'&&route==='/lol-perks/v1/pages')return failReadBack&&written?[]:structuredClone(pages);
   if(method==='PUT'&&route==='/lol-perks/v1/currentpage'){
    if(switchFailure){const error=Error('Selection refused');error.status=409;throw error;}
    if(!switchIgnored)pages=pages.map(p=>({...p,current:p.id===body,...(corruptOnSwitch&&p.id===body?{selectedPerkIds:[3]}:{})}));return null;
   }
-  const id=method==='POST'?777:Number(route.split('/').at(-1));assert.ok(method==='POST'&&route==='/lol-perks/v1/pages'||method==='PUT'&&id===12,'Unexpected content mutation');
+  const id=method==='POST'?777:Number(route.split('/').at(-1));assert.ok(method==='POST'&&route==='/lol-perks/v1/pages'||method==='PUT'&&[12,13].includes(id),'Unexpected content mutation');
   written=true;if(selectOnWrite)pages=pages.map(p=>({...p,current:false}));pages=[...pages.filter(p=>p.id!==id),{...body,id,isEditable:true,current:selectOnWrite}];return {id};
  }};
 }
@@ -60,14 +66,77 @@ test('saved rune content is explicitly selected when the client ignores the payl
 test('a confirmed selected page does not cause another selection mutation',async()=>{
  const client=fixture({selectOnWrite:true});await writeRunePage({page,ownedPageId:12,trees:data.runes},client);assert.equal(client.calls.filter(c=>c.method!=='GET').length,1);
 });
+test('a non-temporary editable current page takes precedence over a deletable alternative unless another editable page is owned',async()=>{
+ for(const [current,ownedPageId,target] of [[12,undefined,12],[12,8000,12],[12,13,13],[13,12,12]]){
+  const client=fixture({personalPage:true,deletable:false,selectOnWrite:true});
+  client.selectPage(current);
+  const result=await writeRunePage({page,ownedPageId,trees:data.runes},client);
+  assert.deepEqual(client.calls.filter(c=>c.method!=='GET').map(c=>[c.method,c.route]),[['PUT','/lol-perks/v1/pages/'+target]]);
+  assert.equal(result.savedPageId,target);assert.equal(result.complete,true);
+  assert.deepEqual(client.pages().find(p=>p.id===8000).selectedPerkIds,[1]);
+  assert.deepEqual(client.pages().find(p=>p.id===(target===12?13:12)).selectedPerkIds,[target===12?3:2]);
+ }
+});
 test('selection refusal or ignored selection is a partial-save failure rather than successful application',async()=>{
- for(const options of [{switchFailure:true},{switchIgnored:true}]){const client=fixture(options);await assert.rejects(writeRunePage({page,ownedPageId:12,trees:data.runes},client),/已保存.*(?:选用|切换)/);assert.deepEqual(client.pages().find(p=>p.id===12).selectedPerkIds,page.selectedPerkIds);assert.equal(client.calls.filter(c=>c.method==='POST').length,0);}
+ for(const options of [{switchFailure:true},{switchIgnored:true}]){
+  const client=fixture({...options,personalPage:true}),write=ownedPageId=>writeRunePage({page,ownedPageId,trees:data.runes},client);
+  const result=await write();
+  assert.equal(result.complete,false);assert.equal(result.selected,false);assert.equal(result.savedPageId,12);assert.equal(result.pageId,undefined);assert.match(result.message,/已保存.*选用/);
+  assert.deepEqual(client.pages().find(p=>p.id===12).selectedPerkIds,page.selectedPerkIds);
+  assert.equal(client.calls.filter(c=>c.method==='POST').length,0);
+  assert.equal(client.calls.filter(c=>c.route==='/lol-perks/v1/currentpage').length,1);
+  client.selectPage(13);const personal=client.pages().find(p=>p.id===13);client.allowSwitch();
+  const next=await write(result.savedPageId);assert.equal(next.pageId,12);assert.equal(next.selected,true);
+  assert.deepEqual(client.calls.filter(c=>c.method==='PUT'&&c.route.includes('/pages/')).map(c=>c.route),['/lol-perks/v1/pages/12','/lol-perks/v1/pages/12']);
+  const after=client.pages().find(p=>p.id===13);assert.deepEqual({...after,current:personal.current},personal);
+ }
+});
+test('a 409 after a verified save reaches #toast and a late shared receipt cannot mark the page applied',async()=>{
+ const source=await fs.readFile(new URL('../src/app.mjs',import.meta.url),'utf8');
+ const client=draft({session:{localPlayerCellId:1,myTeam:[{cellId:1,championId:22,assignedPosition:'bottom'}],actions:[]}});
+ const mock=fixture({switchFailure:true,personalPage:true}),runeAppliedKeys=createRuneApplicationState();
+ const key=runeApplicationKey('Ashe','bottom',page),ledger=createPreparationLedger(),toastNode={};
+ runeAppliedKeys.observe(client);runeAppliedKeys.confirm(runeAppliedKeys.begin(key));ledger.observe(client);
+ const refresh=Promise.withResolvers();let revision=0,receipt;
+ const shared=createSharedPreparationController({
+  getRevision:()=>revision,setRevision:value=>{revision=value;},getPositionClaim:()=>null,
+  getClient:()=>client,getData:()=>data,getBuildView:()=>null,myPreparation:()=>({selection:{role:'bottom'}}),
+  clientPreparationStatuses:new Map(),itemSetStatuses:new Map(),runeAppliedKeys,sync:()=>refresh.promise,render(){},
+ });
+ const renderer=vm.createContext({client,runeWriteContext,runeAppliedKeys,toastTimer:null,clearTimeout(){},setTimeout(){},
+  document:{getElementById(id){assert.equal(id,'toast');return toastNode;}},
+  api:{async applyRunes(page,context){
+   const {token,event}=ledger.begin('runes',{context,page});await shared.acceptSharedPreparation(event);
+   const written=await writeRunePage({page,context,ownedPageId:12,trees:data.runes},mock);
+   assert.equal(written.savedPageId,12);assert.equal(written.selected,false);
+   const result=await preservePreparationResult(written,[['刷新客户端',()=>{throw Error('同步失败');}]]);
+   const completed=ledger.finish(token,{result});receipt=shared.acceptSharedPreparation(completed);
+   return {...result,preparationRevision:completed.revision};
+  }},
+ });
+ vm.runInContext(source.slice(source.indexOf('function toast('),source.indexOf('function restoreRejectedSave('))+
+  source.slice(source.indexOf('async function applyPreparedRunes('),source.indexOf('async function checkAppUpdate(')),renderer);
+ assert.equal(await renderer.applyPreparedRunes(page,runeAppliedKeys.begin(key)),false);
+ refresh.resolve();await receipt;
+ assert.match(toastNode.textContent,/符文已保存.*未能选用.*同步失败/);assert.match(toastNode.className,/show error/);
+ assert.equal(runeAppliedKeys.has(key),false);
+ assert.deepEqual(mock.calls.filter(c=>c.method==='PUT').map(c=>c.route),['/lol-perks/v1/pages/12','/lol-perks/v1/currentpage']);
 });
 test('entering a game after saving cancels the selection fallback',async()=>{
- const client=fixture({phaseChanged:true});await assert.rejects(writeRunePage({page,ownedPageId:12,trees:data.runes},client),/已保存.*选用/);assert.equal(client.calls.filter(c=>c.route==='/lol-perks/v1/currentpage').length,0);
+ for(const selectOnWrite of [true,false]){
+  const client=fixture({phaseChanged:true,selectOnWrite}),result=await writeRunePage({page,ownedPageId:12,trees:data.runes},client);
+  assert.equal(result.complete,false);assert.equal(result.savedPageId,12);assert.equal(result.selected,false);assert.equal(result.preparationAbort,true);assert.match(result.message,/已保存.*选用/);
+  assert.equal(client.calls.filter(c=>c.route==='/lol-perks/v1/currentpage').length,0);
+ }
 });
 test('selection readback also rechecks the complete rune content',async()=>{
- const client=fixture({corruptOnSwitch:true});await assert.rejects(writeRunePage({page,ownedPageId:12,trees:data.runes},client),/未确认完整符文页/);
+ const client=fixture({corruptOnSwitch:true}),result=await writeRunePage({page,ownedPageId:12,trees:data.runes},client);
+ assert.equal(result.savedPageId,12);assert.equal(result.complete,false);assert.equal(result.selected,false);assert.match(result.message,/未确认完整符文页/);
+});
+test('failed initial content read-back does not grant page ownership',async()=>{
+ const client=fixture({failReadBack:true});
+ await assert.rejects(writeRunePage({page,ownedPageId:12,trees:data.runes},client),error=>/未确认完整符文页/.test(error.message)&&error.savedPageId===undefined);
+ assert.equal(client.calls.filter(c=>c.method!=='GET').length,1);
 });
 test('a newly created page is selected without replacing a read-only preset',async()=>{
  const client=fixture({create:true});const result=await writeRunePage({page,trees:data.runes},client);assert.equal(result.pageId,777);assert.equal(client.pages().find(p=>p.id===777).current,true);assert.deepEqual(client.pages().find(p=>p.id===8000).selectedPerkIds,[1]);

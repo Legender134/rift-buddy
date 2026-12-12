@@ -153,12 +153,19 @@ test('detectAugmentOffersFromOcrLines identifies 3-card rows across arbitrary HU
  assert.equal(twoOfThree.slots[2].id,1048);
  assert.ok(Math.abs(twoOfThree.geometry.centersX[1]-960)<=4);
 
- // 3. Unrelated/non-aligned lines must not false-trigger
+ // 3. Unaligned titles do not open a hand or establish that a hand closed.
  const noise=detectAugmentOffersFromOcrLines([
   {text:a1.name,x:100,y:300,width:90,height:22},
   {text:a2.name,x:900,y:620,width:110,height:22},
  ],game.augments,{imageWidth:1920,imageHeight:1080});
- assert.equal(noise.visible,false);
+ assert.equal(noise.visible,null);
+ assert.equal(noise.geometry,null);
+ const single=detectAugmentOffersFromOcrLines([
+  {text:a1.name,x:900,y:514,width:120,height:26},
+ ],game.augments);
+ assert.equal(single.visible,null);
+ assert.deepEqual(single.slots,[]);
+ assert.equal(detectAugmentOffersFromOcrLines([],game.augments).visible,false);
 });
 
 test('fuseCardRecognition preserves a valid medium-confidence Chinese OCR match over a weak shifted icon match',()=>{

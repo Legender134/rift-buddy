@@ -240,7 +240,7 @@ test('main serializes installation, blocks conflicting operations and restores r
  const ready={phase:'ready',release,record:{version:release.version}};
  const coordinator=createAppUpdaterCoordinator({
   guard:(name,fn)=>handlers.set(name,fn),shell:{openPath:async()=>''},app:{getVersion:()=> '0.45.0',quit:()=>quits++},
-  updater:()=>({pending:async()=>({version:release.version}),install:()=>{launches++;return new Promise((resolve,reject)=>{finish={resolve,reject};});}}),
+  updater:()=>({pending:async()=>({version:release.version}),verify:async()=>true,install:()=>{launches++;return new Promise((resolve,reject)=>{finish={resolve,reject};});}}),
   compareVersions:()=>1,releasePageUrl:()=>'',getState:()=>({preferences:{}}),
   isQuitting:()=>quitting,markQuitting:()=>{quitting=true;},publishProgress:value=>snapshots.push(value),
   startBackgroundSweeps:false,

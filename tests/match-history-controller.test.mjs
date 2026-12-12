@@ -13,6 +13,57 @@ test('switching players keeps pages isolated and closing a tab invalidates its p
  await c.open({query:'one'});const pending=c.open({query:'slow'}),tab=c.state.tabs.at(-1);c.close(tab.id);release(page('old'));await pending;
  assert.equal(c.state.tabs.length,1);assert.equal(c.current().page.player.name,'one');
 });
+for(const previousPage of [true,false])test(`ongoing review waits for the same tab's ${previousPage?'next':'first'} page`,async()=>{
+ const row=page('one',7).games[0],nextPage={...page('one',21),handle:'new-page'},pageFlight=Promise.withResolvers(),profileFlight=Promise.withResolvers();
+ const calls=[];
+ const c=createHistoryController({request:async(op,p)=>{
+  calls.push({op,...p});
+  if(op==='page')return previousPage&&!p.start?page('one'):pageFlight.promise;
+  if(op==='profile')return p.handle==='new-page'?profileFlight.promise:{};
+  if(op==='detail')return {game:row};
+  if(op==='timeline')return {timeline:{frames:[]}};
+  assert.fail(op);
+ }});
+ const query={puuid:page('one').player.puuid,source:'lcu'};
+ const existing=previousPage?await c.open(query):null;
+ const load=existing?c.load(existing,{start:20}):c.open(query),tab=c.current(),ticket=tab.ticket;
+ const opening=c.open({...query,source:'sgp',handle:'ongoing-handle',reviewId:row.id}),request=c.beginReview();
+ const preview=(async()=>{
+  await opening;
+  if(!c.ownsReview(request))return;
+  const review=c.showReview(request,row,'ongoing-handle');
+  if(review)await c.detail(row.id,'summary');
+ })();
+ await new Promise(resolve=>setImmediate(resolve));
+ const beforePage=calls.filter(call=>call.op==='detail').length;
+ pageFlight.resolve(nextPage);
+ await new Promise(resolve=>setImmediate(resolve));
+ const detailBeforeProfile=tab.details[7]?.complete;
+ profileFlight.resolve({});
+ await Promise.all([load,preview]);
+ assert.equal(beforePage,0);
+ assert.equal(tab.ticket,ticket);
+ assert.equal(tab.page.handle,'new-page');
+ assert.deepEqual(tab.page.games.map(game=>game.id),[21]);
+ assert.equal(tab.review?.outsidePage,true);
+ assert.equal(detailBeforeProfile,true);
+ assert.deepEqual(calls.filter(call=>call.op==='detail'),[{op:'detail',handle:'ongoing-handle',id:7}]);
+ assert.equal(calls.filter(call=>call.op==='page').length,previousPage?2:1);
+});
+for(const cancel of ['switch','reload','session'])test(`a ${cancel} cancels an ongoing review waiting for pagination`,async()=>{
+ const pageFlight=Promise.withResolvers();
+ const c=createHistoryController({request:async(op,p)=>op==='profile'?{}:p.start===20?pageFlight.promise:{...page(p.query||'one'),session:'first'}});
+ const tab=await c.open(),other=await c.open({query:'two',background:true});
+ const load=c.load(tab,{start:20});
+ const opening=c.open({reviewId:7,handle:'ongoing-handle'}),request=c.beginReview();
+ if(cancel==='switch')c.select(other.id);
+ if(cancel==='reload')await c.load(tab,{start:40});
+ pageFlight.resolve({...page('one',21),session:cancel==='session'?'second':'first'});
+ await Promise.all([load,opening]);
+ assert.equal(c.current(),cancel==='switch'?other:tab);
+ assert.equal(c.showReview(request,page('one',7).games[0],'ongoing-handle'),null);
+ assert.equal(tab.review,undefined);
+});
 test('history view keeps failure, empty and unloaded states distinct and escapes player input',()=>{
  const c=createHistoryController({request:async()=>{throw Error('网络暂不可用');}});
  const data={champions:[],items:{},runes:[],spells:{},augments:[]};
@@ -38,6 +89,41 @@ test('a complete Riot ID query invalidates an earlier fuzzy name search',async()
  let release;const c=createHistoryController({request:async(op,p)=>op==='profile'?{}:op==='search'?new Promise(resolve=>release=resolve):page(p.query)});
  c.state.query='old';const old=c.search();c.state.query='new#TEST';await c.search();release({players:[{name:'old'}]});await old;
  assert.equal(c.state.searchResults.length,0);assert.equal(c.current().page.player.name,'new#TEST');
+});
+for(const session of ['', 'another-account', null])test(`history identity loss cancels searching and the unbound first page (session: ${session})`,async()=>{
+ const search=Promise.withResolvers(),firstPage=Promise.withResolvers();
+ let profiles=0;
+ const c=createHistoryController({request:async op=>{
+  if(op==='search')return search.promise;
+  if(op==='page')return firstPage.promise;
+  profiles++;return {};
+ }});
+ const name='same display';
+ c.observeClient({connected:true,playerName:name,historySession:'old-account'});
+ c.state.query='old search';
+ const searching=c.search(),opening=c.open({background:true});
+ assert.equal(c.state.searching,true);
+ assert.equal(c.current().page,null);
+ c.observeClient({connected:session!==null,playerName:name,historySession:session});
+ assert.deepEqual(c.state.tabs,[]);
+ assert.equal(c.state.query,'');
+ assert.equal(c.state.searching,false);
+ search.resolve({players:[{name:'late result'}]});firstPage.resolve(page('old'));
+ await Promise.all([searching,opening]);
+ assert.deepEqual(c.state.searchResults,[]);
+ assert.deepEqual(c.state.tabs,[]);
+ assert.equal(profiles,0);
+});
+test('disconnect invalidates a pending standalone search before any first page or account is bound',async()=>{
+ const search=Promise.withResolvers();
+ const c=createHistoryController({request:()=>search.promise});
+ c.state.query='unbound search';
+ const pending=c.search();
+ c.observeClient({connected:false,historySession:''});
+ search.resolve({players:[{name:'late result'}]});await pending;
+ assert.deepEqual(c.state.searchResults,[]);
+ assert.equal(c.state.query,'');
+ assert.equal(c.state.searching,false);
 });
 test('resubmitting a failed complete ID retries once while pending and healthy tabs remain reused',async()=>{
  let reads=0,release;const c=createHistoryController({request:async(op,p)=>{
@@ -77,6 +163,27 @@ test('collecting more games preserves an in-flight detail for a game still on th
  await c.open();const pending=c.detail(1,'timeline');while(!release)await new Promise(resolve=>setImmediate(resolve));await c.collect();release({timeline:{frames:[],events:[]}});await pending;
  const detail=c.current().details[1];assert.equal(detail.loading,false);assert.ok(detail.timeline);
 });
+for(const scanFromStart of [false,true])test(`collection preserves a newer detail accepted while a page is pending (from start: ${scanFromStart})`,async()=>{
+ const initial=page('one'),row={...initial.games[0],self:{...initial.games[0].self,kills:1}};
+ const updated={...row,self:{...row.self,kills:99}},second={...row,id:2};
+ const batch=Promise.withResolvers(),detail=Promise.withResolvers();
+ let reads=0;
+ const c=createHistoryController({request:async op=>{
+  if(op==='profile')return {};
+  if(op==='timeline')return {timeline:{frames:[],events:[]}};
+  if(op==='detail')return detail.promise;
+  return ++reads===1?{...initial,hasMore:true,games:[row]}:batch.promise;
+ },analyze:games=>games.map(game=>game.self.kills)});
+ const tab=await c.open();
+ const loading=c.collect({scanFromStart}),opening=c.detail(row.id);
+ detail.resolve({game:updated});await opening;
+ assert.deepEqual(tab.analysis,[99]);
+ batch.resolve({...initial,games:[row,second]});
+ await loading;
+ assert.deepEqual(tab.page.games,[updated,second]);
+ assert.deepEqual(tab.analysis,[99,1]);
+ assert.equal(tab.details[row.id].game,updated);
+});
 test('collecting for one champion scans bounded pages until the requested sample or end',async()=>{
  const c=createHistoryController({request:async(op,p)=>op==='profile'?{}:{...page('one'),start:p.start||0,count:p.count||20,hasMore:(p.start||0)<40,games:Array.from({length:20},(_,i)=>({id:(p.start||0)+i+1,self:{champion:(p.start||0)>0?99:22}}))}});
  await c.open();await c.collect({champion:99,expectedCount:25});assert.equal(c.current().page.games.length,60);assert.equal(c.current().filter.champion,99);
@@ -94,8 +201,44 @@ test('refresh and details keep complete analysis on the active filtered subset',
  const tab=await c.open();c.filter('champion',22);await c.load(tab);assert.deepEqual(tab.analysis,[1]);await c.detail(1);assert.deepEqual(tab.analysis,[1]);
 });
 test('filtered collection rescans from the first page and counts full nested-filter matches',async()=>{
- const starts=[],c=createHistoryController({request:async(op,p)=>op==='profile'?{}:(starts.push(p.start||0),{...page('one'),start:p.start||0,count:p.count||20,hasMore:(p.start||0)<40,games:Array.from({length:20},(_,i)=>({id:(p.start||0)+i+1,self:{kills:i%2,champion:22}}))})});
- const tab=await c.open({start:40});c.filter('advanced',{rules:[{field:'kills',operator:'=',value:1}]});await c.collect({useFilters:true,scanFromStart:true,expectedCount:15});assert.deepEqual(starts,[40,0,20]);assert.equal(tab.page.games.length,15);assert.equal(tab.collectionResult.scanned,40);assert.equal(tab.collectionResult.matched,15);
+ const reads=[],c=createHistoryController({request:async(op,p)=>op==='profile'?{}:(reads.push([p.start||0,p.handle]),{...page(p.start===40?'old':'scan'),start:p.start||0,count:p.count||20,hasMore:(p.start||0)<40,games:Array.from({length:20},(_,i)=>({id:(p.start||0)+i+1,self:{kills:i%2,champion:22}}))})});
+ const tab=await c.open({start:40});c.filter('advanced',{rules:[{field:'kills',operator:'=',value:1}]});await c.collect({useFilters:true,scanFromStart:true,expectedCount:15});assert.deepEqual(reads,[[40,undefined],[0,undefined],[20,'scan']]);assert.equal(tab.page.games.length,15);assert.equal(tab.options.handle,'scan');assert.equal(tab.collectionResult.scanned,40);assert.equal(tab.collectionResult.matched,15);
+});
+for(const outcome of ['stop','failure','switch','success'])test(`restarting collection preserves the visible page until successful settlement (${outcome})`,async()=>{
+ const initial=page('one'),first=initial.games[0],second={...first,id:2,self:{...first.self,result:'loss'}};
+ let resolvePage,rejectPage,capture=false;const paints=[];
+ const c=createHistoryController({request:async op=>{
+  if(op==='profile')return {};
+  if(op==='detail')return {game:first};
+  if(op==='timeline')return {timeline:{frames:[],events:[]}};
+  if(!capture)return {...initial,games:[first,second]};
+  return new Promise((resolve,reject)=>{resolvePage=resolve;rejectPage=reject;});
+ },analyze:games=>games.length?{sample:games.map(game=>game.id),kda:2,kp:.5,akari:80}:null,onChange:()=>{
+  if(capture&&c.current()===tab)paints.push({games:tab.page.games.map(game=>game.id),filtered:c.visible().map(game=>game.id),analysis:tab.analysis});
+ }});
+ const tab=await c.open(),other=await c.open({puuid:'other'});
+ c.select(tab.id);await c.detail(1,'events');
+ const original=tab.page,details=tab.details;
+ const previous={games:[1,2],filtered:[1,2],analysis:{sample:[1,2],kda:2,kp:.5,akari:80}};
+ assert.deepEqual(tab.analysis.sample,[1,2]);capture=true;
+ const pending=c.collect({useFilters:true,scanFromStart:true,expectedCount:1});
+ assert.deepEqual(paints[0],previous);
+ if(outcome==='stop'){c.stop();resolvePage({...initial,games:[second]});}
+ else if(outcome==='failure')rejectPage(Error('暂不可用'));
+ else if(outcome==='switch'){c.select(other.id);resolvePage({...initial,handle:'scan',games:[second]});}
+ else resolvePage({...initial,handle:'scan',games:[second]});
+ await pending;
+ c.select(tab.id);
+ assert.deepEqual(paints.at(-1),outcome==='success'?{games:[2],filtered:[2],analysis:{sample:[2],kda:2,kp:.5,akari:80}}:previous);
+ if(outcome==='success'){assert.deepEqual(tab.details,{});assert.equal(tab.options.handle,'scan');}
+ else{assert.equal(tab.page,original);assert.equal(tab.options.handle,original.handle);assert.equal(tab.details,details);assert.ok(tab.details[1].timeline);}
+ assert.equal(tab.loading,false);
+});
+test('collection immediately recalculates an explicit filter before a new result arrives',async()=>{
+ const initial=page('one'),second={...initial.games[0],id:2,self:{champion:99}};
+ let release;const paints=[];
+ const c=createHistoryController({request:async(op,p)=>op==='profile'?{}:p.start?new Promise(resolve=>release=resolve):{...initial,games:[...initial.games,second],hasMore:true},analyze:games=>games.map(game=>game.id),onChange:()=>{if(c.current()?.collecting)paints.push(c.current().analysis);}});
+ await c.open();const pending=c.collect({champion:99,expectedCount:2});assert.deepEqual(paints[0],[2]);release({...initial,games:[]});await pending;
 });
 test('opening the same public player and region reuses a tab and supports background opening',async()=>{
  let reads=0;const c=createHistoryController({request:async op=>op==='profile'?{}:(reads++,page('one'))});

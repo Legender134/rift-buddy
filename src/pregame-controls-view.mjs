@@ -2,6 +2,7 @@ import {escape as e,button,icon,roleIcon} from './ui.mjs';
 import {ROLES} from './core/rules.mjs';
 import {partyRoleConflicts} from './core/party-range.mjs';
 import {buildSourceLabel} from './core/build-source.mjs';
+import {sidebarRoomCount} from './core/sidebar-layout.mjs';
 
 export function pregameControls({scope='party',style='balanced',ownRole='',slots=[],room=null,party=null,partyRangeMode='auto',compact=false,moreContent='',moreLabel='更多',preselection=null,preselectionHero='',includePreselected=false,busy=false,ranked=false}={}){
  const selectedStyle=['balanced','fun','wild'].includes(style)?style:'balanced';
@@ -11,8 +12,9 @@ export function pregameControls({scope='party',style='balanced',ownRole='',slots
  const partyCount=new Set(slots.filter(slot=>slot.party&&ROLES.some(role=>role.id===slot.role)).map(slot=>slot.role)).size;
  const unlocatedSelf=party?.status==='unknown'&&partyCount===0;
  const roleBadge=compact&&ownRole?roleIcon(ownRole,'pregame-role-mark'):'';
- const joined=room&&['host','client'].includes(room.mode);
- const roomLabel=joined?`${room.room?`房间 ${e(room.room)}`:'房间'}${Array.isArray(room.members)?` · ${room.members.length} 人`:''}`:'连接队友';
+ const roomCount=sidebarRoomCount(room);
+ const joined=roomCount!==null;
+ const roomLabel=joined?`${room.room?`房间 ${e(room.room)}`:'房间'} · ${roomCount} 人`:'连接队友';
  const choice=(action,field,id,label,active,extra='')=>button(action,e(label),'',`pregame-choice${active?' active':''}`,`data-${field}="${e(id)}" aria-pressed="${active}" ${extra}`);
  return `<section class="pregame-controls${compact?' pregame-controls-compact':''}" aria-label="选人条件" aria-busy="${busy}" data-role-conflict="${!!conflicts.length}">
   ${ranked?'':`<div class="pregame-primary">

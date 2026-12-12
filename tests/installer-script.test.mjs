@@ -2,13 +2,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {installerScript,checksumRecord} from '../scripts/installer-script.mjs';
 
-test('upgrading removes only retired Chromium language packs and preserves current locales and user files',()=>{
+test('upgrading retires only language packs enumerated in the previous uninstall payload',()=>{
  const options={version:'0.47.0',directory:'D:\\bundle',output:'D:\\setup.exe',icon:'D:\\icon.ico',files:['resources/app.asar','locales/zh-CN.pak','locales/en-US.pak']};
  const script=installerScript({...options,obsoleteLocales:['ar.pak','es-419.pak']});
  const install=script.slice(script.indexOf('Section "开黑搭子"'),script.indexOf('Section "Uninstall"'));
- assert.ok(install.includes('Delete "$INSTDIR\\locales\\ar.pak"'));
- assert.ok(install.includes('Delete "$INSTDIR\\locales\\es-419.pak"'));
- assert.ok(!install.includes('Delete "$INSTDIR\\locales\\zh-CN.pak"'));
+ assert.doesNotMatch(install,/Delete "\$INSTDIR\\locales\\/,'The new package cannot establish ownership of extra locales in the chosen directory');
+ const previous=installerScript({...options,files:[...options.files,'locales/ar.pak']});
+ const previousUninstall=previous.slice(previous.indexOf('Section "Uninstall"'));
+ assert.ok(previousUninstall.includes('Delete "$INSTDIR\\locales\\ar.pak"'));
+ assert.ok(!previousUninstall.includes('Delete "$INSTDIR\\locales\\es-419.pak"'));
  assert.ok(!install.includes('RMDir /r'));
  for(const name of ['../personal.txt','zh-CN.pak','en-US.pak','zh-TW.pak','ar.pak"\nDelete *'])assert.throws(()=>installerScript({...options,obsoleteLocales:[name]}),/语言资源/);
  assert.throws(()=>installerScript({...options,files:[...options.files,'locales/ar.pak'],obsoleteLocales:['ar.pak']}),/语言资源/);
@@ -28,8 +30,13 @@ test('installer explains replacement scope and reports a missing failure reason 
  assert.match(script,/-FailureFile "\$PLUGINSDIR\\failure\.txt"/);
  assert.match(script,/FileReadUTF16LE \$2 \$3/);
 });
-test('installer removes only its enumerated payload while retaining unrelated files and personal preferences',()=>{
+test('only transaction-controlled uninstall uses the previous enumerated payload',()=>{
  const script=installerScript(args),uninstall=script.slice(script.indexOf('Section "Uninstall"'));
+ const unInit=script.slice(script.indexOf('Function un.onInit'),script.indexOf('Section "开黑搭子"'));
+ assert.match(unInit,/-UninstallGateFile/);
+ assert.doesNotMatch(unInit,/-StopOnly|Delete /,'Initializing the uninstaller must not remove files before confirmation');
+ assert.match(uninstall,/-StopOnly \$StandaloneUninstall.*\n  Pop \$0\n  Pop \$1\n  StrCmp \$0 0 un_cleanup\n  SetErrorLevel 1\n  Abort/);
+ assert.match(uninstall,/StrCmp \$StandaloneUninstall "" 0 un_done[\s\S]*Delete "\$INSTDIR\\resources\\app\.asar"[\s\S]*un_done:/);
  assert.match(uninstall,/Delete "\$INSTDIR\\resources\\app\.asar"/);assert.match(uninstall,/RMDir "\$INSTDIR\\resources\\connection"/);
  assert.doesNotMatch(uninstall,/RMDir \/r|Delete .*\*|\$APPDATA|Roaming|settings\.json/);assert.match(script,/RequestExecutionLevel user/);assert.doesNotMatch(script,/ExecShell|SetAutoClose true/);
  const install=script.slice(script.indexOf('Section "开黑搭子"'),script.indexOf('Section "Uninstall"'));
@@ -45,4 +52,32 @@ test('checksum record reproduces the published SHA256SUMS line',()=>{
  assert.equal(checksumRecord({version:'0.42.0',sha256:sha}),`${sha}  RiftBuddy-0.42.0-Setup.exe\n`);
  assert.throws(()=>checksumRecord({version:'0.42',sha256:sha}),/版本/);
  assert.throws(()=>checksumRecord({version:'0.42.0',sha256:'xyz'}),/校验/);
+});
+
+test('full and delta installers use the same guarded lifecycle and consume its verified target',()=>{
+ for(const baseManifest of ['',String.raw`C:\fixture\base-install.json`]){
+  const script=installerScript({...args,baseManifest});
+  assert.match(script,/-UninstallGateFile/);
+  assert.match(script,/StrCmp \$1 "controlled" 0 \+2/);
+  assert.match(script,/-StopOnly \$StandaloneUninstall/);
+  assert.match(script,/-StandaloneUninstall/);
+  assert.match(script,/-ResultFile/);
+  assert.match(script,/FileReadUTF16LE \$2 \$INSTDIR/);
+  assert.doesNotMatch(script,/-TransactionStateRoot/);
+  assert.equal(script.includes('-BaseManifest'),Boolean(baseManifest));
+ }
+});
+test('installer marks an explicit command-line or changed interactive installation directory',()=>{
+ const script=installerScript(args);
+ assert.match(script,/GetCommandLineW.*[\s\S]*GetOptions\} \$4 "\/D="/);
+ assert.match(script,/StrCpy \$InitialInstallDir \$INSTDIR/);
+ assert.match(script,/StrCmp \$INSTDIR \$InitialInstallDir \+2\n    StrCpy \$ExplicitInstallDir "-ExplicitInstallDir"/);
+ assert.match(script,/-ResultFile "\$PLUGINSDIR\\installed-dir\.txt" \$ExplicitInstallDir/);
+});
+test('an installer cannot redirect the real product journal to a test directory',()=>{
+ const transactionStateRoot=String.raw`C:\isolated\transactions`;
+ assert.throws(()=>installerScript({...args,transactionStateRoot}),/测试目录/);
+ assert.throws(()=>installerScript({...args,transactionStateRoot:'relative',registryId:'RiftBuddy-Fixture-abcd123456'}),/测试目录/);
+ const fixture=installerScript({...args,transactionStateRoot,registryId:'RiftBuddy-Fixture-abcd123456'});
+ assert.ok(fixture.includes('-TransactionStateRoot "'+transactionStateRoot+'"'));
 });

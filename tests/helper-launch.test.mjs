@@ -5,7 +5,7 @@ import path from 'node:path';
 import os from 'node:os';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
-import {windowsArgument,launchCommand} from '../services/helper-launch.mjs';
+import {windowsArgument,launchCommand,launchHelper} from '../services/helper-launch.mjs';
 const exec=promisify(execFile);
 test('development PowerShell launch preserves Unicode and apostrophes without changing system policy',()=>{
  const encoded=launchCommand('C:\\工具\\node.exe',['C:\\朋友的 游戏\\entry.mjs',"C:\\it's ours\\",'quote"here'],'C:\\工具\\launch.json');
@@ -14,6 +14,17 @@ test('development PowerShell launch preserves Unicode and apostrophes without ch
  assert.ok(script.includes('-Verb RunAs -WindowStyle Hidden -PassThru'));
  assert.ok(!/ExecutionPolicy|Bypass|Set-MpPreference/i.test(script));
  assert.equal(windowsArgument('ends\\'),'"ends\\\\"');
+});
+test('native and PowerShell launchers skip process creation when the dispatch guard expires',async()=>{
+ const badPath=path.resolve('.local','observer-never-start.exe');
+ let checks=0;
+ for(const launcherExecutable of [badPath,null]){
+  assert.equal(await launchHelper({launcherExecutable,executable:badPath,args:[],recordFile:badPath,
+   onError:()=>assert.fail('No launcher should spawn'),onExit:()=>assert.fail('No launcher should exit'),
+   beforeSpawn:()=>{checks++;return false;}
+  }),false);
+ }
+ assert.equal(checks,2);
 });
 test('native launcher quotes real Windows arguments including Unicode, spaces, empty values and trailing slashes', {skip:process.platform!=='win32',timeout:60000},async t=>{
  const root=await fs.mkdtemp(path.join(os.tmpdir(),'rift-buddy-quote-')),harness=path.join(root,'QuoteProbe.cs'),exe=path.join(root,'quote.exe');

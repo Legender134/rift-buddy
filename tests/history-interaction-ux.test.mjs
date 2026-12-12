@@ -5,8 +5,56 @@ import vm from 'node:vm';
 import {createHistoryController} from '../src/match-history-controller.mjs';
 import {matchHistoryView,matchHistorySearchView} from '../src/match-history-view.mjs';
 import {privateHistoryState} from '../src/match-history-tools-view.mjs';
+import {preserveHistoryCard} from '../src/vue/history-card-state.mjs';
 
 const source=await fs.readFile(new URL('../src/app.mjs',import.meta.url),'utf8');
+test('all 50 player results are native buttons in the modal scrolling content',async()=>{
+ const players=Array.from({length:50},(_,i)=>({name:'玩家 '+(i+1),puuid:'mock-player-'+(i+1),server:'MOCK'}));
+ const html=matchHistorySearchView({searchResults:players}),css=await fs.readFile(new URL('../src/match-history-compact.css',import.meta.url),'utf8');
+ assert.match(html,/class="modal history-search-results-modal" role="dialog"/);
+ assert.match(html,/<header class="modal-header">.*aria-label="关闭玩家搜索结果".*<\/header><div class="panel-body">/);
+ const contents=html.split('<div class="panel-body">')[1],buttons=[...contents.matchAll(/<button[^>]+type="button"[^>]*data-action="history-player"[^>]*data-puuid="([^"]+)"/g)];
+ assert.deepEqual(buttons.map(button=>button[1]),players.map(player=>player.puuid));
+ assert.match(css,/\.history-search-results-modal\s*>\s*\.modal-header\s*\{[^}]*flex-shrink:\s*0/);
+ assert.match(css,/\.history-search-results-modal\s*>\s*\.panel-body\s*\{[^}]*min-height:\s*0[^}]*overflow-y:\s*auto/);
+});
+test('a card-local metric update restores both table scroll offsets on the replacement node',()=>{
+ const node=(scrollLeft,scrollTop)=>({scrollLeft,scrollTop,closest:()=>({getAttribute:()=> 'history-tab-7-stats'})});
+ let table=node(160,240);
+ const root={ownerDocument:{activeElement:null},contains:()=>false,querySelectorAll:selector=>selector==='.history-table-scroll'?[table]:[]};
+ preserveHistoryCard.beforeUpdate(root,{oldValue:'metric a',value:'metric b'});
+ table=node(0,0);preserveHistoryCard.updated(root);
+ assert.deepEqual([table.scrollLeft,table.scrollTop],[160,240]);
+});
+test('summary and stats remember their own table coordinates per match when switching sections',()=>{
+ function card(id){
+  let section='summary',table;
+  const article={dataset:{historyMatch:String(id)}};
+  const panel={getAttribute:name=>name==='aria-labelledby'?`history-tab-${id}-${section}`:null};
+  const root={
+   ownerDocument:{activeElement:null},contains:()=>false,
+   querySelector:selector=>selector==='.history-table-scroll'?table:selector==='[data-history-match]'?article:null,
+   querySelectorAll:selector=>selector==='.history-table-scroll'?[table]:[],
+  };
+  const createTable=()=>({scrollLeft:0,scrollTop:0,dataset:{},
+   matches:selector=>section==='summary'&&selector==='.history-team-scroll',
+   closest:selector=>selector==='[role="tabpanel"]'?panel:selector==='[data-history-match]'?article:null});
+  table=createTable();
+  return {get table(){return table;},show(next){
+   preserveHistoryCard.beforeUpdate(root,{oldValue:section,value:next});
+   section=next;table=createTable();preserveHistoryCard.updated(root);
+  }};
+ }
+ const first=card(7),second=card(8);
+ const offset=(value,left,top)=>Object.assign(value.table,{scrollLeft:left,scrollTop:top});
+ const coordinates=value=>[value.table.scrollLeft,value.table.scrollTop];
+ offset(first,120,240);first.show('stats');
+ assert.deepEqual(coordinates(first),[0,0]);
+ offset(first,53,97);first.show('summary');
+ assert.deepEqual(coordinates(first),[120,240]);
+ first.show('stats');assert.deepEqual(coordinates(first),[53,97]);
+ second.show('stats');assert.deepEqual(coordinates(second),[0,0]);
+});
 const page=(name='Mock#TEST',start=0,hasMore=true)=>({handle:name,player:{name,puuid:'mock-public-'+name},games:[],start,count:20,hasMore,servers:[]});
 function fixture({details=false}={}){
  const focusListeners=new Set(),requests=[],detailRequests=[],calls=[],detailTabList={},data={champions:[],items:{},runes:[],spells:{},augments:[]},game={id:1,self:{champion:22,result:'win'},participants:[],teams:[],queue:420};let controls=[],history,holdPages=false,searchRequest,layer=null,searchReads=0;
@@ -35,7 +83,7 @@ function fixture({details=false}={}){
   const restored=controls.find(control=>control.key===focused.key);if(restored&&!restored.disabled){if(focused.id==='history-query')restored.value=focused.value;restored.focus({preventScroll:true});}
  }
  const overlay={get firstElementChild(){return layer;},set firstElementChild(value){layer=value;},get innerHTML(){return layer?.html||'';},set innerHTML(html){layer=html?{kind:'search',html}:null;}};
- const context=vm.createContext({document,overlay,data,route:'history',createHistoryController,privateHistoryState,matchHistorySearchView,analyzeAkariHistory:()=>null,render,updateHistoryCards:()=>false,refreshHistoryAnalysis(){},toast(){},nextTick:()=>Promise.resolve(),preserveOverlay:()=>()=>{},closeOverlay(){history.cancelSearch();overlay.innerHTML='';},
+ const context=vm.createContext({document,overlay,data,route:'history',createHistoryController,privateHistoryState,matchHistorySearchView,analyzeAkariHistory:()=>null,render,updateHistoryCards:()=>false,resetHistoryPresentation(){},toast(){},nextTick:()=>Promise.resolve(),preserveOverlay:()=>()=>{},closeOverlay(){history.cancelSearch();overlay.innerHTML='';},
   historyRequest:async(op,options)=>{calls.push({op,...structuredClone(options)});if(op==='search'){searchReads++;searchRequest=Promise.withResolvers();return searchRequest.promise;}if(op==='profile')return {};if(op==='detail'){const gate=Promise.withResolvers();detailRequests.push({options,gate});return gate.promise;}if(op==='timeline')return {timeline:{frames:[],events:[]}};if(holdPages){const gate=Promise.withResolvers();requests.push({options,gate});return gate.promise;}return {...page(options.query),...(details?{games:[game]}:{})};}});
  const originalBinding=source.indexOf('const history=createHistoryController('),helpers=source.indexOf('let historySearchResults=');
  vm.runInContext(source.slice(helpers>=0?helpers:originalBinding,source.indexOf('function acceptChampionUsage(',originalBinding)),context);history=vm.runInContext('history',context);

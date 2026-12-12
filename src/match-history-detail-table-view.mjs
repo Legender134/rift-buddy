@@ -4,9 +4,10 @@ import {historyTextTip} from './match-history-hover.mjs';
 const num=value=>Number.isFinite(value)?formatNumber(value,2):'未读取';
 const format=(value,field)=>value===null?'未读取':field.format==='boolean'?(value?'是':'否'):field.format==='percentage'?num(value*100)+'%':field.format==='seconds'?`${Math.floor(value/60)}:${String(Math.floor(value%60)).padStart(2,'0')}`:num(value);
 const folded=value=>String(value??'').normalize('NFKC').toLocaleLowerCase().trim();
+const searchAliases={totalDamageDealtToChampions:'对英雄造成的伤害'};
 export function historyPublicStatRows(game,{query='',group=''}={}){
  const terms=folded(String(query??'').slice(0,96)).split(/\s+/).filter(Boolean),participants=(game?.participants||[]).slice(0,30);
- return PUBLIC_STAT_GROUPS.filter(g=>!group||g.id===group).map(g=>({...g,rows:g.fields.map(field=>({...field,values:participants.map(p=>publicStatValue(p,field.key))})).filter(row=>terms.every(term=>folded(`${g.label} ${g.id} ${row.label} ${row.key}`).includes(term))&&(terms.length||row.values.some(value=>value!==null)))})).filter(g=>g.rows.length);
+ return PUBLIC_STAT_GROUPS.filter(g=>!group||g.id===group).map(g=>({...g,rows:g.fields.map(field=>({...field,values:participants.map(p=>publicStatValue(p,field.key))})).filter(row=>terms.every(term=>folded(`${g.label} ${g.id} ${row.label} ${row.key} ${searchAliases[row.key]||''}`).includes(term))&&(terms.length||row.values.some(value=>value!==null)))})).filter(g=>g.rows.length);
 }
 export function historyDetailTableView(d,data){
  const game=d.game,participants=(game.participants||[]).slice(0,30),query=String(d.rawStatsQuery??'').slice(0,96),group=PUBLIC_STAT_GROUPS.some(g=>g.id===d.rawStatsGroup)?d.rawStatsGroup:'',groups=historyPublicStatRows(game,{query,group});

@@ -45,22 +45,13 @@ test('the code and pin domains are separated before hashing',async()=>{
  assert.deepEqual(seen,[`rift-buddy/auto-room-code/v1:${KEY}`,`rift-buddy/auto-room-pin/v1:${KEY}`]);
 });
 
-test('the room nickname prefers the public game id and falls back safely',()=>{
- assert.equal(autoRoomNick({identity:{riotId:'Player11#CN1'},savedNick:'小明'}),'Player11#CN1');
- assert.equal(autoRoomNick({identity:{summonerName:'召唤师本人'},savedNick:'小明'}),'召唤师本人');
- assert.equal(autoRoomNick({identity:{},savedNick:'小明'}),'小明');
- const unnamed={puuid:'public-own-identity-0001',summonerId:'12'};
- const fallbackNick=autoRoomNick({identity:unnamed});
- assert.match(fallbackNick,/^队友\d{4}$/);
- assert.equal(autoRoomNick({identity:unnamed}),fallbackNick,'the fallback stays stable per account');
- assert.notEqual(autoRoomNick({identity:{puuid:'public-other-identity-0099',summonerId:'99'}}),fallbackNick);
- assert.equal(autoRoomNick({identity:unnamed,savedNick:'手动名'}),'手动名','a deliberate nickname is never suffixed');
- assert.match(autoRoomNick({identity:unnamed,savedNick:'队友'}),/^队友\d{4}$/,'the untouched default placeholder cannot deadlock a room');
- assert.equal(autoRoomNick({}),'队友');
- assert.equal(autoRoomNick({identity:{riotId:'x'.repeat(25)},savedNick:'小明'}),'小明');
- assert.equal(autoRoomNick({identity:{riotId:'队友\u202e甲'},savedNick:''}),'队友甲');
- assert.equal(autoRoomNick({}),'队友');
- assert.equal(autoRoomNick(),'队友');
+test('room aliases draw fresh random bytes without using any account or saved name',()=>{
+ const make=n=>autoRoomNick({identity:{riotId:'Test#CN1',puuid:'secret'},savedNick:'old',fillRandom:bytes=>bytes.fill(n)});
+ assert.match(make(1),/^队友-[A-Za-z0-9_-]{16}$/);
+ assert.notEqual(make(1),make(2));
+ assert.equal(make(1),autoRoomNick({identity:{riotId:'Other#CN1'},fillRandom:bytes=>bytes.fill(1)}));
+ assert.doesNotMatch(make(1),/Test|CN1|secret|old/);
+ assert.match(autoRoomNick(),/^队友-[A-Za-z0-9_-]{16}$/);
 });
 
 test('decorating keeps manual rooms untouched and marks only the auto room',()=>{

@@ -136,7 +136,7 @@ test('unplaced public allies affect solo team fit without inventing their lanes 
   assert.deepEqual(merged.slots,before,'Scoring must not persist inferred lanes');
   const pools=['Jinx','Malphite','Amumu','Orianna','Lulu'],choices=recommend(input(merged.slots,current,{scope,soloRole:'bottom',pool:pools}));
   assert.ok(choices.every(r=>r.slots.find(s=>s.role==='bottom').champion==='Jinx'),'Actual public allied heroes cannot become selectable candidates');
-  current.myTeam[3].championId=key('Jinx');current.myTeam[3].assignedPosition='BOTTOM';current.actions=[[{type:'pick',actorCellId:3,completed:true}]];
+  current.myTeam[3].championId=key('Jinx');current.myTeam[3].assignedPosition='BOTTOM';current.actions=[[{type:'pick',actorCellId:3,championId:key('Jinx'),completed:true}]];
   const selected=mergeClientSession(merged.slots,current,champions,{autoArrange:false,autoParty:false}).slots;
   const [fixed]=recommend(input(selected,current,{scope:'solo',soloRole:'bottom',soloChampion:'Jinx'}));
   assert.deepEqual(fixed.targets,[]);assert.equal(fixed.analysis.known,5);assert.equal(fixed.slots.find(s=>s.role==='bottom').champion,'Jinx');

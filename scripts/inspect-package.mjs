@@ -5,7 +5,8 @@ import {createRequire} from 'node:module';
 import {pathToFileURL} from 'node:url';
 
 export const excludedServicePattern=/^\/?services\/(?:[^/]+\/)*(?:[^/]+-publish|server-[^/]+-collector|server-data-[^/]+|video-transcript|subtitle-llm-extractor|community-collectors|live-snapshot-sync)\.mjs$/;
-export const isExcludedServiceFile=name=>excludedServicePattern.test(name.replaceAll('\\','/'));
+export const privateUsagePattern=/(?:^|[\\/])champion-usage\.json$/i;
+export const isExcludedServiceFile=name=>privateUsagePattern.test(name)||excludedServicePattern.test(name.replaceAll('\\','/'));
 
 export function assertBundledScript(name,source){
  if (/[a-z]:[\\/]+users[\\/]+/i.test(source))throw Error(`Personal Windows path in packaged script: ${name}`);
@@ -20,6 +21,9 @@ const asar=await import(pathToFileURL(packagerRequire.resolve('@electron/asar'))
 const release=JSON.parse(await fs.readFile('release/latest.json','utf8'));
 const file=path.join(release.directory,'resources/app.asar');
 const entries=asar.listPackage(file).map(name=>name.replaceAll('\\','/').replace(/^\//,''));
+const external=await walk(release.directory);
+const championUsageFiles=[...entries,...external].filter(name=>privateUsagePattern.test(name)).length;
+if(championUsageFiles)throw Error('Private champion-usage.json cache in package');
 const entryNames=new Set(entries);
 const allowed=new Set(['electron','services','src','assets','data','package.json','NOTICE.md','THIRD_PARTY_NOTICES.md','使用说明.txt','组合库维护说明.txt']);
 const unexpected=entries.filter(name=>!allowed.has(name.split('/')[0])||isExcludedServiceFile(name));
@@ -60,6 +64,6 @@ const observer=await fs.readFile(path.join(release.directory,'resources/window-o
 if(!observer||crypto.createHash('sha256').update(observer).digest('hex')!==release.observerSha256||crypto.createHash('sha256').update(await fs.readFile('electron/window-observer.cs')).digest('hex')!==release.observerSourceSha256)helperMismatch.push('window-observer.exe');
 const ocrWorker=await fs.readFile(path.join(release.directory,'resources/hex-ocr-worker.exe')).catch(()=>null);
 if(!ocrWorker||crypto.createHash('sha256').update(ocrWorker).digest('hex')!==release.ocrWorkerSha256||crypto.createHash('sha256').update(await fs.readFile('electron/hex-ocr-worker.cs')).digest('hex')!==release.ocrWorkerSourceSha256)helperMismatch.push('hex-ocr-worker.exe');
-console.log(JSON.stringify({executable:release.executable,archiveBytes:(await fs.stat(file)).size,archiveSha256:crypto.createHash('sha256').update(await fs.readFile(file)).digest('hex'),entryCount:entries.length,champions:game.champions.length,riftBuilds:Object.keys(builds.entries).length,hexBuilds:Object.keys(hex.entries).length,sourceChangesSinceBuild:mismatch,helperChangesSinceBuild:helperMismatch,helperSha256,privateOrDevelopmentFiles:[...unexpected,...helperUnexpected]},null,2));
+console.log(JSON.stringify({executable:release.executable,archiveBytes:(await fs.stat(file)).size,archiveSha256:crypto.createHash('sha256').update(await fs.readFile(file)).digest('hex'),entryCount:entries.length,externalFiles:external.length,championUsageFiles,champions:game.champions.length,riftBuilds:Object.keys(builds.entries).length,hexBuilds:Object.keys(hex.entries).length,sourceChangesSinceBuild:mismatch,helperChangesSinceBuild:helperMismatch,helperSha256,privateOrDevelopmentFiles:[...unexpected,...helperUnexpected]},null,2));
 if(helperUnexpected.length||process.argv.includes('--verify-current')&&(mismatch.length||helperMismatch.length))process.exitCode=1;
 }

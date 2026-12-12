@@ -38,12 +38,17 @@ export function createRoomActionHandler(ctx) {
 
   const ballotRows = () => {
     const s = ctx.state;
+    const eligibility = resolveLocalPickEligibility(s.client, s.slots, s.data.champions, {
+      scope: s.scope, soloRole: ctx.taskOwnRole(), playerPosition: s.saved?.draft?.playerPosition,
+    });
     return resolveBallotBoard(s.room, ctx.publicDraftContext(), s.data.champions, {
       scope: s.scope,
       soloRole: ctx.taskOwnRole(),
       clientSession: s.client.connected ? s.client.session : null,
       party: ctx.currentParty(),
       includePreselected: ctx.includePublicPreselection(),
+      playerPosition: s.saved?.draft?.playerPosition,
+      eligibleByRole: eligibility.eligibleByRole,
       patch: s.data.patch,
       catalogStatus: s.data.catalogInfo?.status,
     });
@@ -60,17 +65,25 @@ export function createRoomActionHandler(ctx) {
       ctx.render();
       return true;
     }
-    if (action === 'room-reconnect') {
-      if (!api.roomReconnect) throw Error('重新连接请在桌面版使用');
+    if (action === 'room-reconnect' || action === 'room-retry-current') {
+      const manual = action === 'room-retry-current';
+      const target = el.dataset.roomId ? {roomId: el.dataset.roomId, sessionGen: Number(el.dataset.sessionGen)} : null;
+      const active = s.room && s.room.mode !== 'idle';
+      if (target ? !active || s.room.room !== target.roomId || s.room.sessionGen !== target.sessionGen ||
+          s.room.transport !== 'relay' || (manual ? s.room.auto || s.room.link !== 'failed' : !s.room.auto)
+        : active || manual) throw Error('房间已变化，请按当前状态操作');
+      if (!(manual ? api.roomRetryCurrent : api.roomReconnect)) throw Error('重新连接请在桌面版使用');
       if (s.roomBusy) return true;
       s.roomBusy = true;
       s.roomError = '';
       ctx.render();
       try {
-        ctx.applyRoomSnapshot(await api.roomReconnect());
+        const result = await (manual ? api.roomRetryCurrent(target) : api.roomReconnect(target));
+        if (manual && (s.room?.sessionGen !== target.sessionGen || s.room?.room !== target.roomId)) return true;
+        ctx.applyRoomSnapshot(result);
         s.roomShareSig = '';
         await ctx.publishRoomShare({force: true});
-        ctx.toast('已连接当前游戏组队的房间');
+        ctx.toast(manual ? '已重连原房间' : '已连接当前游戏组队的房间');
       } catch (error) {
         s.roomError = roomErrorMessage(error);
         ctx.toast(s.roomError, true);
@@ -119,7 +132,7 @@ export function createRoomActionHandler(ctx) {
       s.roomError = '';
       ctx.render();
       try {
-        ctx.applyRoomSnapshot(await api.roomHost(ctx.roomNickname()));
+        ctx.applyRoomSnapshot(await api.roomHost());
         s.roomAddresses = (await api.roomAddresses?.()) || [];
         s.roomShareSig = '';
         s.roomShareWarned = false;
@@ -174,7 +187,7 @@ export function createRoomActionHandler(ctx) {
       ctx.render();
       try {
         ctx.applyRoomSnapshot(
-          await api.roomJoin({host: target.host, port: target.port, room: target.room, pin: secret}, ctx.roomNickname()),
+          await api.roomJoin({host: target.host, port: target.port, room: target.room, pin: secret}),
         );
         s.roomShareSig = '';
         s.roomShareWarned = false;
@@ -218,7 +231,6 @@ export function createRoomActionHandler(ctx) {
         ctx.applyRoomSnapshot(
           await api.roomRelay(
             {url: s.roomRelayUrl.trim(), room: s.roomRelayRoom.trim(), pin: s.roomPin.trim()},
-            ctx.roomNickname(),
           ),
         );
         s.roomShareSig = '';
@@ -271,7 +283,7 @@ export function createRoomActionHandler(ctx) {
       if (!row.proposal.lineup.some(member => member.champion === el.dataset.id && member.role === el.dataset.role)) {
         throw Error('候选已变化，请按当前阵容选择');
       }
-      if (el.dataset.readonly !== 'true' && ctx.memberHeroAction(el.dataset.id, el.dataset.role).prepare) {
+      if (el.dataset.readonly !== 'true' && el.dataset.prepareClick === 'true') {
         await ctx.prepareCandidate(el);
         return true;
       }
@@ -571,7 +583,7 @@ export function createRoomActionHandler(ctx) {
       const {id, role, mode} = el.dataset;
       if (!['rift', 'hex'].includes(mode)) throw Error('请先选择本机参考模式');
       ctx.closeOverlay();
-      ctx.showBuild(id, role, mode, {readOnly: !ctx.taskOwnRole() || ctx.taskOwnRole() !== role});
+      ctx.showBuild(id, role, mode, {readOnly: !ctx.taskOwnRole() || ctx.taskOwnRole() !== role}, {browseOnly: true});
       ctx.toast('本机配置参考；不代表队友所选');
       return true;
     }

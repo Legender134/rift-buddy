@@ -1,6 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {readFile} from 'node:fs/promises';
+import {readFile,mkdtemp,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import path from 'node:path';
+import {execFile} from 'node:child_process';
+import {promisify} from 'node:util';
+import {electronExecutable} from '../scripts/electron-runtime.mjs';
+import {createServer} from 'node:http';
+import measurement from './fixtures/theme-contrast.cjs';
 import {THEMES,DEFAULT_THEME,normalizeTheme,themeVariables} from '../src/core/themes.mjs';
 import {normalizePresentation,changePresentation} from '../src/core/presentation.mjs';
 import {applyPresentation,themeDialog,updateThemeDialog} from '../src/presentation-view.mjs';
@@ -108,4 +115,77 @@ test('choosing a theme retains its option focus while a first opening still expa
  const other=THEMES.find(theme=>theme.group==='other').id,f=themeFixture();f.details.open=true;f.option(other).focus();f.update({theme:other});
  assert.equal(f.document.activeElement,f.option(other));assert.equal(f.details.open,true);
  const first=themeFixture({empty:true});first.external.focus();first.update({theme:other});assert.equal(first.details.open,true);assert.equal(first.document.activeElement,first.external);
+});
+
+// A restricted Windows host can reject Electron before it creates a renderer.
+// Run the identical DOM measurement in local Chromium only for that startup error.
+async function chromiumContrast(profile){
+ const script='const rows=await '+measurement()+'; document.body.textContent=JSON.stringify(rows);';
+ const types={'.html':'text/html','.mjs':'text/javascript','.css':'text/css','.json':'application/json'};
+ const server=createServer(async(req,res)=>{
+  try{
+   const name=new URL(req.url,'http://127.0.0.1').pathname.slice(1),type=types[path.extname(name)];
+   if(!type||!/^src\/[\w./-]+$/.test(name)||name.includes('..'))throw Error();
+   const body=name==='src/app.mjs'?script:await readFile(name);
+   res.writeHead(200,{'Content-Type':type+'; charset=utf-8','Content-Security-Policy':"img-src 'self' data:"});
+   res.end(body);
+  }catch{res.writeHead(404);res.end();}
+ });
+ await new Promise((resolve,reject)=>server.on('error',reject).listen(0,'127.0.0.1',resolve));
+ try{
+  const chrome=path.join(process.env.ProgramFiles,'Google/Chrome/Application/chrome.exe');
+  const {stdout}=await promisify(execFile)(chrome,['--headless','--disable-gpu','--in-process-gpu','--no-default-browser-check',
+   '--no-sandbox','--dump-dom','--virtual-time-budget=5000',
+   '--no-first-run','--disable-sync','--disable-background-networking','--disable-component-update','--no-proxy-server',
+   '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1','--user-data-dir='+path.join(profile,'chromium'),
+   'http://127.0.0.1:'+server.address().port+'/src/index.html'],{windowsHide:true,timeout:30000});
+  return JSON.parse(stdout.match(/<body[^>]*>(\[.*\])<\/body>/)?.[1]||'');
+ }finally{server.close();server.closeAllConnections();}
+}
+
+test('RB-09 expanded duo economy text has sufficient contrast on its computed background',async t=>{
+ const profile=await mkdtemp(path.join(tmpdir(),'rb-theme-'));
+ t.after(()=>rm(profile,{recursive:true,force:true,maxRetries:4}));
+ let rows;
+ try{
+  const {stdout}=await promisify(execFile)(electronExecutable(),[path.resolve('tests/fixtures/theme-contrast.cjs'),profile],{windowsHide:true,timeout:30000});
+  rows=JSON.parse(stdout.trim());
+ }catch(error){
+  if(process.env.RIFT_BUDDY_ISOLATED_CHROMIUM!=='1'||process.platform!=='win32'||
+     !error.stderr?.includes('install_dir_access.cc')||!error.stderr.includes('AppContainer'))throw error;
+  t.diagnostic('Electron AppContainer startup blocked. Checking the same DOM and computed styles in local Chromium.');
+  rows=await chromiumContrast(profile);
+ }
+ assert.deepEqual(rows.map(([id])=>id),THEMES.map(theme=>theme.id));
+ const hex=rgb=>{
+  assert.match(rgb,/^rgb\(\d+, \d+, \d+\)$/);
+  return '#'+rgb.match(/\d+/g).map(n=>Number(n).toString(16).padStart(2,'0')).join('');
+ };
+ for(const [id,foreground,background] of rows){
+  const ratio=contrast(hex(foreground),hex(background));
+  assert.ok(ratio>=4.5,`${id} ${hex(foreground)} on ${hex(background)} = ${ratio.toFixed(2)}:1`);
+ }
+});
+
+test('RB-09 component foregrounds stay readable on their actual palette surfaces',async()=>{
+ const css=async file=>readFile(new URL('../src/'+file,import.meta.url),'utf8');
+ const [draft,ref,preview,disclosure,tokens,themeCss]=await Promise.all(['draft.css','reference.css','presentation.css','ui-disclosure.css','tokens.css','themes.css'].map(css));
+ const properties=(css,selector)=>[...css.matchAll(/([^{}]+)\{([^{}]+)\}/g)].filter(m=>m[1].trim().split(',').includes(selector)).map(m=>m[2]).join(';');
+ for(const [sheet,selector,bg,fg] of [
+  [draft,'.combo-row h3','raised','ink'],[draft,'.combo-source','panel','muted'],[draft,'.combo-count','panel','muted'],
+  [preview,'.presentation-preview','raised','ink'],[preview,'.presentation-note','panel','muted'],
+  [ref,'.ability-prose','bg','ink'],[ref,'.ability-metrics dt','bg','muted'],[ref,'.ability-metrics dd','bg','ink'],
+  [ref,'.patch-change-table th','panel','muted'],[ref,'.patch-change-table td','panel','ink'],[ref,'.patch-change-table td:last-child','panel','ink'],
+  [ref,'.patch-direction.buff','panel','success'],[ref,'.patch-direction.nerf','panel','danger'],[disclosure,'.ui-disclosure>summary:hover','panel','ink']
+ ]){
+  assert.ok(properties(sheet,selector).includes('color:var(--rb-'+fg+')'),selector);
+  for(const theme of THEMES){
+   const vars=themeVariables(theme.id),danger=(theme.scheme==='light'?themeCss:tokens).match(/--rb-danger:\s*(#[\da-f]{6})/i)[1];
+   const ratio=contrast(fg==='danger'?danger:vars['--rb-'+fg],vars['--rb-'+bg]);
+   assert.ok(ratio>=4.5,theme.id+' '+selector+' '+ratio);
+  }
+ }
+ for(const [sheet,selector] of [[draft,'.combo-row'],[preview,'.presentation-preview']])assert.match(properties(sheet,selector),/background:var\(--rb-raised\)/);
+ assert.match(properties(ref,'.patch-change-table'),/background:var\(--rb-panel\)/);
+ assert.doesNotMatch(disclosure,/@media[^\n]*summary:hover/);
 });

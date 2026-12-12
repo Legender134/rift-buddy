@@ -30,18 +30,18 @@ module.exports.createPreparationLedger=function createPreparationLedger({limit=6
   snapshot(){return copy({context,revision,events});},
   begin(kind,payload={}){
    if(!['selection','runes','items'].includes(kind))throw Error('Unknown preparation operation');
-   const affects=kind==='selection'?[...STEPS]:[kind],operationId=revision+1;
+   const affects=kind==='selection'?(payload.value?.preselectOnly===true?['hover']:[...STEPS]):[kind],operationId=revision+1;
    // An item import can target an arbitrary set, without a selection context.
    // Invalidate every known items confirmation even when its target is unknown.
    const bound=kind==='items'?context:same(contextOf(payload.context||payload.value?.context),context)?context:null;
    for(const step of affects)latest[step]=operationId;
-   const token={kind,operationId,epoch,context:copy(bound),payload:copy(payload)};
-   const positionClaim=kind==='selection'&&payload.value?.preselectOnly&&bound?{...copy(bound),championId:payload.value.championId,role:payload.value.role,pending:true}:null;
+   const token={kind,operationId,epoch,context:copy(bound),payload:copy(payload),affects};
+   const positionClaim=kind==='selection'&&payload.value?.preselectOnly===true&&payload.value.claimPosition===true&&bound?{...copy(bound),championId:payload.value.championId,role:payload.value.role,pending:true}:null;
    const event=record({kind:'invalidate',operation:kind,operationId,context:copy(context),ledgerContext:copy(context),affects,reset:false,reason:kind+'-started',...(kind==='selection'?{positionClaim}:{})},!!context);
    return {token,event};
   },
   finish(token,payload={}){
-   const affects=token.kind==='selection'?[...STEPS]:[token.kind];
+   const {affects}=token;
    const current=!!token.context&&token.epoch===epoch&&same(token.context,context)&&affects.every(step=>latest[step]===token.operationId);
    return record({context:copy(token.context),...token.payload,...payload,kind:token.kind,operationId:token.operationId,ledgerContext:copy(token.context),affects},current);
   },

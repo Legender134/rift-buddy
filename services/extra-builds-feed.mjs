@@ -131,9 +131,11 @@ export function createExtraBuildsFeedSync({root,getData,fetcher=fetch,clock=()=>
    const result=verified??await fetchExtraBuildsFeed(data,{fetcher,clock,keys});
    const current=()=>request.current()&&checks.get(patch)===attempt;
    if(!result||!current())return null;
+   const permit=canActivate.capture?.()||canActivate;
+   const beforePromote=permit.refresh?async()=>{if(!await permit.refresh())throw activationDeferred;}:null;
    const allowActivation=()=>{
     if(!isFresh(result.manifest.publishedAt,Date.parse(clock())))throw activationExpired;
-    if(!canActivate())throw activationDeferred;
+    if(!permit())throw activationDeferred;
     return true;
    };
    try{
@@ -143,12 +145,11 @@ export function createExtraBuildsFeedSync({root,getData,fetcher=fetch,clock=()=>
     for(const [key,ref] of Object.entries(result.entries))if(preferBuildReference(ref,next[key]))next[key]=ref;
     const projected=projectBuildSources(next,source,patch);
     await commitReferenceCache(filename,{schema:2,entries:next},{
-     write,current:()=>current()&&data.buildSources===previousSources&&data.builds===previousBuilds&&data.buildSource===source&&allowActivation(),
-     commit:()=>{data.buildSources=next;data.builds=projected;},
+     write,beforePromote,current:()=>current()&&data.buildSources===previousSources&&data.builds===previousBuilds&&data.buildSource===source&&allowActivation(),
+     commit:()=>{data.buildSources=next;data.builds=projected;onUpdate();},
     });
     attempt.at=Date.parse(clock());
     attempt.interval=12*3600000;
-    onUpdate();
     return next;
    }catch(error){
     if(error!==activationDeferred&&error!==activationExpired)throw error;

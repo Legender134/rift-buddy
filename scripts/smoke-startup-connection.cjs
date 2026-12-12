@@ -2,6 +2,7 @@
 // Windows permission launcher, process observation and loopback replies are fake.
 const {app,session,dialog,globalShortcut}=require('electron'),fs=require('node:fs/promises'),path=require('node:path'),assert=require('node:assert/strict'),https=require('node:https'),cp=require('node:child_process'),{EventEmitter}=require('node:events'),{registerHooks,syncBuiltinESMExports}=require('node:module'),{promisify}=require('node:util'),{pathToFileURL}=require('node:url');
 const root=path.resolve(process.env.RIFT_BUDDY_USER_DATA),order=process.env.RIFT_BUDDY_STARTUP_ORDER,scenario=process.env.RIFT_BUDDY_STARTUP_SAFETY||'safe',windows=[];
+const publishObservation=require('./smoke-window-observation.cjs');
 let detected=order==='client-first',phase='Lobby',observer,heartbeat,manager,helperServer,permissionRequests=0,loopbackReads=0,actualWrites=0,detectedAt=Date.now(),permissionAt=0,safeObservedAt=0;
 const frames=[],sockets=[],partyKey='isolated-startup-party-20261109',own={summonerId:77,gameName:'隔离启动玩家',tagLine:'TEST'};
 // A real room service handshake stays inside this process. No relay traffic.
@@ -17,13 +18,20 @@ global.fetch=async()=>{throw Error('External traffic forbidden in startup fixtur
 dialog.showErrorBox=(title,message)=>{throw Error(title+': '+message);};
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 async function until(check,message){for(let n=0;n<120;n++){if(await check())return;await pause(100);}throw Error(message);}
-function observe(){if(scenario==='noobserver')return;const game=scenario.startsWith('game-')?{x:0,y:0,width:1920,height:1080,foreground:false,minimized:scenario==='game-minimized'}:null;if(detected&&!game&&!safeObservedAt)safeObservedAt=Date.now();observer?.stdout.emit('data',JSON.stringify({client:detected?{x:30,y:30,width:900,height:700,foreground:false,minimized:false}:null,game})+'\n');}
+function observe(){
+ if(scenario==='noobserver'||!observer)return;
+ const game=scenario.startsWith('game-')?{x:0,y:0,width:1920,height:1080,foreground:false,minimized:scenario==='game-minimized'}:null;
+ const gameProcessPresent=scenario==='unknown-process'?null:!!game||scenario==='process-before-window';
+ if(detected&&!game&&!safeObservedAt)safeObservedAt=Date.now();
+ publishObservation(observer,{client:detected?{x:30,y:30,width:900,height:700,foreground:false,minimized:false}:null,game,gameProcessPresent},{repeat:false});
+}
 async function run(){
  assert(['client-first','app-first'].includes(order));const source=process.env.RIFT_BUDDY_SOURCE==='1',release=source?null:JSON.parse(await fs.readFile('release/latest.json')),base=source?process.cwd():path.join(release.directory,'resources/app.asar');
  require('./smoke-room-relay.cjs')(base);
  app.getVersion=()=>JSON.parse(require('node:fs').readFileSync(path.join(base,'package.json'))).version;
  global.__startupManager=(factory,startHelper,options)=>{
   manager=factory({...options,readClient:async()=>detected?{connected:false,phase:'Offline',needsElevation:true,message:'隔离测试：需要 Windows 权限'}:{connected:false,phase:'Offline',message:'隔离测试：未发现客户端'},launch:async launch=>{
+   if(!launch.beforeSpawn())return false;
    permissionRequests++;permissionAt=Date.now();assert.equal(detected,true);assert.equal(permissionRequests,1,'Automatic startup must ask only once');
    if(scenario==='refused')throw Error('Isolated Windows permission refusal');
    helperServer=await startHelper(launch.sessionFile,{userData:launch.userData,bundleRoot:launch.bundleRoot,quit(){}});
@@ -37,7 +45,7 @@ async function run(){
   const response=new EventEmitter();response.statusCode=Object.hasOwn(values,options.path)?200:404;callback(response);response.emit('data',Buffer.from(JSON.stringify(values[options.path]??{})));response.emit('end');request.emit('close');
  }catch(error){request.emit('error',error);}});return request;};
  const mockExec=(_file,_args,_options,callback)=>{if(callback)queueMicrotask(()=>callback(null,'',''));return new EventEmitter();};mockExec[promisify.custom]=async()=>({stdout:'',stderr:''});cp.execFile=mockExec;
- cp.spawn=file=>{assert(file.endsWith('window-observer.exe'),'No real authorization or game process may launch');observer=new EventEmitter();observer.stdout=new EventEmitter();observer.stdout.setEncoding=()=>{};observer.exitCode=null;observer.stdin={end(){clearInterval(heartbeat);observer.exitCode=0;observer.emit('exit',0);}};observer.kill=()=>observer.stdin.end();queueMicrotask(observe);heartbeat=setInterval(observe,250);return observer;};
+ cp.spawn=file=>{assert(file.endsWith('window-observer.exe'),'No real authorization or game process may launch');observer=new EventEmitter();observer.pid=1;observer.stdout=new EventEmitter();observer.stdout.setEncoding=()=>{};observer.exitCode=null;observer.stdin={end(){clearInterval(heartbeat);observer.exitCode=0;observer.emit('exit',0);}};observer.kill=()=>observer.stdin.end();queueMicrotask(observe);heartbeat=setInterval(observe,250);return observer;};
  syncBuiltinESMExports();require(path.join(base,'electron/main.cjs'));
  let main;await until(()=>{main=windows.find(w=>w.webContents.getURL().endsWith('/src/index.html'));return main;},'Application failed to create its main window');
  const js=code=>main.webContents.executeJavaScript(code,true);await until(()=>js('!!window.buddy&&!!document.querySelector("[data-action=navigate]")'),'Application failed to render its main page');await until(()=>observer,'Window observation did not start');

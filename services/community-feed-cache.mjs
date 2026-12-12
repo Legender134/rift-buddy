@@ -76,6 +76,12 @@ export async function createCommunityFeedCache({root,getData,prepare,getContext=
  }
  function activate({force=false}={}){
   if(!force&&retry?.data===getData()&&clock()<retry.at)return false;
+  if(!canActivate())return false;
+  const permit=canActivate.capture?.()||canActivate,candidate=pending,current=getData();
+  if(permit.refresh&&(candidate||active&&appliedData!==current))return permit.refresh().then(ok=>ok&&candidate===pending&&current===getData()&&permit()&&commitPending());
+  return commitPending();
+ }
+ function commitPending(){
   reconcile();if(!pending||!canActivate()||blocked?.candidate===pending&&blocked.data===getData()&&blocked.context===getContext())return false;
   try{return install(pending);}catch{const invalid=blocked?.candidate===pending;if(!invalid)retry={data:getData(),at:clock()+60000};publish({phase:'pending',message:invalid?blocked.message:'社区资料暂未启用，稍后重试'});return false;}
  }
@@ -102,12 +108,14 @@ export async function createCommunityFeedCache({root,getData,prepare,getContext=
      const stage=pendingFile+'.'+process.pid+'-'+randomUUID()+'.stage';
      let metadataOnly=false;
      try{await write(stage,record);if(getData()!==original)throw Error('社区资料上下文已变化');
-      metadataOnly=!!active&&!pending&&active.manifest.sha256===next.sha256&&appliedData===original;
+      const permit=canActivate.capture?.()||canActivate;
+      metadataOnly=!!active&&!pending&&active.manifest.sha256===next.sha256&&appliedData===original&&permit()&&(!permit.refresh||await permit.refresh())&&permit();
+      if(getData()!==original)throw Error('社区资料上下文已变化');
       if(metadataOnly){promote(stage,file);active={record,manifest:next,value,file,packedVerified:true};}
       else{promote(stage,pendingFile);pending={record,manifest:next,value,file:pendingFile,packedVerified:true};clearedData=null;blocked=null;}}
      finally{await fs.unlink(stage).catch(()=>{});}
      if(metadataOnly)publish({phase:'ready',version:next.version,updatedAt:next.publishedAt,checkedAt:record.checkedAt,message:'社区资料已是最新'});
-     else if(!activate())publish({phase:'pending',checkedAt:record.checkedAt,message:blocked?.candidate===pending?blocked.message:retry?'社区资料暂未启用，稍后重试':'新社区资料已备好，将在空闲时启用'});else publish({checkedAt:record.checkedAt});break;
+     else if(!await activate())publish({phase:'pending',checkedAt:record.checkedAt,message:blocked?.candidate===pending?blocked.message:retry?'社区资料暂未启用，稍后重试':'新社区资料已备好，将在空闲时启用'});else publish({checkedAt:record.checkedAt});break;
     }catch(error){if(attempt===0&&error.code==='COMMUNITY_REPLACED')continue;throw error;}
    }catch{if(getData()!==original)lastAttempt=-Infinity;publish({phase:pending?'pending':'offline',checkedAt:new Date(clock()).toISOString(),message:pending?'新社区资料将在空闲时启用':'暂时无法更新，继续使用本地社区资料'});}
    return {...status};

@@ -58,3 +58,21 @@ for(const restore of [true,false])test(`legacy same-ID images cannot override a 
  const images={...imageCache,cacheMissingImages:options=>imageCache.cacheMissingImages({...options,fetchImage:async()=>{throw Error('isolated offline images');}})},prepare=await createGameDataPreparer({bundleRoot,localRoot,catalogSummary:()=>({catalog:BUNDLED_CATALOG,info:{}}),images});
  const {data}=await prepare(game,{restore});assert.equal(data.imageOverrides['champion/Ahri']?.includes('/images/champion/Ahri.png')||false,false,'Unversioned legacy override won over current bundled image');assert.equal((await fs.readFile(legacy)).at(-1),7,'Legacy user cache was modified');
 });
+
+test('five same-snapshot helper actions do not reserialize a managed base and cannot trust a forged identity',async t=>{
+ const f=await fixture(t),input=structuredClone(game);delete input.augmentError;
+ const {data}=await f.prepare(input);
+ const identity=generationBaseIdentity(data),stringify=JSON.stringify;
+ let serialized=0;
+ try{
+  JSON.stringify=(value,...args)=>{if(value?.champions&&value?.items)serialized++;return stringify(value,...args);};
+  for(let i=0;i<5;i++)assert.equal(generationBaseIdentity(data),identity);
+ }finally{JSON.stringify=stringify;}
+ assert.equal(serialized,0);
+ assert.throws(()=>{data.champions[0].name='unsafe';},TypeError);
+ assert.throws(()=>{data.champions=[];},TypeError);
+ assert.throws(()=>{data.augmentError='unexpected';},TypeError);
+ assert.deepEqual(Object.keys(pureGameSnapshot(data)).sort(),Object.keys(pureGameSnapshot(structuredClone(data))).sort());
+ data.imageOverrides={};data.catalog={};assert.equal(generationBaseIdentity(data),identity);
+ const changed=structuredClone(data);changed.champions[0].name+=' amended';assert.notEqual(generationBaseIdentity(changed),identity);
+});

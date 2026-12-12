@@ -8,6 +8,6 @@ export function preselectionPicker({query='',filter='all',current=null,canCancel
    <div class="preselection-roles" role="group" aria-label="筛选英雄分路">${[['all','全部'],...ROLES.map(role=>[role.id,role.name])].map(([id,name])=>`<button type="button" class="chip ${filter===id?'active':''}" data-action="picker-role" data-role="${id}" aria-pressed="${filter===id}">${id==='all'?'':roleIcon(id)}<span>${name}</span></button>`).join('')}</div>
   </div>
   <div class="champ-grid" id="picker-grid">${tiles}</div>
-  <footer class="modal-footer preselection-footer"><div class="preselection-current">${current?`${portrait(current)}<span><b>${e(current.name)}</b><small>已预选</small></span>`:`<span>${e(hint)}</span>`}</div><div class="preselection-actions">${canCancel?button('pregame-clear','取消预选','','quiet small'):''}${button('close','取消','','small')}</div></footer>
+  <footer class="modal-footer preselection-footer"><div class="preselection-current">${current?`${portrait(current)}<span><b>${e(current.name)}</b><small>已预选 · ${e(hint)}</small></span>`:`<span>${e(hint)}</span>`}</div><div class="preselection-actions">${canCancel?button('pregame-clear','取消预选','','quiet small'):''}${button('close','取消','','small')}</div></footer>
  </section></div>`;
 }

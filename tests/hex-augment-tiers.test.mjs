@@ -83,6 +83,36 @@ test('hexAdaptiveCombos stays strictly current-patch by default and evaluateHexO
  assert.deepEqual(verdict.ownedAugments.map(a=>a.id),[1004]);
 });
 
+for(const mode of ['winrate','popularity'])test('RB-03 low-sample and missing statistics cannot break equal unreviewed synergies in '+mode,()=>{
+ const Braum={...data.hexBuilds.Braum};
+ if(mode==='popularity')delete Braum.augmentStats;
+ const input={data:{...data,hexBuilds:{Braum}},hero:'Braum',owned:[1047],offers:[1328,1077,1036]};
+ assert.equal(hexHeroAugmentTiers(input).mode,mode);
+ const result=evaluateHexOffers(input);
+ const [tiny,missing,unrelated]=result.cards;
+ assert.equal(tiny.games,24);
+ if(mode==='winrate')assert.ok(tiny.delta<0);
+ else assert.equal(tiny.delta,null);
+ assert.equal(missing.games,0);
+ assert.equal(missing.delta,null);
+ assert.equal(tiny.synergies.length,1);
+ assert.equal(missing.synergies.length,1);
+ assert.equal(unrelated.supported,false);
+ assert.equal(result.bestId,null);
+ assert.equal(tiny.rankingScore,missing.rankingScore);
+ assert.equal(tiny.rankingScore,unrelated.rankingScore);
+ assert.equal(tiny.supported,false);
+ assert.equal(missing.supported,false);
+});
+
+// Exercise the existing narrow effect review on its own patch. Neither a
+// version change nor an edited trigger should inherit this evidence.
+const reviewed={...game,patch:'16.21',version:'16.21.1',augmentVersion:'16.21.1',hexBuilds:{},sources:{
+ items:'https://ddragon.leagueoflegends.com/cdn/16.21.1/data/zh_CN/item.json',
+ augments:'https://raw.communitydragon.org/16.21/plugins/rcp-be-lol-game-data/global/zh_cn/v1/augment-lists.json',
+ augmentDescriptions:'https://raw.communitydragon.org/16.21/game/maps/modespecificdata/kiwi.bin.json',
+}};
+
 test('partial offers keep card facts while deferring first choice and reroll',()=>{
  const one=evaluateHexOffers({data,hero:'Ahri',offers:[1156,'1156']});
  assert.equal(one.incompleteOffers,true);
@@ -104,6 +134,92 @@ test('partial offers keep card facts while deferring first choice and reroll',()
  assert.equal(complete.incompleteOffers,false);
  assert.ok(complete.bestId);
  assert.deepEqual(complete.cards.filter(card=>card.recommended).map(card=>card.id),[complete.bestId]);
+});
+
+test('RB-03 rejects all orderings of equal unsupported offers and preserves a clear mechanical lead',()=>{
+ const options=[1005,1013,1020];
+ for(const a of options)for(const b of options.filter(id=>id!==a)){
+  const c=options.find(id=>id!==a&&id!==b);
+  const verdict=evaluateHexOffers({data,hero:'Ahri',offers:[a,b,c]});
+  assert.equal(verdict.bestId,null);
+  assert.ok(verdict.cards.every(card=>!card.recommended));
+ }
+ const linkInput={hero:'Ahri',owned:[1029],offers:[1005,1058,1020]};
+ const linked=evaluateHexOffers({data:reviewed,...linkInput});
+ assert.equal(linked.bestId,1058);
+ assert.equal(linked.cards.find(card=>card.id===1058).games,0);
+ assert.match(linked.cards.find(card=>card.id===1058).synergies[0],/联动已选/u);
+ assert.equal(evaluateHexOffers({data:{...game,hexBuilds:{}},...linkInput}).bestId,null);
+ for(const id of [1058,1029]){
+  const changed={...reviewed,augments:reviewed.augments.map(a=>a.id===id?{...a,description:'变化后的触发条件'}:a)};
+  assert.equal(evaluateHexOffers({data:changed,...linkInput}).bestId,null);
+ }
+ const equal=evaluateHexOffers({data:reviewed,hero:'Ahri',owned:[1047],offers:[1328,1077,1036]});
+ assert.equal(equal.bestId,null);
+ assert.ok(equal.cards[0].rankingScore>equal.cards[2].rankingScore);
+ assert.equal(equal.cards[0].rankingScore,equal.cards[1].rankingScore);
+});
+
+test('Camille decisions are permutation invariant and historical counts never justify a reroll',()=>{
+ for(const [options,expected] of [[[1005,1029,1047],null],[[1326,1358,2091],null],[[1326,1358,3086],3086],[[2091,1358,3086],3086]]){
+  let count=0;
+  for(const a of options)for(const b of options.filter(id=>id!==a)){
+   const offers=[a,b,options.find(id=>id!==a&&id!==b)];
+   const verdict=evaluateHexOffers({data,hero:'Camille',offers});
+   assert.equal(verdict.bestId,expected);
+   assert.deepEqual(verdict.cards.filter(c=>c.recommended).map(c=>c.id),expected?[expected]:[]);
+   assert.equal(verdict.rerollSuggested,false);
+   assert.doesNotMatch(JSON.stringify(verdict),/upgradeChance|evDelta|effectiveRound|shouldReroll|rerollAdvice|改善概率|建议刷新|建议重随/u);
+   if(options[0]===1005){
+    assert.equal(verdict.comparison,null);
+    assert.equal(verdict.summary,'当前证据不足，暂无法区分优先级');
+   }else{
+    assert.ok(verdict.comparison.comparedCount>0);
+    assert.equal(verdict.comparison.round,null);
+    if(expected)assert.equal(verdict.cards.find(c=>c.id===expected).tier,'B');
+    else assert.match(verdict.summary,/历史表现均偏弱/u);
+   }
+   count++;
+  }
+  assert.equal(count,6);
+ }
+ const conflict=evaluateHexOffers({data,hero:'Camille',offers:[1349,1413,2134],owned:[1004]});
+ assert.equal(conflict.rerollSuggested,true);
+ assert.equal(conflict.bestId,null);
+ assert.equal(conflict.comparison,null);
+});
+
+test('incomplete, repeated, unknown or non-statistical offers cannot win by default',()=>{
+ const hero='Camille';
+ for(const offers of [[],[3086],[3086,1326],[3086,1326,1326],[3086,1326,1358,1326],[3086,1326,99999]]){
+  const verdict=evaluateHexOffers({data,hero,offers});
+  assert.equal(verdict.incompleteOffers,true);
+  assert.equal(verdict.bestId,null);
+  assert.equal(verdict.rerollSuggested,false);
+  assert.equal(verdict.comparison,null);
+  assert.ok(verdict.cards.every(c=>!c.recommended));
+ }
+ const original=data.hexBuilds[hero],offers=[1005,1029,1047],owned=[1058];
+ const decide=ref=>evaluateHexOffers({data:{...data,hexBuilds:{Camille:ref}},hero,offers,owned});
+ const featured={...original,augmentIds:[1029]};
+ assert.equal(decide(featured).bestId,null);
+ assert.equal(decide({...featured,augmentStats:undefined}).bestId,null);
+ const pair={a:1029,b:1058,winRate:57,delta:5,pickRate:.8};
+ const measured={...featured,augmentStats:{...featured.augmentStats,combos:[pair]}};
+ assert.equal(decide(measured).bestId,1029);
+ assert.equal(decide({...measured,augmentStats:{...measured.augmentStats,patch:'16.20'}}).bestId,null);
+ assert.equal(decide({...measured,sourceUrl:'invalid'}).bestId,null);
+ const statistic={id:1029,games:40,winRate:99,baselineWinRate:50,withheld:false,pickRate:4,rarity:'Gold'};
+ const tied=offers.map(id=>({...statistic,id,games:200,winRate:50}));
+ const equal=decide({...featured,augmentStats:{...featured.augmentStats,rows:tied,combos:[]}});
+ assert.ok(equal.cards.every(card=>card.supported));
+ assert.equal(equal.bestId,null,'a catalogue badge cannot decide a statistical tie');
+ for(const [change,expected] of [[{},1029],[{games:39},null],[{withheld:true},null],[{games:0,winRate:null,baselineWinRate:null},null]]){
+  const rows=[...featured.augmentStats.rows.filter(row=>row.id!==1029),{...statistic,...change}];
+  const verdict=decide({...featured,augmentStats:{...featured.augmentStats,rows,combos:[]}});
+  assert.equal(verdict.cards.find(card=>card.id===1029).games,change.games??40);
+  assert.equal(verdict.bestId,expected);
+ }
 });
 
 const radarPlay={

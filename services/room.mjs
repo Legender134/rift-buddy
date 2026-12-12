@@ -84,6 +84,43 @@ function publicRelayRecords(addresses){
  return records.every(Boolean)?records:null;
 }
 
+// Listen for announcements without joining or creating a room.
+export function scanRooms({timeoutMs=2500,port:listenPort=DISCOVERY_PORT,excludeRoom=null}={}){
+ return new Promise(resolve=>{
+  const found=new Map();
+  const socket=dgram.createSocket({type:'udp4',reuseAddr:true});
+  let done=false;
+  const finish=()=>{
+   if(done)return;
+   done=true;
+   clearTimeout(timer);
+   try{socket.close();}catch{}
+   resolve([...found.values()]);
+  };
+  const timer=setTimeout(finish,timeoutMs);
+  timer.unref?.();
+  socket.on('message',(msg,rinfo)=>{
+   const info=decodeDiscovery(msg.toString('utf8'));
+   if(!info||info.room===excludeRoom||found.size>=64)return;
+   found.set(info.room,{room:info.room,port:info.port,host:rinfo.address});
+  });
+  socket.on('error',finish);
+  try{
+   socket.bind(listenPort,()=>{
+    if(done)return;
+    let joined=false;
+    let interfaces=[];
+    try{interfaces=Object.values(os.networkInterfaces()).flat();}catch{}
+    for(const {family,internal,address} of interfaces){
+     if(family!=='IPv4'||internal)continue;
+     try{socket.addMembership(DISCOVERY_GROUP,address);joined=true;}catch{}
+    }
+    if(!joined)try{socket.addMembership(DISCOVERY_GROUP);}catch{}
+   });
+  }catch{finish();}
+ });
+}
+
 // One member as the UI sees it: online status plus the latest sanitized share.
 const memberView=({nick,memberId=null,share,packedStates})=>({nick,...(memberId?{memberId}:{}),online:true,share:share||null,packedStates:packedStates===true});
 const needsPacked=frame=>Buffer.byteLength(JSON.stringify(frame))+1>MAX_FRAME;
@@ -93,6 +130,7 @@ const send=(socket,frame)=>sendLine(socket,encodeFrame(frame));
 const frameBudget=()=>{let start=Date.now(),count=0;return n=>{const now=Date.now();if(now-start>=1000){start=now;count=0;}count+=n;return count<=60;};};
 
 export function createRoomService({nick='队友',onUpdate=()=>{},diagnostic=()=>{},now=Date.now,announceMs=ANNOUNCE_MS,handshakeTimeoutMs=HANDSHAKE_TIMEOUT_MS,listenHost='0.0.0.0',discovery=true,
+ allowChampionUsage=()=>true,
  webSocketFactory=openRelaySocket,resolveHost=lookupRelayHost,tlsConnect=tls.connect,relayPingMs=RELAY_PING_MS,relaySilenceMs=RELAY_SILENCE_MS,relayOpenTimeoutMs=RELAY_OPEN_TIMEOUT_MS,relayBackoffMs=1000,relayJoinAttempts=3,relayStableMs=RELAY_STABLE_MS}={}){
  const display=sanitizeNick(nick);
  if(!display)throw Error('昵称格式不正确');
@@ -118,12 +156,14 @@ export function createRoomService({nick='队友',onUpdate=()=>{},diagnostic=()=>
   // Relay link state: a relay room has no host, so the UI needs the transport
   // and the link to tell "connected" apart from "still trying".
   let transport=null,relayUrl=null,relayLink='idle',relaySocket=null,relayTimer=null,relayPinHash=null;
- let relayStopped=false,relayFailures=0,relayRenamed=false,relayActiveNick=nick,relaySettleFail=null,relayJoinWait=null,relaySession=0;
+ let relayStopped=false,relayFailures=0,relaySettleFail=null,relayJoinWait=null,relaySession=0;
  const activeRelaySession=session=>session===relaySession&&mode==='client'&&transport==='relay'&&!relayStopped;
+ const canShareUsage=()=>championUsage&&allowChampionUsage({memberId:ownMemberId,room});
+ const safeOwnShare=()=>ownShare?.championUsage&&!canShareUsage()?{...ownShare,championUsage:null}:ownShare;
 
  const emit=()=>{try{onUpdate(snapshot());}catch{}};
  function snapshot(){
-  const members=[{nick:transport==='relay'?relayActiveNick:nick,...(ownMemberId?{memberId:ownMemberId}:{}),online:true,share:ownShare,self:true,packedStates:true}];
+  const members=[{nick,...(ownMemberId?{memberId:ownMemberId}:{}),online:true,share:safeOwnShare(),self:true,packedStates:true}];
   for(const g of guests.values())members.push({...memberView(g),self:false});
   return {mode,transport,link:relayLink,ballots,multiVotes,adoptions,packedStates,championUsage,...(warning?{warning}:{}),room,pin:mode==='host'?pin:null,host:mode==='host'?null:upstream?.host||null,port,relayUrl,members};
  }
@@ -144,7 +184,7 @@ export function createRoomService({nick='队友',onUpdate=()=>{},diagnostic=()=>
     const socket=relaySocket;relaySocket=null;
     stopSocketTimers(socket);
     if(graceful&&socket.readyState===1){
-     try{socket.send(encodeFrame({kind:'leave',v:ROOM_PROTOCOL,from:relayActiveNick,...(ownMemberId?{memberId:ownMemberId}:{})}).slice(0,-1));socket.close(1000,'主动离开');}catch{}
+     try{socket.send(encodeFrame({kind:'leave',v:ROOM_PROTOCOL,from:nick,...(ownMemberId?{memberId:ownMemberId}:{})}).slice(0,-1));socket.close(1000,'主动离开');}catch{}
     }else try{socket.close();}catch{}
    }
   if(upstream){
@@ -157,7 +197,7 @@ export function createRoomService({nick='队友',onUpdate=()=>{},diagnostic=()=>
    }else try{socket.destroy();}catch{}
    upstream=null;
   }
-  guests.clear();ownShare=null;ownMemberId=null;ballots=false;multiVotes=false;adoptions=false;packedStates=false;championUsage=false;warning='';room=null;pin=null;port=null;mode='idle';transport=null;relayUrl=null;relayLink='idle';relayPinHash=null;relayActiveNick=nick;relayRenamed=false;relayFailures=0;relayStopped=false;
+  guests.clear();ownShare=null;ownMemberId=null;ballots=false;multiVotes=false;adoptions=false;packedStates=false;championUsage=false;warning='';room=null;pin=null;port=null;mode='idle';transport=null;relayUrl=null;relayLink='idle';relayPinHash=null;relayFailures=0;relayStopped=false;
  }
 
  function broadcast(frame,except,encodedLine){
@@ -209,7 +249,8 @@ export function createRoomService({nick='队友',onUpdate=()=>{},diagnostic=()=>
      clearTimeout(handshakeTimer);failures.delete(remote);
      waiting.delete(socket);
      const large=(share,from=nick,memberId=ownMemberId)=>share&&needsPacked({kind:'state',v:ROOM_PROTOCOL,from,...(memberId?{memberId}:{}),...shareBody(share)});
-     if(handshake.packedStates!==PACKED_STATES_VERSION&&(large(ownShare,nick,ownMemberId)||[...guests.values()].some(g=>large(g.share,g.nick,g.memberId)))){dead=true;socket.end();return;}
+     const currentOwnShare=safeOwnShare();
+     if(handshake.packedStates!==PACKED_STATES_VERSION&&(large(currentOwnShare,nick,ownMemberId)||[...guests.values()].some(g=>large(g.share,g.nick,g.memberId)))){dead=true;socket.end();return;}
      hello=handshake;
      guests.set(socket,{nick:handshake.nick,memberId:handshake.memberId||null,share:null,packedStates:handshake.packedStates===PACKED_STATES_VERSION});
      const memberList=[{nick,...(ownMemberId?{memberId:ownMemberId}:{}),packedStates:PACKED_STATES_VERSION},...[...guests.values()].map(g=>({nick:g.nick,...(g.memberId?{memberId:g.memberId}:{}),...(g.packedStates?{packedStates:PACKED_STATES_VERSION}:{})}))];
@@ -217,7 +258,7 @@ export function createRoomService({nick='队友',onUpdate=()=>{},diagnostic=()=>
      // Catch the newcomer up with the current table, then send the host's own
      // share. Writers only ever receive frames from other members.
      for(const g of guests.values())if(g.share)send(socket,{kind:'state',v:ROOM_PROTOCOL,from:g.nick,...(g.memberId?{memberId:g.memberId}:{}),...shareBody(g.share)});
-     send(socket,{kind:'state',v:ROOM_PROTOCOL,from:nick,...(ownMemberId?{memberId:ownMemberId}:{}),...(ownShare?shareBody(ownShare):{lineup:[],pick:null,at:now()})});
+     send(socket,{kind:'state',v:ROOM_PROTOCOL,from:nick,...(ownMemberId?{memberId:ownMemberId}:{}),...(currentOwnShare?shareBody(currentOwnShare):{lineup:[],pick:null,at:now()})});
      broadcast({kind:'join',v:ROOM_PROTOCOL,from:hello.nick,...(hello.memberId?{memberId:hello.memberId}:{}),...(hello.packedStates===PACKED_STATES_VERSION?{packedStates:PACKED_STATES_VERSION}:{})},socket);
      emit();
      continue;
@@ -354,8 +395,7 @@ export function createRoomService({nick='队友',onUpdate=()=>{},diagnostic=()=>
      }
      const share=sanitizeShare(frame);
      if(share){
-      if(share.from===nick){if(!ownMemberId||!share.memberId||share.memberId===ownMemberId)ownShare=shareBody(share);}
-      else if(guests.has('nick:'+share.from)){
+      if(share.from!==nick&&guests.has('nick:'+share.from)){
        const g=guests.get('nick:'+share.from);
        if(!g.memberId||!share.memberId||share.memberId===g.memberId)guests.set('nick:'+share.from,{...g,nick:share.from,share:shareBody(share)});
       }
@@ -402,12 +442,11 @@ export function createRoomService({nick='队友',onUpdate=()=>{},diagnostic=()=>
  // and every attempt is a billable request against the relay owner.
  function relayRefusal(message){const error=Error(message);error.final=true;return error;}
 
- // Every frame this client publishes is stamped with the nick the relay
- // actually registered. Renaming on a reconnect without following it through
- // here would make the relay silently drop our own share.
+ // Recheck sharing eligibility before forwarding the cached table state.
  function relayAnnounce(){
-  if(!ownShare||!relayActiveNick)return;
-  relaySend({kind:'state',v:ROOM_PROTOCOL,from:relayActiveNick,...(ownMemberId?{memberId:ownMemberId}:{}),...shareBody(ownShare)});
+  const share=safeOwnShare();
+  if(!share)return;
+  relaySend({kind:'state',v:ROOM_PROTOCOL,from:nick,...(ownMemberId?{memberId:ownMemberId}:{}),...shareBody(share)});
  }
 
  // Liveness is evidence of *inbound* traffic only. Arming this from a sent ping
@@ -421,16 +460,6 @@ export function createRoomService({nick='队友',onUpdate=()=>{},diagnostic=()=>
    if(activeRelaySession(session)&&relaySocket===deadline.socket)retireSocket(deadline.socket);
   },relaySilenceMs);
   if(deadline.timer.unref)deadline.timer.unref();
- }
-
- // The relay frees a nick only once the old socket's close event reaches it
- // (measured 0.3-20s on a lossy link), so a reconnect can still be refused
- // with 4003. Only then does the name change, and only once: a permanently
- // changing nick would break every frame this member publishes.
- function relayNickFor(renamed){
-  if(!renamed)return nick;
-  const suffix='2',base=nick.length+suffix.length>24?nick.slice(0,24-suffix.length):nick;
-  return base+suffix;
  }
 
  function relayStop(){
@@ -535,7 +564,7 @@ export function createRoomService({nick='队友',onUpdate=()=>{},diagnostic=()=>
   // link whose close never arrives would keep pinging and keep forgiving
   // the failure streak of the connection that replaced it.
   if(relaySocket){const previous=relaySocket;relaySocket=null;disposeSocket(previous);}
-  relayLink=relayFailures||relayRenamed?'reconnecting':'connecting';
+  relayLink=relayFailures?'reconnecting':'connecting';
   emit();
   if(!activeRelaySession(session))throw relayTransportError('已离开房间');
   const endpoint=relayEndpoint(relayUrl,room);
@@ -553,7 +582,7 @@ export function createRoomService({nick='队友',onUpdate=()=>{},diagnostic=()=>
   // replaced it.
   const timers={ping:null,silence:{socket,timer:null},welcome:null,stable:null};
   socket.relayTimers=timers; // so a replaced socket can be stopped, not just closed
-  let welcomed=false,settled=false,frames=RELAY_FRAME_BUDGET,frameAt=now(),renamed=relayRenamed;
+  let welcomed=false,settled=false,frames=RELAY_FRAME_BUDGET,frameAt=now();
   // One attempt is charged to the breaker exactly once, whichever path gets
   // there first: the welcome deadline marks it, the socket close charges it,
   // and a rejection nobody is waiting on is charged by the retry loop.
@@ -593,7 +622,7 @@ export function createRoomService({nick='队友',onUpdate=()=>{},diagnostic=()=>
   socket.onopen=()=>{
    if(!activeSocket())return;
    armWelcome();
-   const hello=relayHello(room,relayPinHash,relayNickFor(renamed),{memberId:ownMemberId});
+   const hello=relayHello(room,relayPinHash,nick,{memberId:ownMemberId});
    if(!hello||!relaySend(hello)){settleFail(relayRefusal('中继握手格式不正确'));disposeSocket(socket);return;}
    // The ping is byte-matched and auto-answered by the relay, so liveness costs
    // nothing even while the room sleeps. One goes out right away so a link that
@@ -625,9 +654,10 @@ export function createRoomService({nick='队友',onUpdate=()=>{},diagnostic=()=>
    if(!welcomed){
     const welcome=validateWelcome(frame);
     if(!welcome||welcome.room!==room)return;
-    if(welcome.members.filter(name=>name!==relayNickFor(renamed)).length>=MAX_RELAY_MEMBERS){settleFail(relayRefusal('中继成员数量超限'));disposeSocket(socket);return;}
+    if(welcome.members.filter(name=>name!==nick).length>=MAX_RELAY_MEMBERS){settleFail(relayRefusal('中继成员数量超限'));disposeSocket(socket);return;}
     if(welcome.championUsage!==CHAMPION_USAGE_VERSION&&ownShare?.championUsage!==undefined){const {championUsage:old,...share}=ownShare;ownShare=share;}
-    if(ownShare&&(welcome.packedStates!==PACKED_STATES_VERSION||welcome.members.some(name=>name!==relayNickFor(renamed)&&!welcome.packedMembers?.includes(name)))&&needsPacked({kind:'state',v:ROOM_PROTOCOL,from:relayNickFor(renamed),...(ownMemberId?{memberId:ownMemberId}:{}),...shareBody(ownShare)})){packedStates=false;settleFail(relayRefusal('中继或队友版本不支持已保存的完整方案，请更新助手与中继后重新连接'));disposeSocket(socket);return;}
+    const currentOwnShare=safeOwnShare();
+    if(currentOwnShare&&(welcome.packedStates!==PACKED_STATES_VERSION||welcome.members.some(name=>name!==nick&&!welcome.packedMembers?.includes(name)))&&needsPacked({kind:'state',v:ROOM_PROTOCOL,from:nick,...(ownMemberId?{memberId:ownMemberId}:{}),...shareBody(currentOwnShare)})){packedStates=false;settleFail(relayRefusal('中继或队友版本不支持已保存的完整方案，请更新助手与中继后重新连接'));disposeSocket(socket);return;}
     if(ownShare&&ballotVotes(ownShare.ballot).length>1&&welcome.multiVotes!==1){multiVotes=false;settleFail(relayRefusal('中继版本不支持已保存的多选投票，请更新中继后重新连接'));disposeSocket(socket);return;}
     welcomed=true;ballots=welcome.ballots===1;multiVotes=welcome.multiVotes===1;adoptions=welcome.adoptions===1;packedStates=welcome.packedStates===PACKED_STATES_VERSION;championUsage=welcome.championUsage===CHAMPION_USAGE_VERSION;
     settleOk();
@@ -635,9 +665,9 @@ export function createRoomService({nick='队友',onUpdate=()=>{},diagnostic=()=>
     // Forgive the streak only once this link has actually held for a while.
     timers.stable=setTimeout(()=>{if(activeSocket())relayFailures=0;},relayStableMs);
     if(timers.stable.unref)timers.stable.unref();
-    relayLink='connected';relayActiveNick=relayNickFor(renamed);
+    relayLink='connected';
     // welcome.members is a list of sanitized display names, not objects.
-    for(const name of welcome.members)if(name!==relayActiveNick&&guests.size<MAX_RELAY_MEMBERS-1&&!guests.has('nick:'+name)){
+    for(const name of welcome.members)if(name!==nick&&guests.size<MAX_RELAY_MEMBERS-1&&!guests.has('nick:'+name)){
      const mId=welcome.memberIds&&Object.hasOwn(welcome.memberIds,name)?welcome.memberIds[name]:null;
      guests.set('nick:'+name,{nick:name,memberId:mId||null,share:null,packedStates:welcome.packedMembers?.includes(name)===true});
     }
@@ -647,7 +677,7 @@ export function createRoomService({nick='队友',onUpdate=()=>{},diagnostic=()=>
    }
    const share=sanitizeShare(frame);
    if(share){
-    if(share.from!==relayActiveNick&&guests.has('nick:'+share.from)){
+    if(share.from!==nick&&guests.has('nick:'+share.from)){
      const g=guests.get('nick:'+share.from);
      if(!g.memberId||!share.memberId||share.memberId===g.memberId)guests.set('nick:'+share.from,{...g,nick:share.from,share:shareBody(share)});
     }
@@ -657,7 +687,7 @@ export function createRoomService({nick='队友',onUpdate=()=>{},diagnostic=()=>
    // Only a newcomer makes the table stale. Re-announcing on every share would
    // be an echo: each answer is itself a share the peer answers in turn.
    const join=validateJoin(frame);
-   if(join&&join.from!==relayActiveNick){
+   if(join&&join.from!==nick){
     if(!guests.has('nick:'+join.from)&&guests.size>=MAX_RELAY_MEMBERS-1){retireSocket(socket,4004,'房间已满');return;}
     if(!guests.has('nick:'+join.from))guests.set('nick:'+join.from,{nick:join.from,memberId:join.memberId||null,share:null,packedStates:join.packedStates===PACKED_STATES_VERSION});
     relayAnnounce();
@@ -680,24 +710,9 @@ export function createRoomService({nick='队友',onUpdate=()=>{},diagnostic=()=>
    const code=event?.code;
    if(welcomed&&code===4010){warning=relayCloseReason(code);relayStopped=true;relayLink='failed';guests.clear();emit();diagnostic(warning);return;}
    if(!welcomed){
-    // A duplicate nick on a reconnect is the one refusal a retry can clear:
-    // our own stale connection may not have been released yet. On the very
-    // first handshake nobody is waiting, and renaming under the player would
-    // hide the real problem — so it is reported instead.
-    // A refusal is a fact, not a hiccup: a wrong pin or a full room reads the
-    // same on the eighth attempt as on the first, and every attempt costs the
-    // relay owner a request. 4003 alone earns one more try, because our own
-    // stale connection may not have been released yet.
+    // A stale socket can still be holding this membership. Retry 4003 within
+    // the normal backoff, with the same anonymous name and memberId.
     if(code&&code!==4003&&relayCloseReason(code)){settleFail(relayRefusal(relayCloseReason(code)));return;}
-    if(code===4003&&!initial){
-     // Nobody awaits this promise any more, so it cannot carry the news: the
-     // nick still being held is a fact the player has to be told about.
-     charge();
-     if(!renamed){renamed=true;relayRenamed=true;ownMemberId=makeMemberId();relayRetry(relayBackoffMs,session);return;}
-     relayStopped=true;relayLink='failed';emit();
-     diagnostic('relay stopped: nickname still in use');
-     return;
-    }
     if(initial){settleFail(code&&relayCloseReason(code)?relayRefusal(relayCloseReason(code)):relayTransportError('未能连接中继：确认地址、网络与防火墙'));return;}
     // A link that dropped before the welcome is a transport problem, not a
     // refusal: feed it to the same backoff and breaker as any other drop, or
@@ -725,6 +740,26 @@ export function createRoomService({nick='队友',onUpdate=()=>{},diagnostic=()=>
   return handshake;
  }
 
+ // One explicit attempt on the retained target. Keep the failure streak until
+ // the usual stability timer confirms recovery. Never start a second retry loop.
+ async function retryCurrent(){
+  if(mode!=='client'||transport!=='relay'||!relayStopped||relayLink!=='failed'||!relayUrl||!relayPinHash||relayTimer)throw Error('当前房间无法重连');
+  const session=++relaySession;
+  relayStopped=false;warning='';
+  try{
+   await relayConnect({initial:true,session});
+   if(!activeRelaySession(session)||relayLink!=='connected')throw relayTransportError('房间连接已变化');
+   return snapshot();
+  }catch(error){
+   if(activeRelaySession(session)&&relayLink!=='connected'){
+    relayStop();relayLink='failed';
+    const socket=relaySocket;relaySocket=null;if(socket)disposeSocket(socket);
+    warning=error.message;emit();
+   }
+   throw error;
+  }
+ }
+
  async function relay({url:target,room:targetRoom,pin:targetPin}={}){
   if(mode!=='idle')throw Error('请先离开当前房间');
   const code=String(targetRoom??''),secret=String(targetPin??''),base=normalizeRelayUrl(target);
@@ -732,7 +767,7 @@ export function createRoomService({nick='队友',onUpdate=()=>{},diagnostic=()=>
   if(!validRoomCode(code))throw Error('房间码是 6 位数字');
   if(!validPin(secret))throw Error('口令是 6 位数字');
   mode='client';transport='relay';room=code;pin=secret;ownMemberId=makeMemberId();port=null;upstream=null;
-  relayUrl=base;relayLink='connecting';relayFailures=0;relayRenamed=false;relayStopped=false;relayActiveNick=nick;
+  relayUrl=base;relayLink='connecting';relayFailures=0;relayStopped=false;
   const session=++relaySession;
   const pinHash=await hashPin(secret);
   if(!activeRelaySession(session))throw relayTransportError('已离开房间');
@@ -763,26 +798,27 @@ export function createRoomService({nick='队友',onUpdate=()=>{},diagnostic=()=>
  }
 
  // --- shared ---------------------------------------------------------------
- function publish(share,{restoring=false}={}){
+ function publish(share){
   if(mode==='idle')throw Error('尚未创建或加入房间');
-  const clean=sanitizeShare({kind:'state',v:ROOM_PROTOCOL,from:nick,...(ownMemberId?{memberId:ownMemberId}:{}),lineup:share?.lineup||[],pick:share?.pick??null,at:share?.at||now(),...(share?.mode!==undefined?{mode:share.mode}:{}),...(share?.configurations!==undefined?{configurations:share.configurations}:{}),...(share?.strategy?{strategy:share.strategy}:{}),...(share?.ballot?{ballot:share.ballot}:{}),...(share?.intent?{intent:share.intent}:{}),...(championUsage&&share?.championUsage!==undefined?{championUsage:share.championUsage}:{})});
+  const clean=sanitizeShare({
+   kind:'state',v:ROOM_PROTOCOL,from:nick,...(ownMemberId?{memberId:ownMemberId}:{}),
+   lineup:share?.lineup||[],pick:share?.pick??null,at:share?.at||now(),
+   ...(share?.mode!==undefined?{mode:share.mode}:{}),
+   ...(share?.configurations!==undefined?{configurations:share.configurations}:{}),
+   ...(share?.strategy?{strategy:share.strategy}:{}),
+   ...(share?.ballot?{ballot:share.ballot}:{}),
+   ...(share?.intent?{intent:share.intent}:{}),
+   ...(championUsage&&share?.championUsage!==undefined?{championUsage:canShareUsage()?share.championUsage:null}:{}),
+  });
   const encoded=clean?encodeFrame(clean):null;
   if(!encoded)throw Error('分享内容格式不正确或过大');
-  if(ballotVotes(clean.ballot).length>1&&!multiVotes){
-   // A nickname upgrade creates a fresh service. If its relay has regressed,
-   // preserve the restored local set and show failure instead of an empty room.
-   if(restoring&&transport==='relay'){
-    ownShare=shareBody(clean);warning='中继版本不支持已保存的多选投票，已保留在本机；请更新中继后重新连接';
-    relayStop();relayLink='failed';const socket=relaySocket;relaySocket=null;if(socket)disposeSocket(socket);guests.clear();emit();
-   }
-   throw Error('当前中继或房主版本只支持单选投票，请更新后重新连接');
-  }
+  if(ballotVotes(clean.ballot).length>1&&!multiVotes)throw Error('当前中继或房主版本只支持单选投票，请更新后重新连接');
   if(!packedStates&&Buffer.byteLength(JSON.stringify(clean))+1>MAX_FRAME)throw Error('当前房间版本不支持完整五人方案，请更新中继或房主后重新连接');
   if(needsPacked(clean)&&[...guests.values()].some(g=>!g.packedStates))throw Error('有队友版本较旧，完整多人方案需要队友更新助手后再同步');
   if(mode==='host')broadcast(clean,undefined,encoded);
   else if(transport==='relay'){
    if(relayLink==='failed')throw Error('中继连接已失败，请重新加入');
-   if(relayLink==='connected'&&!relaySend({...clean,from:relayActiveNick}))throw Error('分享失败：中继连接不可用');
+   if(relayLink==='connected'&&!relaySend(clean))throw Error('分享失败：中继连接不可用');
   }
   else if(!upstream||!sendLine(upstream.socket,encoded))throw Error('分享失败：房间连接不可用');
   ownShare=shareBody(clean);
@@ -817,45 +853,12 @@ export function createRoomService({nick='队友',onUpdate=()=>{},diagnostic=()=>
   teardown({graceful:mode==='client'});emit();
  }
 
- // Listen for announcements for a short window; returns discovered rooms by code.
- function scan({timeoutMs=2500,port:listenPort=DISCOVERY_PORT}={}){
-  return new Promise(resolve=>{
-   const found=new Map();
-   const socket=dgram.createSocket({type:'udp4',reuseAddr:true});
-   let done=false;
-   const finish=()=>{
-    if(done)return;
-    done=true;
-    clearTimeout(timer);
-    try{socket.close();}catch{}
-    resolve([...found.values()]);
-   };
-   const timer=setTimeout(finish,timeoutMs);
-   timer.unref?.();
-   socket.on('message',(msg,rinfo)=>{
-    const info=decodeDiscovery(msg.toString('utf8'));
-    if(!info||info.room===room||found.size>=64)return;
-    found.set(info.room,{room:info.room,port:info.port,host:rinfo.address});
-   });
-   socket.on('error',finish);
-   try{
-    socket.bind(listenPort,()=>{
-     if(done)return;
-     let joined=false;
-     let interfaces=[];
-     try{interfaces=Object.values(os.networkInterfaces()).flat();}catch{}
-     for(const {family,internal,address} of interfaces){
-      if(family!=='IPv4'||internal)continue;
-      try{socket.addMembership(DISCOVERY_GROUP,address);joined=true;}catch{}
-     }
-     if(!joined)try{socket.addMembership(DISCOVERY_GROUP);}catch{}
-    });
-   }catch{finish();}
-  });
+ function scan(options){
+  return scanRooms({...options,excludeRoom:room});
  }
 
  return {
-  host,join,relay,leave,publish,clearBallot,clearChampionUsage,scan,snapshot,
+  host,join,relay,retryCurrent,leave,publish,clearBallot,clearChampionUsage,scan,snapshot,
   dispose(){teardown();},
   get state(){return snapshot();},
  };

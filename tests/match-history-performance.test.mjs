@@ -253,19 +253,29 @@ test('the background scan waits for a running foreground read instead of sharing
 
 test('a stalled foreground read cannot hold the background scan forever',async()=>{
  let calls=0;
- const f=service({backend:async()=>{
+ const entered=Promise.withResolvers(),release=Promise.withResolvers();
+ const resultPage={games:Array.from({length:20},(_,i)=>({json:{...raw,gameId:i+1}}))};
+ const f=service({operationDeadlineMs:4000,backend:async()=>{
   calls++;
-  if(calls===1)return new Promise(()=>{});
-  return {games:Array.from({length:20},(_,i)=>({json:{...raw,gameId:i+1}}))};
+  if(calls===1){entered.resolve();await release.promise;}
+  return resultPage;
  }});
- f.service.execute('page',{source:'sgp'});
- await new Promise(r=>setTimeout(r,20));
- const started=Date.now();
- const result=await f.service.execute('own-summary-page',{source:'sgp'});
- const waited=Date.now()-started;
- assert.equal(result.scanned,20);
- assert.ok(waited>=2000,'the scan waited for the foreground read');
- assert.ok(waited<8000,'the wait stays bounded');
+ const foreground=f.service.execute('page',{source:'sgp'});
+ const timedOut=assert.rejects(foreground,/战绩查询超时/);
+ const keepAlive=setTimeout(()=>{},8000);
+ try{
+  await entered.promise;
+  const started=performance.now();
+  const result=await f.service.execute('own-summary-page',{source:'sgp'});
+  const waited=performance.now()-started;
+  assert.equal(result.scanned,20);
+  assert.ok(waited>=2000,'the scan waited for the foreground read');
+  assert.ok(waited<8000,'the wait stays bounded');
+  await timedOut;
+ }finally{
+  clearTimeout(keepAlive);release.resolve();
+  await timedOut;
+ }
 });
 
 // Process discovery spawns PowerShell (about 0.6 s); a reachable client keeps its connection.
@@ -322,4 +332,46 @@ test('an ongoing-game sample receives a compact timeline and leaves the shared c
  assert.deepEqual(sample.timeline,compactAkariTimeline(full.timeline));
  assert.equal(details,2,'the compact read was not cached in place of the full timeline');
  await f.service.execute('timeline',{handle:page.handle,id});assert.equal(details,2,'the full timeline is cached for the history page');
+});
+
+test('a timed-out low-priority 24-game page starts no more details and cannot commit the first eight',async()=>{
+ const started=Promise.withResolvers(),release=Promise.withResolvers(),routes=[],signals=[];
+ const rows=Array.from({length:24},(_,i)=>({...raw,gameId:100+i}));
+ let hold=true;
+ const f=service({operationDeadlineMs:80,request:async(_auth,route,_method,_body,options)=>{
+  if(route.includes('current-summoner'))return own;
+  if(route.includes('/matches'))return {games:{games:rows}};
+  if(route.includes('/games/')){
+   routes.push(route);signals.push(options?.signal);
+   if(routes.length===8)started.resolve();
+   if(hold)await release.promise;
+   return rows.find(game=>route.endsWith('/'+game.gameId));
+  }
+  throw Error('unexpected fixture request');
+ }});
+ const pending=f.service.execute('page',{source:'lcu',count:24,background:true});
+ const keepAlive=setTimeout(()=>{},3000);
+ try{
+  await started.promise;await assert.rejects(pending,/战绩查询超时/);assert.equal(routes.length,8);
+  hold=false;release.resolve();await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(routes.length,8,'zero detail requests after the deadline');
+  assert.ok(signals.every(signal=>signal?.aborted));
+  await f.service.execute('page',{source:'lcu',count:24});
+  assert.equal(routes.length,32,'late results did not enter the completed-game cache');
+ }finally{clearTimeout(keepAlive);release.resolve();}
+});
+test('late source rejection cannot cause fallback or a spurious source cooldown',async()=>{
+ const response=Promise.withResolvers(),entered=Promise.withResolvers();
+ let calls=0;
+ const f=service({operationDeadlineMs:80,local:async()=>{
+  if(++calls===1){entered.resolve();return response.promise;}
+  return {body:localBody};
+ }});
+ const keepAlive=setTimeout(()=>{},2000);
+ try{
+  const page=f.service.execute('page',{source:'auto'});await entered.promise;
+  await assert.rejects(page,/超时/);response.reject(Object.assign(Error('unavailable'),{status:503}));
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(f.calls.backend,0);assert.equal((await f.service.execute('page')).source,'lcu');
+ }finally{clearTimeout(keepAlive);}
 });

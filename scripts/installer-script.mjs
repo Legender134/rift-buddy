@@ -5,20 +5,21 @@ export function checksumRecord({version,sha256}){
  if(!/^[0-9a-f]{64}$/.test(sha256||''))throw Error('安装包校验值格式不正确');
  return `${sha256}  RiftBuddy-${version}-Setup.exe\n`;
 }
-export function installerScript({version,directory,output,icon,files,obsoleteLocales=[],lifecycle=path.resolve('scripts/installer-lifecycle.ps1'),baseManifest='',blockPatch='',payloadFiles=files,registryId='RiftBuddy',shortcutName='开黑搭子',diagnosticFile=''}){
+export function installerScript({version,directory,output,icon,files,obsoleteLocales=[],lifecycle=path.resolve('scripts/installer-lifecycle.ps1'),baseManifest='',blockPatch='',payloadFiles=files,registryId='RiftBuddy',shortcutName='开黑搭子',diagnosticFile='',transactionStateRoot=''}){
  if(!/^\d+\.\d+\.\d+$/.test(version)||version.trim()!==version||!files.length)throw Error('安装包版本或文件清单不完整');
  if(files.some(file=>path.win32.isAbsolute(file)||/^[A-Za-z]:/.test(file)||file.split(/[\\/]/).some(p=>p==='..'||!p)||/[\r\n]/.test(file)))throw Error('安装包清单包含不合法路径');
  if(!Array.isArray(payloadFiles)||payloadFiles.some(file=>!files.includes(file)))throw Error('增量文件必须属于完整安装清单');
  if(blockPatch&&!baseManifest)throw Error('数据块增量必须有已验证的安装基线');
  if(!/^[A-Za-z0-9-]{1,80}$/.test(registryId)||!shortcutName||/[\\/:*?"<>|\r\n$]/.test(shortcutName))throw Error('安装集成标识不正确');
  if(!Array.isArray(obsoleteLocales)||obsoleteLocales.length>200||obsoleteLocales.some(name=>typeof name!=='string'||!/^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,4})?\.pak$/.test(name)||['en-US.pak','zh-CN.pak','zh-TW.pak'].includes(name)||files.some(file=>file.replaceAll('\\','/')==='locales/'+name)))throw Error('旧语言资源清单不正确');
- const removeLocales=obsoleteLocales.map(name=>`  Delete "$INSTDIR\\locales\\${name}"`).join('\n');
+ if(transactionStateRoot&&(!/^RiftBuddy-Fixture-[a-f0-9]{10}$/.test(registryId)||!path.win32.isAbsolute(transactionStateRoot)||/["'\r\n]/.test(transactionStateRoot)))throw Error('安装事务测试目录不合法');
  const relative=files.map(f=>f.replaceAll('/','\\')),folders=new Set();
  for(const file of relative){let dir=path.win32.dirname(file);while(dir!=='.'){folders.add(dir);const next=path.win32.dirname(dir);if(next===dir)break;dir=next;}}
  const removeFiles=relative.map(file=>`  Delete "$INSTDIR\\${String(file).replaceAll('$','$$').replaceAll('"','$\\"')}"`).join('\n');
  const removeFolders=[...folders].sort((a,b)=>b.split('\\').length-a.split('\\').length||b.length-a.length).map(dir=>`  RMDir "$INSTDIR\\${dir.replaceAll('$','$$').replaceAll('"','$\\"')}"`).join('\n');
  const stageFiles=baseManifest?payloadFiles.map(file=>`  SetOutPath "$PLUGINSDIR\\new\\${path.win32.dirname(file.replaceAll('/','\\')).replaceAll('$','$$')}"\n  File ${quote(path.join(directory,file))}`).join('\n'):`  File /r ${quote(path.join(directory,'*.*'))}`;
  const ps='"$SYSDIR\\WindowsPowerShell\\v1.0\\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\\lifecycle.ps1"';
+ const stateArgument=transactionStateRoot?' -TransactionStateRoot '+quote(transactionStateRoot):'';
  return `# -*- coding: utf-8 -*-
 Unicode true
 !include "MUI2.nsh"
@@ -30,6 +31,9 @@ InstallDir "$LOCALAPPDATA\\Programs\\${registryId}"
 InstallDirRegKey HKCU "Software\\${registryId}" "InstallDir"
 RequestExecutionLevel user
 ${baseManifest?'SilentInstall silent\n':''}Var PreviousInstallDir
+Var InitialInstallDir
+Var ExplicitInstallDir
+Var StandaloneUninstall
 SetCompressor /SOLID lzma
 VIProductVersion "${version}.0"
 VIAddVersionKey /LANG=2052 "ProductName" "开黑搭子"
@@ -52,6 +56,15 @@ VIAddVersionKey /LANG=2052 "LegalCopyright" "Rift Buddy contributors"
 Function .onInit
   SetShellVarContext current
   SetRegView 32
+  StrCpy $InitialInstallDir $INSTDIR
+  StrCpy $ExplicitInstallDir ""
+  # NSIS strips /D= from $CMDLINE after applying it. Read the original
+  # command line so an explicit path equal to the initial value still counts.
+  System::Call 'kernel32::GetCommandLineW() w .r4'
+  ClearErrors
+  \${GetOptions} $4 "/D=" $5
+  IfErrors +2
+    StrCpy $ExplicitInstallDir "-ExplicitInstallDir"
   ReadRegStr $PreviousInstallDir HKCU "Software\\${registryId}" "InstallDir"
   \${If} $PreviousInstallDir == ""
     StrCpy $PreviousInstallDir $INSTDIR
@@ -66,15 +79,29 @@ Function un.onInit
   InitPluginsDir
   SetOutPath "$PLUGINSDIR"
   File /oname=lifecycle.ps1 ${quote(lifecycle)}
-  nsExec::ExecToStack /TIMEOUT=600000 '${ps} -RegistryId ${registryId} -InstallDir "$INSTDIR" -StopOnly'
+  nsExec::ExecToStack /TIMEOUT=600000 '${ps} -RegistryId ${registryId} -ShortcutName "${shortcutName}" -InstallDir "$INSTDIR" -UninstallGateFile "$PLUGINSDIR\\uninstall-gate.txt"${stateArgument}'
   Pop $0
   Pop $1
-  \${If} $0 != 0
-    SetErrorLevel 1
-    Abort
-  \${EndIf}
+  StrCmp $0 0 un_gate_read un_gate_rejected
+  un_gate_read:
+  ClearErrors
+  FileOpen $2 "$PLUGINSDIR\\uninstall-gate.txt" r
+  IfErrors un_gate_rejected
+  FileSeek $2 2 SET
+  FileReadUTF16LE $2 $1
+  FileClose $2
+  StrCpy $StandaloneUninstall "-StandaloneUninstall"
+  StrCmp $1 "controlled" 0 +2
+    StrCpy $StandaloneUninstall ""
+  Goto un_gate_done
+  un_gate_rejected:
+  SetErrorLevel 1
+  Abort
+  un_gate_done:
 FunctionEnd
 Section "开黑搭子" Main
+  StrCmp $INSTDIR $InitialInstallDir +2
+    StrCpy $ExplicitInstallDir "-ExplicitInstallDir"
   InitPluginsDir
   SetOutPath "$PLUGINSDIR\\new"
 ${stageFiles}
@@ -88,7 +115,7 @@ ${stageFiles}
   File /oname=lifecycle.ps1 ${quote(lifecycle)}
 ${baseManifest?`  File /oname=base-install.json ${quote(baseManifest)}`:''}
 ${blockPatch?`  File /oname=block-patch.json ${quote(blockPatch)}`:''}
-  nsExec::ExecToStack /TIMEOUT=600000 '${ps} -RegistryId ${registryId} -ShortcutName "${shortcutName}" -InstallDir "$INSTDIR" -PreviousInstallDir "$PreviousInstallDir" -StagedDir "$PLUGINSDIR\\new" -FailureFile "$PLUGINSDIR\\failure.txt"${baseManifest?' -BaseManifest "$PLUGINSDIR\\base-install.json" -RestartFile "$PLUGINSDIR\\restart-old.txt"':''}${blockPatch?' -BlockPatch "$PLUGINSDIR\\block-patch.json"':''}'
+  nsExec::ExecToStack /TIMEOUT=600000 '${ps} -RegistryId ${registryId} -ShortcutName "${shortcutName}" -InstallDir "$INSTDIR" -PreviousInstallDir "$PreviousInstallDir" -StagedDir "$PLUGINSDIR\\new" -FailureFile "$PLUGINSDIR\\failure.txt" -ResultFile "$PLUGINSDIR\\installed-dir.txt" $ExplicitInstallDir${baseManifest?' -BaseManifest "$PLUGINSDIR\\base-install.json" -RestartFile "$PLUGINSDIR\\restart-old.txt"':''}${blockPatch?' -BlockPatch "$PLUGINSDIR\\block-patch.json"':''}${stateArgument}'
   Pop $0
   Pop $1
   ClearErrors
@@ -117,19 +144,42 @@ ${diagnosticFile?`  FileOpen $2 ${quote(diagnosticFile)} w\n  FileWriteUTF16LE $
     \${GetOptions} $4 "/NOFAILUREUI" $5
     IfErrors 0 install_abort
     MessageBox MB_OK|MB_ICONSTOP "$1"
-    IfFileExists "$PLUGINSDIR\\restart-old.txt" 0 install_abort
+    ClearErrors
+    FileOpen $2 "$PLUGINSDIR\\restart-old.txt" r
+    IfErrors install_abort
+      FileSeek $2 2 SET
+      FileReadUTF16LE $2 $PreviousInstallDir
+      FileClose $2
       SetOutPath "$PreviousInstallDir"
       Exec '"$PreviousInstallDir\\开黑搭子.exe"'
   install_abort:
     SetErrorLevel 1
     Abort
   install_ready:
+  ClearErrors
+  FileOpen $2 "$PLUGINSDIR\\installed-dir.txt" r
+  IfErrors 0 +3
+    StrCpy $1 "安装程序未返回已验证的安装位置。"
+    Goto install_failed
+  FileSeek $2 2 SET
+  FileReadUTF16LE $2 $INSTDIR
+  FileClose $2
   SetOutPath "$INSTDIR"
-${removeLocales}
 ${baseManifest?`  Exec '"$INSTDIR\\开黑搭子.exe"'`:''}
 SectionEnd
 Section "Uninstall"
   SetShellVarContext current
+  # This section runs after the confirmation page, including the guarded
+  # PowerShell deletion for standalone uninstall.
+  nsExec::ExecToStack /TIMEOUT=600000 '${ps} -RegistryId ${registryId} -ShortcutName "${shortcutName}" -InstallDir "$INSTDIR" -StopOnly $StandaloneUninstall${stateArgument}'
+  Pop $0
+  Pop $1
+  StrCmp $0 0 un_cleanup
+  SetErrorLevel 1
+  Abort
+  un_cleanup:
+  # Standalone removal is fully performed inside the guarded lifecycle.
+  StrCmp $StandaloneUninstall "" 0 un_done
 ${removeFiles}
   Delete "$INSTDIR\\卸载开黑搭子.exe"
 ${removeFolders}
@@ -141,6 +191,7 @@ ${removeFolders}
   DeleteRegKey HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${registryId}"
   DeleteRegValue HKCU "Software\\${registryId}" "InstallDir"
   DeleteRegKey /ifempty HKCU "Software\\${registryId}"
+  un_done:
 SectionEnd
 `;
 }

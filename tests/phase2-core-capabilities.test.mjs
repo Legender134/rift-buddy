@@ -99,7 +99,7 @@ test('zero-padded patch aliases are duplicates and inherit annotations on merge'
   assert.deepEqual(preferredPatchNotes(data, notes(padded), notes(canonical)).patches, [{...padded, regionalNotes}]);
 });
 
-test('Hex reroll estimates include unseen conflict draws and apply thresholds at full precision', () => {
+test('Hex historical counts exclude conflicts, ties do not count as higher and no count triggers a reroll', () => {
   const patch = '16.23', version = '16.23.1', fetchedAt = '2026-11-28T14:00:00.000Z';
   const sources = {
     items:'https://ddragon.leagueoflegends.com/cdn/16.23.1/data/zh_CN/item.json',
@@ -118,26 +118,20 @@ test('Hex reroll estimates include unseen conflict draws and apply thresholds at
       sourceUrl:'https://op.gg/lol/modes/aram-mayhem/ahri/build', core:[{items:[3001,3002,3003], samples:100}],
       boots:[], start:[], later:[], augmentIds:[], summoners:null, priority:null};
     const data = {patch, version, sources, items, augments, champions:[{id:'Ahri'}], hexBuilds:{Ahri:ref}};
-    return evaluateHexOffers({data, hero:'Ahri', owned, offers:offers.map(([id]) => id)}).rerollAdvice;
+    return evaluateHexOffers({data, hero:'Ahri', owned, offers:offers.map(([id]) => id)});
   };
   const candidates = deltas => deltas.map((delta, i) => [21001 + i, delta]);
   const current = delta => [[20001,delta], [20002,-2], [20003,-3]];
   const allConflicts = advice([[1349,5], [1413,5], [2134,5]], [...candidates(Array(6).fill(2)), [1011,40]], [1004]);
-  assert.equal(allConflicts.poolSize, 7);
-  assert.equal(allConflicts.upgradeChance, 0.86);
-  assert.equal(allConflicts.evDelta, 1.7);
-  assert.equal(allConflicts.shouldReroll, true);
-
-  const belowEv = advice(current(-1), candidates(Array(6).fill(0.49)));
-  assert.equal(belowEv.evDelta, 1.5);
-  assert.equal(belowEv.upgradeChance, 1);
-  assert.equal(belowEv.shouldReroll, false);
-
-  const belowChance = advice(current(-1), candidates([...Array(11).fill(2), ...Array(6).fill(-1)]));
-  assert.equal(belowChance.evDelta, 1.9);
-  assert.equal(belowChance.upgradeChance, 0.65);
-  assert.equal(belowChance.shouldReroll, false);
-  assert.equal(advice(current(-0.01), candidates(Array(6).fill(2))).shouldReroll, true);
+  assert.equal(allConflicts.comparison,null);
+  assert.equal(allConflicts.rerollSuggested,true);
+  assert.equal(allConflicts.bestId,null);
+  for(const [delta,history,higher] of [[-1,Array(6).fill(.49),6],[-1,[...Array(11).fill(2),...Array(6).fill(-1)],11],[-.01,Array(6).fill(2),6]]){
+    const result=advice(current(delta),[...candidates(history),[1011,40]],[1004]);
+    assert.deepEqual(result.comparison,{kind:'historical-comparison',rarity:'kGold',referenceId:20001,round:null,comparedCount:history.length,higherCount:higher});
+    assert.equal(result.rerollSuggested,false);
+    assert.doesNotMatch(JSON.stringify(result),/upgradeChance|evDelta|shouldReroll|effectiveRound|rerollAdvice/);
+  }
 });
 
 test('shop choices use the starting bag for each target and the route spends each ingredient once', () => {

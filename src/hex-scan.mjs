@@ -35,7 +35,7 @@ function stats(card,ownedCount){
   (combo.scope==='global'?`${combo.heroCount} 英雄估算 · 配 ${combo.partnerName}`:`配 ${combo.partnerName}`):'';
  return `<div class="scan-stats">
   ${statRow('单选胜率',card.winRate,card.delta,'—','较英雄基准 ')}
-  ${statRow('组合协同',combo?.winRate,combo?.delta,ownedCount?'样本不足':'首轮选卡')}
+  ${statRow('组合协同',combo?.winRate,combo?.delta,ownedCount?'样本不足':'暂无已选记录')}
   ${context?`<p class="scan-partner">${e(context)}</p>`:''}
  </div>`;
 }
@@ -66,14 +66,16 @@ function cardFooter(card,verdict,{picked,diagnostic,conflict,layoutVersion}){
  </footer>`;
 }
 
-function rerollView(verdict,complete){
- const advice=complete?verdict?.rerollAdvice:null;
- if(!advice)return verdict?.rerollSuggested?'<div class="scan-alert hud-surface">三张均偏弱或冲突，建议刷新</div>':'';
- const action=verdict.rerollSuggested?'三张均偏弱或冲突，建议刷新':advice.shouldReroll?'建议刷新':'可保留当前候选';
- const comparison=advice.allConflict?'以避开冲突计':'较当前推荐候选';
- return `<div class="scan-alert scan-reroll hud-surface${advice.shouldReroll?' recommend':''}">
-  <b>${action}</b><span title="${e(advice.label)}">同池刷新期望 ${formatHexPoints(advice.evDelta,'点')} · 改善概率 ${Math.round(advice.upgradeChance*100)}%</span>
-  <small>${comparison} · 同池 ${advice.poolSize} 项等权估算</small>
+function comparisonView(verdict,complete){
+ if(!complete)return '';
+ if(verdict.rerollSuggested&&verdict.cards.every(card=>card.conflicts.length>0))return '<div class="scan-alert hud-surface">三张均与已选强化冲突，可考虑刷新</div>';
+ const comparison=verdict.comparison;
+ if(comparison?.kind!=='historical-comparison')return '';
+ const reference=verdict.cards.find(card=>card.id===comparison.referenceId);
+ if(!reference)return '';
+ return `<div class="scan-alert scan-reroll hud-surface">
+  <span>同稀有度的 ${e(comparison.comparedCount)} 项有效历史统计中，${e(comparison.higherCount)} 项较基准的胜率差高于【${e(reference.name)}】。</span>
+  <small>实际刷新结果未知。</small>
  </div>`;
 }
 
@@ -81,8 +83,10 @@ function render(value){
  state=value;
  if(value?.presentation)applyPresentation(value.presentation);
  if(!value){root.innerHTML='';reportRegions();return;}
- if(value.kind==='picked'){
-  root.innerHTML=`<div class="scan-toast hud-surface"><img src="${e(imgSrc('augment',value.id))}" alt=""><span>已同步：<b>${e(value.name)}</b></span></div>`;
+ if(value.kind==='recording'||value.kind==='recorded'||value.kind==='picked'){
+  const recorded=value.kind==='recorded';
+  const undo=recorded?`<button type="button" class="scan-pick" data-pick-id="${e(value.id)}" data-layout-version="${e(value.layoutVersion)}" aria-label="撤销本轮记录 ${e(value.name)}">撤销</button>`:'';
+  root.innerHTML=`<div class="scan-toast hud-surface"><img src="${e(imgSrc('augment',value.id))}" alt=""><span role="status">${value.kind==='recording'?'正在记录':recorded?'本轮已记录':'已同步'} <b>${e(value.name)}</b></span>${undo}</div>`;
   reportRegions();
   return;
  }
@@ -92,28 +96,30 @@ function render(value){
   const id=value.slots?.[index]?.id;
   return id?verdict?.cards?.find(candidate=>candidate.id===id):null;
  });
+ const complete=value.slots?.length===3&&verdict?.cards?.length===3&&!verdict.incompleteOffers&&cards.every(Boolean)&&new Set(cards.map(card=>card.id)).size===3;
  const cardsHtml=cards.map((card,index)=>{
   const refreshedClass=refreshed.has(index)?' is-refreshed':'';
-  if(!card)return `<article class="scan-card hud-surface${refreshedClass}"><p class="scan-note">识别中…</p></article>`;
+  if(!card)return `<article class="scan-card hud-surface${refreshedClass}"><p class="scan-note">${value.kind==='scanning'?'识别中…':'未识别'}</p></article>`;
 
   const conflict=card.conflicts.length>0,tier=conflict?'C':card.tier;
-  const tierLabel=conflict?'冲突':card.recommended&&tier==='S'?'首选':tierLabels[tier];
-  const cardClass=conflict?' is-conflict':card.recommended?' is-best':'';
+  const recommended=complete&&!conflict&&!owned.has(card.id)&&card.recommended&&verdict.bestId===card.id;
+  const tierLabel=conflict?'冲突':recommended&&tier==='S'?'首选':tierLabels[tier];
+  const cardClass=conflict?' is-conflict':recommended?' is-best':'';
   return `<article class="scan-card hud-surface${cardClass}${refreshedClass}">
    <header class="scan-head">
     <img src="${e(imgSrc('augment',card.id))}" alt="">
     <b class="scan-name">${e(card.name||value.slots[index].name||'强化 #'+card.id)}</b>
-    <span class="scan-tier" data-tier="${e(tier)}">${e(tier)} ${e(tierLabel)}${card.recommended&&tier!=='S'?'<small>首选</small>':''}</span>
+    <span class="scan-tier" data-tier="${e(tier)}">${e(tier)} ${e(tierLabel)}${recommended&&tier!=='S'?'<small>首选</small>':''}</span>
    </header>
    ${stats(card,owned.size)}
    ${cardNote(card)}
    ${cardFooter(card,verdict,{picked:owned.has(card.id),diagnostic:value.diagnosticOnly,conflict,layoutVersion:value.layoutVersion})}
   </article>`;
  }).join('');
- const complete=value.slots?.length===3&&cards.every(Boolean);
- const alert=value.error?'':rerollView(verdict,complete);
- const body=value.error?`<div class="scan-empty hud-surface">${e(value.error)}</div>`:`<div class="scan-grid">${cardsHtml}</div>`;
- root.innerHTML=`<div class="scan-wrap">${alert}${body}</div>`;
+ const alert=value.error?'':comparisonView(verdict,complete);
+ const notice=value.notice||(complete&&verdict?.bestId===null&&!verdict.rerollSuggested?verdict.summary:'');
+ const body=value.error?`<div class="scan-empty hud-surface" role="status">${e(value.error)}${value.diagnosticOnly?' · 截图诊断':''}</div>`:`<div class="scan-grid">${cardsHtml}</div>`;
+ root.innerHTML=`<div class="scan-wrap">${notice?`<div class="scan-empty hud-surface" role="status">${e(notice)}</div>`:''}${alert}${body}</div>`;
  reportRegions();
 }
 

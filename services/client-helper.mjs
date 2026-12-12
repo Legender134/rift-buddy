@@ -14,10 +14,16 @@ import {launchHelper} from './helper-launch.mjs';
 import {createMatchHistoryService} from './match-history.mjs';
 import {fetchPostGameReport} from './post-game.mjs';
 import {gameDisplayContext} from './game-display.mjs';
-const pipePattern=/^\\\\\.\\pipe\\rift-buddy-[a-f0-9]{32}$/;
 const tokenPattern=/^[a-f0-9]{64}$/;
 function sameSecret(actual,expected){return typeof actual==='string'&&tokenPattern.test(actual)&&crypto.timingSafeEqual(Buffer.from(actual,'hex'),Buffer.from(expected,'hex'));}
-export function requestHelper(config,operation,payload={},timeout=12000) {
+// A page can be fully saved before the remaining context and selection
+// checks finish. Both pipe ends must outlast those serial LCU requests.
+function helperTimeout(operation){
+ if(operation==='applyRunes')return 90_000;
+ if(operation==='prepareSelection')return 180_000;
+ return operation==='matchHistory'?60_000:12_000;
+}
+export function requestHelper(config,operation,payload={},timeout=helperTimeout(operation)) {
  return new Promise((resolve,reject)=>{
   const socket=net.createConnection(config.pipe);socket.setEncoding('utf8');let buffer='';
   socket.setTimeout(timeout,()=>socket.destroy(new Error('连接助手响应超时，请重试读取')));
@@ -30,13 +36,22 @@ export function requestHelper(config,operation,payload={},timeout=12000) {
  });
 }
 export async function startHelper(sessionFile,{userData,bundleRoot,quit,readGame=null,readPostGame=fetchPostGameReport}) {
+ if(typeof sessionFile!=='string'||typeof userData!=='string'||!path.isAbsolute(sessionFile)||!path.isAbsolute(userData))throw new Error('无效连接会话');
  const filename=path.resolve(sessionFile),allowed=path.resolve(userData);
- if(path.dirname(filename)!==allowed||!/^client-session-[a-f0-9]{32}\.json$/.test(path.basename(filename)))throw new Error('无效连接会话');
- const stat=await fs.stat(filename);if(stat.size>4096)throw new Error('连接会话异常');
- const config=JSON.parse(await fs.readFile(filename,'utf8'));
- if(!pipePattern.test(config.pipe)||!tokenPattern.test(config.secret)||!Number.isInteger(config.parentPid)||config.parentPid<=0||!Number.isFinite(config.createdAt)||Date.now()-config.createdAt>600000||config.createdAt>Date.now()+5000)throw new Error('连接会话已过期');
+ const key=/^client-session-([a-f0-9]{32})\.json$/.exec(path.basename(filename))?.[1];
+ if(path.dirname(filename)!==allowed||!key)throw new Error('无效连接会话');
+ const stat=await fs.lstat(filename);if(!stat.isFile()||stat.size>4096)throw new Error('连接会话异常');
+ let config;
+ try{config=JSON.parse(await fs.readFile(filename,'utf8'));}catch{throw new Error('连接会话格式异常');}
+ const pipe=`\\\\.\\pipe\\rift-buddy-${key}`;
+ if(config?.pipe!==pipe||typeof config.secret!=='string'||!tokenPattern.test(config.secret)||!Number.isSafeInteger(config.parentPid)||config.parentPid<=0)throw new Error('连接会话格式异常');
+ if(config.installPath!==undefined&&(typeof config.installPath!=='string'||config.installPath.length>500||/[\r\n\0]/.test(config.installPath)))throw new Error('连接参数中的游戏目录格式不正确');
+ if(!Number.isFinite(config.createdAt)||Date.now()-config.createdAt>600000||config.createdAt>Date.now()+5000)throw new Error('连接会话已过期');
  // The helper only serves this app's explicit operations; neither command lines nor credentials leave it.
  let writing=false,itemSetWriting=false,latestNoticeOperation=null,heroSelectionRevision=0,selectionSeq=0;
+ // Main can remember a confirmed write even when updating settings failed.
+ // Treat that authenticated page ID as a hint and still verify editability in LCU.
+ const ownedRunePage=async pageId=>Number.isSafeInteger(pageId)&&pageId>0?pageId:(await readState(userData,{readonly:true})).ownedPageId;
  const readCurrentGame=readGame||createAcceptedGameReader({root:path.join(userData,'data'),fallbackRoot:path.join(bundleRoot,'data')});
  const selectChampion=createHexSelectionQueue(async(payload,control)=>{
   const data=await control.read(()=>readCurrentGame(payload?.baseIdentity??null));
@@ -57,16 +72,17 @@ export async function startHelper(sessionFile,{userData,bundleRoot,quit,readGame
     let result;
     if(request.operation==='ping')result={ready:true};
     else if(request.operation==='liveDictionary'){const auth=await discoverClient(config.installPath).catch(()=>null);result=await liveClientDictionary(auth);}
-     else if(request.operation==='status')result=await clientSnapshot(config.installPath,{partyIds:request.payload?.partyIds});
+     else if(request.operation==='status')result=await clientSnapshot(config.installPath,{partyIds:request.payload?.partyIds,phaseOnly:request.payload?.phaseOnly===true});
      else if(request.operation==='gameDisplayContext')result=await gameDisplayContext(config.installPath,{includeInstallDir:request.payload?.includeInstallDir===true});
      else if(request.operation==='postGame')result=await readPostGame({installPath:config.installPath,own:request.payload?.own,game:request.payload?.game});
      else if(request.operation==='matchHistory'){socket.setTimeout(60000,()=>socket.destroy());result=await matchHistory.execute(request.payload?.operation,request.payload?.payload);}
     else if(request.operation==='applyRunes'){
+     socket.setTimeout(helperTimeout(request.operation));
      latestNoticeOperation=request.payload?.operationId??null;
      if(writing)throw new Error('符文正在应用，请稍后');writing=true;
      try{const data=await readCurrentGame(request.payload?.baseIdentity??null);
-      const state=await readState(userData,{readonly:true});
-      result=await writeRunePage({page:request.payload.page,context:validateRuneWriteContext(request.payload.context),ownedPageId:state.ownedPageId,installPath:config.installPath,trees:data.runes});
+      const ownedPageId=await ownedRunePage(request.payload?.ownedPageId);
+      result=await writeRunePage({page:request.payload.page,context:validateRuneWriteContext(request.payload.context),ownedPageId,installPath:config.installPath,trees:data.runes});
       // The unelevated app is the sole settings writer; avoid racing a preference save.
      }finally{writing=false;}
     }else if(request.operation==='selectChampion'||request.operation==='prepareSelection'&&request.payload?.value?.preselectOnly===true){
@@ -77,15 +93,15 @@ export async function startHelper(sessionFile,{userData,bundleRoot,quit,readGame
      else{selectionSeq=next;heroSelectionRevision++;result=await selectChampion({...request.payload,current:()=>!socket.destroyed});}
     }else if(request.operation==='prepareSelection'){
      latestNoticeOperation=request.payload?.operationId??null;
-     if(writing||itemSetWriting)throw Error('客户端配置正在处理，请稍后');writing=true;itemSetWriting=true;socket.setTimeout(60000,()=>socket.destroy());
+     if(writing||itemSetWriting)throw Error('客户端配置正在处理，请稍后');writing=true;itemSetWriting=true;socket.setTimeout(helperTimeout(request.operation));
      const revision=heroSelectionRevision;
-     try{const data=await readCurrentGame(request.payload?.baseIdentity??null),state=await readState(userData,{readonly:true});
-      result=await prepareClientSelection({value:request.payload?.value,data,ownedPageId:state.ownedPageId,installPath:config.installPath},{isCurrent:()=>revision===heroSelectionRevision});
+     try{const data=await readCurrentGame(request.payload?.baseIdentity??null),ownedPageId=await ownedRunePage(request.payload?.ownedPageId);
+      result=await prepareClientSelection({value:request.payload?.value,data,ownedPageId,installPath:config.installPath,itemSetOwnershipRoot:userData},{isCurrent:()=>revision===heroSelectionRevision});
      }finally{writing=false;itemSetWriting=false;}
     }else if(request.operation==='importItemSet'){
      if(itemSetWriting)throw Error('装备集正在写入，请稍后');itemSetWriting=true;
      try{const data=await readCurrentGame(request.payload?.baseIdentity??null);
-      result=await importItemSet({itemSet:request.payload?.itemSet,data,installPath:config.installPath});
+      result=await importItemSet({itemSet:request.payload?.itemSet,data,installPath:config.installPath,ownershipRoot:userData});
      }finally{itemSetWriting=false;}
     }else if(request.operation==='chatAnnouncement'){
      const {sendChampSelectAnnouncement}=await import('./lcu-chat.mjs');
@@ -134,25 +150,40 @@ export function createHelperManager({userData,bundleRoot,executable,isPackaged,h
   if(!transportCurrent(token))throw Error('客户端连接已变化，请重试');
   return result;
  }
- async function statusWithTransport(installPath,partyIds=[]){
-  if(closed)throw Error('连接已取消');const version=lifecycle,captured=config;
+ async function statusWithTransport(installPath,partyIds=[],{phaseOnly=false}={}){
+  const options=phaseOnly?{phaseOnly:true}:{partyIds};
+  if(closed)throw Error('连接已取消');
+  const captured=config;
+  // Bind before I/O. A late response must never bind itself to a newer
+  // transport, even when two successive reads use the same install path.
+  const changed=()=>Object.assign(Error('连接已变化，请重新读取'),{code:'TRANSPORT_CHANGED'});
   if(captured&&captured.installPath===installPath){
-   try{const client=await send(captured,'status',{partyIds});if(version!==lifecycle||captured!==config)throw Error('连接已变化');return {client,transport:bindTransport('helper',installPath,captured)};}catch{if(version!==lifecycle)throw Error('连接已变化，请重新读取');}
+   const token=bindTransport('helper',installPath,captured);
+   try{
+    const client=await send(captured,'status',options);
+    if(!transportCurrent(token))throw changed();
+    return {client,transport:token};
+   }catch{if(!transportCurrent(token))throw changed();}
   }
-  const client=await readClient(installPath,{partyIds});
-  if(version!==lifecycle||config!==captured)throw Error('连接已变化，请重新读取');
+  const token=bindTransport('direct',installPath);
+  const client=await readClient(installPath,options);
+  if(!transportCurrent(token)||config!==captured)throw changed();
   if(client?.connected&&captured){
    // The direct reader is now authoritative for the next explicit write.
-   config=null;writeEpoch++;revokeTransport();
+   config=null;writeEpoch++;
    void send(captured,'shutdown',{},1000).catch(()=>{});
   }
-  return {client,transport:bindTransport('direct',installPath)};
+  return {client,transport:token};
  }
- async function ensure(installPath){
+ async function ensure(installPath,{beforeLaunch}={}){
   if(closed)throw Error('连接已取消');
   if(config&&config.installPath!==installPath){const previous=config;config=null;writeEpoch++;revokeTransport();await send(previous,'shutdown',{},1000).catch(()=>{});}
   if(config){try{await send(config,'ping',{},1000);return true;}catch{config=null;writeEpoch++;revokeTransport();}}
-  if(opening)return opening;
+  if(opening){
+   const ready=await opening;
+   // A user's explicit request can proceed if a coalesced automatic attempt expired.
+   return !ready&&!beforeLaunch?ensure(installPath):ready;
+  }
   opening=(async()=>{
    const key=crypto.randomBytes(16).toString('hex');
    const next={pipe:`\\\\.\\pipe\\rift-buddy-${key}`,secret:crypto.randomBytes(32).toString('hex'),parentPid:process.pid,installPath,createdAt:Date.now()};
@@ -162,10 +193,22 @@ export function createHelperManager({userData,bundleRoot,executable,isPackaged,h
    const args=[...helperArgs,`--buddy-data=${userData}`,`--lcu-helper=${sessionFile}`];
    let launchError=null,launcher;
    try{
-   onProgress('正在请求 Windows 权限；如果出现系统确认，请选择“是”');
+   if(closed)throw Error('连接已取消');
+   const announce=()=>onProgress('正在请求 Windows 权限；如果出现系统确认，请选择“是”');
+   if(!beforeLaunch)announce();
+   const beforeSpawn=()=>{
+    if(closed||beforeLaunch&&!beforeLaunch())return false;
+    if(beforeLaunch)announce();
+    return true;
+   };
    launcher=await launch({executable:helperExecutable||executable,args,recordFile:nextRecord,launcherExecutable,bundleRoot:helperBundleRoot||bundleRoot,userData,sessionFile:nextFile,
+    beforeSpawn,
     onError:()=>{launchError='Windows 权限确认未能启动，请重试连接';},
     onExit:code=>{if(code!==0)launchError='Windows 未能启动连接助手，请重试连接';}});
+   if(launcher===false){
+    if(closed)throw Error('连接已取消');
+    return false;
+   }
    const deadline=Date.now()+startupTimeoutMs;let launched=false;
    while(Date.now()<deadline){
     if(closed)throw Error('连接已取消');
@@ -212,7 +255,7 @@ export function createHelperManager({userData,bundleRoot,executable,isPackaged,h
   selectionOwner=owner;return owner;
  }
  return {ensure,active:()=>!!config,captureSelection,history,postGame,displayContext,statusWithTransport,transportCurrent,liveDictionary,
-   request:(operation,payload)=>{if(!config)throw new Error('连接助手尚未就绪，请重试读取');return send(config,operation,payload,['prepareSelection','matchHistory'].includes(operation)?60000:12000);},
+  request:(operation,payload)=>{if(!config)throw new Error('连接助手尚未就绪，请重试读取');return send(config,operation,payload,helperTimeout(operation));},
   status:async(installPath,partyIds=[])=> (await statusWithTransport(installPath,partyIds)).client,
   shutdown:async()=>{closed=true;writeEpoch++;revokeTransport();if(config){try{await send(config,'shutdown');}catch{}config=null;}if(sessionFile){try{await fs.unlink(sessionFile);}catch{}sessionFile=null;}if(launchRecord){await fs.unlink(launchRecord).catch(()=>{});launchRecord=null;}},
  };

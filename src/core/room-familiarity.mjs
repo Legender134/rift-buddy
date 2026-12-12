@@ -1,19 +1,18 @@
 import {cleanSharedChampionUsage,ownSharedChampionUsage} from './room-champion-usage.mjs';
 import {localChampionFamiliarity} from './recommendation-familiarity.mjs';
-import {CLIENT_POSITION_ROLES} from './draft.mjs';
+import {CLIENT_POSITION_ROLES,publicClientGameId} from './draft.mjs';
+import {roomMembersByCell} from './room-member-bindings.mjs';
 const roles=['top','jungle','mid','bottom','support'];
-const identity=value=>typeof value==='string'&&/^[^#\r\n\0]{1,64}#[^#\r\n\0]{1,16}$/.test(value)?value.normalize('NFKC').trim().toLowerCase():'';
 
-// Complete public Riot IDs match existing room nicknames on this computer.
-// They never enter the anonymous summary or a recommendation configuration.
-export function roomFamiliarityContext({client,room,slots,scope,ownRole,summary,mass}){
- const familiarityByRole=localChampionFamiliarity({client,slots,scope,ownRole,summary,mass}),members=[],validMembers=[],bindings=[];
+// Only a locally confirmed member binding can assign individual preferences.
+export function roomFamiliarityContext({client,room,slots,scope,ownRole,summary,mass,playerPosition}){
+ const familiarityByRole=localChampionFamiliarity({client,slots,scope,ownRole,summary,mass,playerPosition}),members=[],validMembers=[],bindings=[];
  const ownCell=client?.session?.localPlayerCellId,reserved=new Set(scope==='solo'?roles:[...(roles.includes(ownRole)?[ownRole]:[]),...slots.filter(slot=>Number.isInteger(ownCell)&&slot.clientCellId===ownCell).map(slot=>slot.role)]);
  const joined=client?.connected&&room?.championUsage&&room.mode!=='idle'&&(room.transport!=='relay'||room.link==='connected');
- const roomIdentity=()=>joined?[room.transport,room.mode,room.relayUrl,room.host,room.port,room.room,room.members?.find(m=>m.self)?.nick]:null;
+ const roomIdentity=()=>joined?[room.transport,room.mode,room.relayUrl,room.host,room.port,room.room,room.sessionGen,room.members?.find(m=>m.self)?.memberId]:null;
  const ownershipKey=()=>JSON.stringify([!!client?.connected,client?.selectionContext,client?.session?.gameId||client?.game?.gameId,summary?.session,ownCell,client?.session?.myTeam?.filter(player=>player.cellId===ownCell).length,roomIdentity()]);
  const finish=()=>({familiarityByRole,roomFamiliarity:joined?members:[],validMembers,ownershipKey:ownershipKey(),bindingKey:JSON.stringify([
-  ownershipKey(),ownRole,mass,
+  ownershipKey(),ownRole,mass,playerPosition,
   slots.map(s=>[s.role,s.clientCellId,!!s.manualPosition]),
   joined?[roomIdentity(),client.party?.status,bindings]:null
  ])});
@@ -22,23 +21,22 @@ export function roomFamiliarityContext({client,room,slots,scope,ownRole,summary,
  if(local)members.push({member:'local:'+summary.session,mass:local.mass,usage:local.usage});
  if(!joined)return finish();
  const peers=(room.members||[]).filter(peer=>!peer.self&&peer.online!==false).slice(0,11),party=client.party?.members||[],claims=[];
+ const cells=new Map([...roomMembersByCell(room,publicClientGameId(client))].map(([cell,peer])=>[peer,cell]));
  for(const peer of peers){
   if(typeof peer.nick!=='string'||!peer.nick||peers.filter(other=>other.nick===peer.nick).length!==1)continue;
-  const name=identity(peer.nick),aliases=name?peers.filter(other=>identity(other.nick)===name).length:0,matching=name?party.filter(member=>identity(member.publicRiotId)===name):[];
-  const member=matching.length===1&&!matching[0].local?matching[0]:null,cell=member?.cellId,player=Number.isInteger(cell)?client.session?.myTeam?.find(player=>player.cellId===cell):null;
+  if(peer.memberId&&peers.filter(other=>other.memberId===peer.memberId).length!==1)continue;
+  const cell=cells.get(peer),matching=party.filter(member=>Number.isInteger(cell)&&member.cellId===cell);
+  const player=matching.length===1&&!matching[0].local&&cell!==ownCell?client.session?.myTeam?.find(player=>player.cellId===cell):null;
   const hidden=String(player?.nameVisibilityType||'').toUpperCase()==='HIDDEN';
   const bound=Number.isInteger(cell)?slots.filter(slot=>slot.clientCellId===cell):[],declared=CLIENT_POSITION_ROLES[String(player?.assignedPosition||'').toUpperCase()];
   const manual=bound.length===1&&bound[0].manualPosition?bound[0].role:'',publicRole=manual||declared;
   const hint=peer.share?.pick?.role||peer.share?.intent?.role,role=publicRole||hint;
-  const token='room:'+room.room+':'+peer.nick;
-  bindings.push([peer.nick,aliases,matching.length,member?.cellId,!!member?.local,role,hint,hidden]);
-  if(hidden||matching.some(m=>m.local)||matching.length>1)continue;
+  const token='room:'+room.room+':'+(peer.memberId||peer.nick);
+  if(player)bindings.push([token,cell,role,hint,hidden]);
   let usage;try{usage=cleanSharedChampionUsage(peer.share?.championUsage);}catch{usage=null;}
   const profile=usage?{member:token,mass:usage.mass,usage:usage.usage}:null;
   if(profile){members.push(profile);validMembers.push(token);}
-  // Every online room participant contributes to the common pool. Assigning
-  // that profile to a player still requires exact public identity/role proof.
-  if(!member||aliases!==1||!['known','lobby'].includes(client.party?.status)||!roles.includes(role)||reserved.has(role)||publicRole&&hint&&publicRole!==hint||familiarityByRole[role]||slots.some(slot=>slot.role===role&&Number.isInteger(slot.clientCellId)&&slot.clientCellId!==cell))continue;
+  if(!player||hidden||client.party?.status!=='known'||!roles.includes(role)||reserved.has(role)||publicRole&&hint&&publicRole!==hint||familiarityByRole[role]||slots.some(slot=>slot.role===role&&Number.isInteger(slot.clientCellId)&&slot.clientCellId!==cell))continue;
   claims.push({role,profile});
  }
  for(const claim of claims)if(claim.profile&&claims.filter(other=>other.role===claim.role).length===1)familiarityByRole[claim.role]=claim.profile;

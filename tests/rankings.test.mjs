@@ -68,5 +68,5 @@ test('ranking search covers aliases and sorting retains real samples; compact ro
  const data={...game,rankings:bundled.entries};
  assert.ok(rankingRows(data,{source,role:'mid',query:'Ahri'}).some(r=>r.champion==='Ahri'));
  const rows=rankingRows(data,{source,role:'top',sort:'winRate'});assert.ok(rows.every((r,i)=>i===0||rows[i-1].winRate>=r.winRate));
- const html=rankingsView(data,{source,role:'mid',compact:true,heroAction:()=>({label:'预选并配置'})});assert.match(html,/data-action="ranking-hero"/);assert.match(html,/预选并配置/);assert.match(html,/不代表国服/);
+ const html=rankingsView(data,{source,role:'mid',compact:true,heroAction:()=>({prepare:true,stamp:'draft',label:'预选并配置'})});assert.match(html,/data-action="ranking-hero"/);assert.match(html,/data-prepare-click="true" data-hero-context="draft"/);assert.match(html,/预选并配置/);assert.match(html,/不代表国服/);
 });

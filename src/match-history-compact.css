@@ -71,6 +71,9 @@
 .history-summary details{margin:12px 0 0}
 .history-related{flex-wrap:wrap;font-size:var(--fs-meta);padding:5px 0;gap:3px}
 .history-related small{white-space:normal;color:var(--rb-muted)}
+.history-search-results-modal{overflow:hidden}
+.history-search-results-modal>.modal-header{flex-shrink:0}
+.history-search-results-modal>.panel-body{min-height:0;overflow-y:auto;overscroll-behavior:contain}
 
 .history-champion-usage{display:flex;flex-wrap:wrap;gap:5px}
 .history-champion-usage>button{position:relative;background:transparent;padding:0;width:30px;height:30px;border-radius:4px;overflow:hidden;cursor:pointer}
@@ -201,7 +204,7 @@
 
 /* Segmented Control Tabs */
 .history-detail-tabs{display:flex;flex:1;gap:2px;background:var(--rb-panel);border:1px solid var(--rb-line);padding:3px;border-radius:6px;margin:0;flex-wrap:nowrap;min-width:0}
-.history-detail-tabs .btn{flex:1;border:0;border-radius:4px;min-height:26px;padding:3px 6px;font-size:var(--fs-meta);font-weight:550;color:var(--rb-muted);white-space:nowrap;background:transparent;transition:all 0.15s ease}
+.history-detail-tabs .btn{flex:1;border:0;border-radius:4px;min-height:26px;padding:3px 6px;font-size:var(--fs-meta);font-weight:550;color:var(--rb-muted);white-space:nowrap;background:transparent;transition:background-color 0.15s ease}
 .history-detail-tabs .btn:hover:not(:disabled){color:var(--rb-ink);background:rgba(255,255,255,0.05)}
 .history-detail-tabs .active{background:var(--rb-tint);color:var(--rb-ink);font-weight:650;box-shadow:0 1px 3px rgba(0,0,0,0.3)}
 

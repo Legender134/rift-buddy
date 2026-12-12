@@ -2,15 +2,17 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import https from 'node:https';
 import {execFile} from 'node:child_process';
+import {randomUUID} from 'node:crypto';
 import {promisify} from 'node:util';
 const execFileAsync=promisify(execFile);
 import {sanitizeGame,identifyMode} from '../src/core/game-mode.mjs';
-import {publicDraftTeam} from '../src/core/ranked-draft.mjs';
+import {confirmedDraftBans,publicChampionKey,publicDraftTeam,validPublicCellId} from '../src/core/ranked-draft.mjs';
 import {RUNE_PHASES,runeWriteContext,validateRuneWriteContext,sameRuneWriteContext} from '../src/core/rune-context.mjs';
 import {normalizeChampionIds,pickEligibilityContext} from '../src/core/pick-eligibility.mjs';
 import {publicPlayerIdentity,publicPlayerName,sameIdentity,lobbyPartyMembers,sanitizeLobbyParty,freshDraftLobby,resolveClientParty,normalizePartyIds} from '../src/core/client-party.mjs';
 import {LOBBY_PHASES,LOBBY_AUTO_FRESH_MS} from '../src/core/room-auto.mjs';
 import {allowedHistoryRoute} from './match-history-routes.mjs';
+import {sgpServerId} from './match-history-sgp.mjs';
 import {normalizeClientDictionary} from '../src/core/client-dictionary.mjs';
 import {defaultLeagueRoots} from './game-launcher.mjs';
 const GET_PATHS=new Set(['/lol-end-of-game/v1/eog-stats-block','/lol-summoner/v1/current-summoner','/lol-gameflow/v1/gameflow-phase','/lol-gameflow/v1/session','/lol-lobby/v2/lobby','/lol-champ-select/v1/session','/lol-champ-select/v1/session/my-selection','/lol-champ-select/v1/pickable-champion-ids','/lol-champ-select/v1/disabled-champion-ids','/lol-perks/v1/pages','/lol-chat/v1/conversations','/data-store/v1/install-dir','/lol-game-data/assets/v1/champion-summary.json','/lol-game-data/assets/v1/items.json']);
@@ -58,7 +60,7 @@ export function parseCommandLine(cmd) {
  const region=String(cmd).match(/--region=([\w-]+)/i)?.[1],rsoPlatformId=String(cmd).match(/--rso[_-]platform[_-]id=([\w-]+)/i)?.[1],riotClientPort=Number(String(cmd).match(/--riotclient-app-port=(\d+)/)?.[1]),riotClientAuthToken=String(cmd).match(/--riotclient-auth-token=([^\s"]+)/)?.[1];
  return {port:Number(port),password,...(region?{region}:{}),...(rsoPlatformId?{rsoPlatformId}:{}),...(riotClientPort>0&&riotClientPort<=65535&&riotClientAuthToken?{riotClientPort,riotClientAuthToken}:{})};
 }
-export async function discoverClient(installPath='',{includeRegion=false,reuseSnapshot=false}={}) {
+export async function discoverClient(installPath='',{includeRegion=false,reuseSnapshot=false,onAbsent}={}) {
  // A recent successful status read already verified this loopback connection.
  // Explicit selection still re-reads its game/action before writing, and never
  // retries a write on another connection if this one has expired.
@@ -70,7 +72,15 @@ export async function discoverClient(installPath='',{includeRegion=false,reuseSn
  }
  if(process.platform==='win32') {
   try {
-   const {stdout}=await execFileAsync('powershell.exe',['-NoProfile','-NonInteractive','-Command',"$p = Get-CimInstance Win32_Process -Filter \"Name = 'LeagueClientUx.exe'\"; if ($p) { if ($p.CommandLine) { $p.CommandLine } else { 'CLIENT_ACCESS_REQUIRED' } }"],{windowsHide:true,timeout:6000,maxBuffer:131072});
+   // Take a single process snapshot. A running game can outlive the UX
+   // process, and failure to enumerate either process is never proof of exit.
+   const {stdout}=await execFileAsync('powershell.exe',['-NoProfile','-NonInteractive','-Command',
+    "$processes = @(Get-CimInstance Win32_Process -ErrorAction Stop -Filter \"Name = 'LeagueClientUx.exe' OR Name = 'League of Legends.exe'\"); "+
+    "$p = $processes | Where-Object Name -eq 'LeagueClientUx.exe'; "+
+    "if ($p) { if ($p.CommandLine) { $p.CommandLine } else { 'CLIENT_ACCESS_REQUIRED' } } elseif ($processes.Count) { 'GAME_PRESENT' } else { 'CLIENT_AND_GAME_ABSENT' }"
+   ],{windowsHide:true,timeout:6000,maxBuffer:131072});
+     if(!lockAuth&&stdout.trim()==='CLIENT_AND_GAME_ABSENT'){onAbsent?.({gameProcessPresent:false});return null;}
+     if(!lockAuth&&stdout.trim()==='GAME_PRESENT'){onAbsent?.({gameProcessPresent:true});return null;}
      if(stdout.includes('CLIENT_ACCESS_REQUIRED'))return lockAuth||{unreadable:true};
      const found=parseCommandLine(stdout);return lockAuth&&found&&(lockAuth.port!==found.port||lockAuth.password!==found.password)?lockAuth:found||lockAuth;
    }catch{return lockAuth;}
@@ -129,14 +139,14 @@ export function sanitizeSession(session) {
    if(Array.isArray(group)){
     for(let j=0;j<group.length;j++){
      const a=group[j];
-     if(a&&Number.isInteger(a.actorCellId)&&(a.type==='pick'||a.type==='ban')){
+     if(a&&validPublicCellId(a.actorCellId)&&(a.type==='pick'||a.type==='ban')){
       if(a.type==='pick')pickCells.add(a.actorCellId);
-      actions.push({actorCellId:a.actorCellId,championId:Number(a.championId)||0,type:a.type,completed:a.completed===true,isInProgress:a.isInProgress===true});
+      actions.push({actorCellId:a.actorCellId,championId:publicChampionKey(a.championId),type:a.type,completed:a.completed===true,isInProgress:a.isInProgress===true});
      }
     }
-   }else if(group&&Number.isInteger(group.actorCellId)&&(group.type==='pick'||group.type==='ban')){
+   }else if(group&&validPublicCellId(group.actorCellId)&&(group.type==='pick'||group.type==='ban')){
     if(group.type==='pick')pickCells.add(group.actorCellId);
-    actions.push({actorCellId:group.actorCellId,championId:Number(group.championId)||0,type:group.type,completed:group.completed===true,isInProgress:group.isInProgress===true});
+    actions.push({actorCellId:group.actorCellId,championId:publicChampionKey(group.championId),type:group.type,completed:group.completed===true,isInProgress:group.isInProgress===true});
    }
   }
  }
@@ -144,19 +154,29 @@ export function sanitizeSession(session) {
   const cellId=Number(p.cellId),pick=pickCells.has(cellId);
   return {championId:Number(p.championId)||0,cellId,assignedPosition:String(p.assignedPosition||''),
    ...(cellId===session.localPlayerCellId&&Number.isSafeInteger(p.spell1Id)&&Number.isSafeInteger(p.spell2Id)?{spell1Id:p.spell1Id,spell2Id:p.spell2Id}:{}),
-   ...(Number(p.championPickIntent)>0?{championPickIntent:Number(p.championPickIntent)}:{}),
+   ...(publicChampionKey(p.championPickIntent)?{championPickIntent:publicChampionKey(p.championPickIntent)}:{}),
    ...(pick||p.pickState==='locked'?{pickState:p.pickState}:{})};
  });
  return {myTeam:team(session.myTeam),theirTeam:team(session.theirTeam),localPlayerCellId:session.localPlayerCellId,allowDuplicatePicks:session.allowDuplicatePicks===false?false:true,
   ...(session.benchEnabled===true&&Array.isArray(session.benchChampions)?{bench:{championIds:[...new Set(session.benchChampions.slice(0,50).map(row=>row?.championId).filter(id=>Number.isSafeInteger(id)&&id>0&&id<=100000))]}}:{}),
   ...(/^[1-9]\d{0,19}$/.test(String(session.gameId||''))?{gameId:String(session.gameId)}:{}),
-  bans:[...(session.bans?.myTeamBans||[]),...(session.bans?.theirTeamBans||[])].filter(Number.isInteger),
+  bans:confirmedDraftBans(session),
   actions,timer:{phase:session.timer?.phase||'',...(Number.isFinite(session.timer?.adjustedTimeLeftInPhase)?{remainingMs:Math.max(0,session.timer.adjustedTimeLeftInPhase)}:{})}};
 }
-export async function clientSnapshot(installPath='',{discover=discoverClient,request=lcuRequest,now=Date.now,partyIds=[]}={}) {
+export async function clientSnapshot(installPath='',{discover=discoverClient,request=lcuRequest,now=Date.now,partyIds=[],phaseOnly=false}={}) {
  const native=discover===discoverClient&&request===lcuRequest;
  const cached=native&&!!snapshotAuth&&snapshotPath===installPath&&now()>=snapshotAuthAt&&now()-snapshotAuthAt<30000;
- const auth=cached?snapshotAuth:await discover(installPath);
+ let absent=false,gameProcessPresent=null;
+ const auth=cached?snapshotAuth:await discover(installPath,phaseOnly?{onAbsent:evidence=>{
+  absent=true;
+  if(typeof evidence?.gameProcessPresent==='boolean')gameProcessPresent=evidence.gameProcessPresent;
+ }}:undefined);
+ // The final activation check needs only the public phase. Do not update
+ // party caches or wait for additional profile reads after this observation.
+ if(phaseOnly){
+  if(!auth||auth.unreadable)return {connected:false,clientAbsent:!auth&&absent,gameProcessPresent};
+  return {connected:true,phase:await request(auth,'/lol-gameflow/v1/gameflow-phase')};
+ }
  if(!auth||auth.unreadable){
   lobbyCaches.delete(request);
   if(native){snapshotAuth=null;snapshotAuthAt=0;}
@@ -165,7 +185,8 @@ export async function clientSnapshot(installPath='',{discover=discoverClient,req
  let cache,phaseRead=false;
  try{
   cache=lobbyCaches.get(request);
-  if(!cache||cache.port!==auth.port||cache.password!==auth.password||cache.installPath!==installPath){cache={port:auth.port,password:auth.password,installPath,lobby:null,gameId:null};lobbyCaches.set(request,cache);}
+  if(!cache||cache.port!==auth.port||cache.password!==auth.password||cache.installPath!==installPath){cache={port:auth.port,password:auth.password,installPath,usageConnection:randomUUID(),lobby:null,gameId:null};lobbyCaches.set(request,cache);}
+  cache.usageConnection??=randomUUID();
   const recovery=cache.recovery;
   let phase=await request(auth,'/lol-gameflow/v1/gameflow-phase'),session=null,rawSession=null,eligibility=null;
   phaseRead=true;delete cache.recovery;
@@ -225,8 +246,7 @@ export async function clientSnapshot(installPath='',{discover=discoverClient,req
   const rank=detectedName?(detectedName.includes('#')?2:1):0,account=identityKey(nameIdentity)||cache.own?.seed||'';
   if(detectedName&&(!cache.own||account!==cache.own.seed||rank>=cache.own.rank))cache.own={name:detectedName,rank,seed:account};
   const ownName=cache.own?.name||detectedName;
-  // Validated account IDs stay in main only, including PUUID-only clients.
-  // They seed a stable fallback nickname; forRenderer strips raw identity.
+  // Validated account IDs stay in main, including PUUID-only clients.
   const own={...(ownName?{riotId:ownName}:{}),...(nameIdentity.summonerId?{summonerId:nameIdentity.summonerId}:{}),...(nameIdentity.puuid&&!nameIdentity.summonerId?{puuid:nameIdentity.puuid}:{})};
   // The party read can straddle a phase transition. Check again before
   // exposing the original room key, only on the verified recovery path.
@@ -240,7 +260,8 @@ export async function clientSnapshot(installPath='',{discover=discoverClient,req
   const roomEvidence=lobbyFresh||session&&baseParty.status==='known'||['GameStart','InProgress','Reconnect'].includes(phase)&&cache.gameId===gameId;
   const party=roomEvidence&&cache.lobby?.key?{...baseParty,key:cache.lobby.key,lobbyCount:baseParty.lobbyCount??cache.lobby.members.length}:baseParty;
   if(native&&!failedConnections.has(auth)){snapshotAuth=auth;snapshotPath=installPath;snapshotAuthAt=now();}
-  return {connected:true,phase,session,eligibility,game,party,...(Object.keys(own).length?{own}:{}),mode:identifyMode(game),receivedAt:new Date(now()).toISOString(),message:phase==='ChampSelect'?'已连接选人阶段':'已连接客户端'};
+  const region=sgpServerId(auth);
+  return {connected:true,phase,session,eligibility,game,party,...(Object.keys(own).length?{own}:{}),...(region?{region}:{}),usageConnection:cache.usageConnection,mode:identifyMode(game),receivedAt:new Date(now()).toISOString(),message:phase==='ChampSelect'?'已连接选人阶段':'已连接客户端'};
  }catch(e){
   if(lobbyCaches.get(request)===cache){
    const recovery=cache?.recovery||(cache?.verifiedDraftId?{lobby:cache.lobby,gameId:cache.verifiedDraftId}:null);
@@ -284,20 +305,18 @@ export async function writeRunePage({page,context,ownedPageId,installPath='',tre
  if(!contextMatches(initial,expected))throw Error('选人对象或对局已变化，尚未写入符文；请核对后重新点击应用');
  const pages=await request(auth,'/lol-perks/v1/pages');
  if(!Array.isArray(pages))throw new Error('无法读取符文页，已取消写入');
- const allEditable=pages.filter(p=>Number.isInteger(p?.id)&&p.id>0&&p.isEditable===true&&p.isTemporary!==true);
- const persistentEditable=allEditable.filter(p=>p.isDeletable!==false);
- const editable=persistentEditable.length?persistentEditable:allEditable;
+ const allEditable=pages.filter(p=>Number.isSafeInteger(p?.id)&&p.id>0&&p.isEditable===true&&p.isTemporary!==true);
  // The user's click authorizes replacement. Reuse the last written page,
  // otherwise the currently selected editable page, then another editable page.
- const target=editable.find(p=>p.id===ownedPageId)||editable.find(p=>p.current===true)||editable[0];
+ const target=allEditable.find(p=>p.id===ownedPageId)||allEditable.find(p=>p.current===true)||allEditable[0];
  const name=String(page.name||'推荐').replace(/^开黑搭子 · /,'').slice(0,30);
  const payload={name:`开黑搭子 · ${name}`,primaryStyleId:page.primaryStyleId,subStyleId:page.subStyleId,selectedPerkIds:page.selectedPerkIds,current:true};
  // Recheck the public target after the awaited page enumeration, then the
  // phase immediately before dispatch. LCU does not offer an atomic transaction.
  let dispatchContext,dispatchPhase;
  try{dispatchContext=await readContext(phase);dispatchPhase=await request(auth,'/lol-gameflow/v1/gameflow-phase');}
- catch{throw Error('未能再次确认符文应用对象，尚未写入符文；请同步后重新点击');}
- if(dispatchPhase!==phase||!contextMatches(dispatchContext,expected))throw Error('选人对象、对局或阶段已变化，尚未写入符文；请核对后重新点击应用');
+ catch{throw Object.assign(Error('未能再次确认符文应用对象，尚未写入符文；请同步后重新点击'),{preparationAbort:true});}
+ if(dispatchPhase!==phase||!contextMatches(dispatchContext,expected))throw Object.assign(Error('选人对象、对局或阶段已变化，尚未写入符文；请核对后重新点击应用'),{preparationAbort:true});
  try{
   const result=target?await request(auth,`/lol-perks/v1/pages/${target.id}`,'PUT',payload):await request(auth,'/lol-perks/v1/pages','POST',payload);
   const newId=target?.id||result?.id;
@@ -312,17 +331,25 @@ export async function writeRunePage({page,context,ownedPageId,installPath='',tre
   // Saving a page and selecting it are separate client operations. Keep the
   // existing click and replacement target; only select that verified page.
   // Interface reference: LeagueAkari commit 5109b2f7, league-client/perks.ts.
+  const partial=(message,preparationAbort=false)=>({complete:false,savedPageId:newId,selected:false,name:payload.name,message,...(preparationAbort?{preparationAbort:true}:{})});
+  // The read-back establishes ownership even when the next context check
+  // prevents us from selecting the verified page or continuing preparation.
+  let selectionContext,currentPhase;
+  try{
+   currentPhase=await request(auth,'/lol-gameflow/v1/gameflow-phase');
+   if(currentPhase===expected.phase){
+    selectionContext=await readContext(currentPhase);
+    currentPhase=await request(auth,'/lol-gameflow/v1/gameflow-phase');
+   }
+  }catch{return partial('符文已保存，但未能确认选人对象或阶段，尚未确认选用；请在客户端核对。',true);}
+  if(currentPhase!==expected.phase||!contextMatches(selectionContext,expected))return partial('符文已保存，但选人对象或对局阶段已变化，尚未选用该页；请在客户端核对。',true);
   if(confirmed.current!==true){
-   let currentPhase;try{currentPhase=await request(auth,'/lol-gameflow/v1/gameflow-phase');}catch{throw new Error('符文已保存，但未能确认当前阶段，尚未选用该页；请在客户端核对。');}
-   if(!allowedPhases.includes(currentPhase))throw new Error('符文已保存，但已离开可应用阶段，尚未选用该页；请在客户端核对。');
-   let selectionContext;try{selectionContext=await readContext(currentPhase);currentPhase=await request(auth,'/lol-gameflow/v1/gameflow-phase');}catch{throw Error('符文已保存，但未能确认选人对象，尚未选用该页；请在客户端核对。');}
-   if(currentPhase!==expected.phase||!contextMatches(selectionContext,expected))throw Error('符文已保存，但选人对象或对局已变化，尚未选用该页；请在客户端核对。');
-   try{await request(auth,'/lol-perks/v1/currentpage','PUT',newId);}catch{throw new Error('符文已保存，但客户端未能选用该页；请在客户端手动选用后核对。');}
-   let selected;try{selected=await request(auth,'/lol-perks/v1/pages');}catch{throw new Error('符文已保存，但无法确认选用结果；请在客户端核对当前符文页。');}
+   try{await request(auth,'/lol-perks/v1/currentpage','PUT',newId);}catch(error){return partial('符文已保存，但客户端未能选用该页；请在客户端手动选用后核对。',error?.preparationAbort===true);}
+   let selected;try{selected=await request(auth,'/lol-perks/v1/pages');}catch{return partial('符文已保存，但无法确认选用结果；请在客户端核对当前符文页。');}
    confirmed=Array.isArray(selected)?selected.find(p=>p.id===newId):null;
-   if(!matches(confirmed))throw new Error('客户端未确认完整符文页，请手动检查');
-   if(confirmed.current!==true)throw new Error('符文已保存，但客户端未确认选用该页；请在客户端手动选用后核对。');
+   if(!matches(confirmed))return partial('符文已保存，但选用后客户端未确认完整符文页，请手动检查。');
+   if(confirmed.current!==true)return partial('符文已保存，但客户端未确认选用该页；请在客户端手动选用后核对。');
   }
-  return {pageId:newId,name:payload.name};
+  return {complete:true,savedPageId:newId,pageId:newId,selected:true,name:payload.name};
  }catch(e){if(e.status===400||e.status===409)throw new Error(target?'客户端暂不允许替换符文，请确认仍在大厅或选人阶段后重试。':'没有可替换的符文页，且客户端未能新建。请检查符文页编辑权限和剩余名额。');throw e;}
 }

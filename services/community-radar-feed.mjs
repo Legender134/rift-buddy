@@ -102,20 +102,21 @@ export function createCommunityRadarFeedSync({root,getData,fetcher=fetch,clock=(
    const result=verified??await fetchCommunityRadarFeed(data,{fetcher,clock,keys});
    const current=()=>request.current()&&checks.get(patch)===attempt;
    if(!result||!current())return null;
+   const permit=canActivate.capture?.()||canActivate;
+   const beforePromote=permit.refresh?async()=>{if(!await permit.refresh())throw activationDeferred;}:null;
    const allowActivation=()=>{
     if(!isFresh(result.manifest.publishedAt,Date.parse(clock())))throw activationExpired;
-    if(!canActivate())throw activationDeferred;
+    if(!permit())throw activationDeferred;
     return true;
    };
    try{
     allowActivation();
     const {payload,envelope,asset}=result;
     await commitReferenceCache(filename,{envelope,asset:asset.toString('base64')},{
-     write,current:()=>current()&&allowActivation(),commit:()=>{data.communityRadar=payload;},
+     write,beforePromote,current:()=>current()&&allowActivation(),commit:()=>{data.communityRadar=payload;onUpdate(payload);},
     });
     attempt.at=Date.parse(clock());
     attempt.interval=12*3600000;
-    onUpdate(payload);
     return payload;
    }catch(error){
     if(error!==activationDeferred&&error!==activationExpired)throw error;

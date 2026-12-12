@@ -34,6 +34,7 @@ export function createReferenceActionHandler(ctx) {
       }
       s.referenceKind = 'champions';
       s.referenceHero = el.dataset.id;
+      if (!el.dataset.referenceRole) s.referenceRole = 'all';
       s.referenceTab = el.dataset.tab === 'changes' ? 'changes' : 'skills';
       s.referenceSkill = 'Q';
       s.referenceVariant = 0;
@@ -181,7 +182,7 @@ export function createReferenceActionHandler(ctx) {
         patch: s.data.patch,
         catalogChoice: s.saved.draft?.catalogChoice,
       });
-      await ctx.prepareHeroClick({id, role, mode: 'rift', ...creativeComboContext(combo)});
+      await ctx.prepareCandidate(el, {id, role, mode: 'rift', ...creativeComboContext(combo)});
       return true;
     }
     return false;

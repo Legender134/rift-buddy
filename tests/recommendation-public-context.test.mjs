@@ -8,10 +8,17 @@ const session={localPlayerCellId:0,myTeam:[{cellId:0,championId:0,assignedPositi
 test('public picks invalidate saved-suggestion fit even when the saved slots are unchanged',()=>{
  const key=recommendationKey({...input,clientSession:session});
  assert.notEqual(key,recommendationKey(input),'Online verification differs from an offline planned team');
- for(const patch of [{championId:267},{championPickIntent:267},{assignedPosition:'MIDDLE'}]){
+ for(const patch of [{championId:267},{assignedPosition:'MIDDLE'}]){
   assert.notEqual(key,recommendationKey({...input,clientSession:{...session,myTeam:session.myTeam.map(p=>p.cellId===1?{...p,...patch}:p)}}));
  }
  assert.notEqual(key,recommendationKey({...input,clientSession:session,slots:input.slots.map(s=>s.role==='support'?{...s,clientCellId:1,manualPosition:true}:s)}));
+});
+
+test('a public hover invalidates the recommendation only when preselection participates',()=>{
+ const hovering={...session,myTeam:session.myTeam.map(player=>player.cellId===1?{...player,championPickIntent:267}:player)};
+ const key=(clientSession,includePreselected)=>recommendationKey({...input,clientSession,includePreselected});
+ assert.equal(key(session,false),key(hovering,false));
+ assert.notEqual(key(session,true),key(hovering,true));
 });
 
 test('names, transport timing and public player ordering cannot invalidate an unchanged recommendation',()=>{

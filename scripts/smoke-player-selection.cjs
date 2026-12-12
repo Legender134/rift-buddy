@@ -1,4 +1,5 @@
 const {app,screen,globalShortcut,ipcMain,session}=require('electron');
+const publishObservation=require('./smoke-window-observation.cjs');
 const fs=require('node:fs/promises'),path=require('node:path'),assert=require('node:assert/strict'),https=require('node:https'),http=require('node:http'),cp=require('node:child_process'),{EventEmitter}=require('node:events'),{pathToFileURL}=require('node:url');
 const root=path.resolve(process.env.RIFT_BUDDY_USER_DATA),windows=[],handlers=new Map(),attempts=[],results=[],writes=[],pointerChecks=[],guideRequests=[],runeRequests=[];
 let diagnosticMain,diagnosticSide,holdNextForcedStatus=false,releaseForcedStatus;
@@ -47,7 +48,7 @@ async function run(){
  const js=(window,code)=>window.webContents.executeJavaScript(code,true),event=window=>({sender:window.webContents,senderFrame:window.webContents.mainFrame}),state=async()=>structuredClone((await handlers.get('bootstrap')(event(main))).state);
  const control=async(window,selector)=>{await until(()=>js(window,'!!document.querySelector('+JSON.stringify(selector)+')&&!document.querySelector('+JSON.stringify(selector)+').disabled'),'Enabled control missing '+selector);await js(window,'document.querySelector('+JSON.stringify(selector)+').click()');};
  await until(()=>js(main,'!!document.querySelector("[data-client-connect]")'),'Main connection control missing');await until(()=>observer,'Native observer fixture missing');
- const area=screen.getPrimaryDisplay().workArea,anchor={x:area.x+20,y:area.y+20,width:Math.max(600,area.width-500),height:Math.min(800,area.height-40)};observer.stdout.emit('data',JSON.stringify({client:{...screen.dipToScreenRect(null,anchor),foreground:false,minimized:false},game:null})+'\n');
+ const area=screen.getPrimaryDisplay().workArea,anchor={x:area.x+20,y:area.y+20,width:Math.max(600,area.width-500),height:Math.min(800,area.height-40)};publishObservation(observer,{client:{...screen.dipToScreenRect(null,anchor),foreground:false,minimized:false}});
  await control(main,'[data-client-connect]');await until(()=>{side=windows.find(window=>!window.isDestroyed()&&window.webContents.getURL().includes('surface=companion'));return side;},'Independent sidebar missing');diagnosticSide=side;
  const avatar=(window,id)=>window===main?'[data-action=build][data-prepare-click=true][data-role=bottom][data-id='+id+']':'[data-action=companion-preview][data-role=bottom][data-id='+id+']';
  async function point(window,selector){
@@ -67,14 +68,28 @@ async function run(){
   await until(()=>js(window,'(()=>{const pressed=window.__pressedHero;return !!pressed&&pressed.isConnected&&pressed===document.querySelector('+JSON.stringify(selector)+')&&!pressed.disabled&&pressed.matches(":active");})()'),'Native mouseDown did not press the real hero button');
   if(withRefresh){
    const before=(await handlers.get('data-snapshot')(event(window))).revision;refresh++;await handlers.get('client-status')(event(window),true);
-   const catalog=(await handlers.get('data-snapshot')(event(window))).data.catalog,entry=structuredClone(catalog.duos[0]);entry.id='local-pointer-refresh';entry.name='鼠标按住期间刷新 '+refresh;
+   const catalog=(await handlers.get('data-snapshot')(event(window))).data.catalog;
+   // Copying wind-rock imports a rune dependency. Renaming the existing
+   // wind-cow copy publishes real data with the same review fingerprint.
+   const localId=withRefresh==='review'?'local-pointer-runes':'local-pointer-refresh';
+   const entry=structuredClone(catalog.duos.find(row=>row.id===localId)||catalog.duos.find(row=>row.id===(withRefresh==='review'?'wind-rock':'wind-cow')));
+   entry.id=localId;entry.name='鼠标按住期间刷新 '+refresh;
    const changed=await handlers.get('catalog-personal')(event(window),entry);assert.ok(changed.dataRevision>before,'A real main-process catalog update must publish data');
    await until(()=>js(window,'window.__pointerProbe.client>'+observed+'&&window.__pointerProbe.data>='+changed.dataRevision),'The pressed renderer did not receive the actual status and data publications');
    await js(window,'new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
    assert.equal(await js(window,'window.__pressedHero.isConnected&&window.__pressedHero===document.querySelector('+JSON.stringify(selector)+')'),true,'Refresh replaced the actual pressed hero button before mouseUp');
    pointerChecks.push({surface:window===main?'main':'sidebar',hero:id,statusRefresh:true,dataRevision:changed.dataRevision,sameDomButton:true});
   }
-  const start=performance.now(),before=results.length;mouse(window,'mouseUp',p);
+  const start=performance.now(),before=results.length,attemptCount=attempts.length;mouse(window,'mouseUp',p);
+  if(withRefresh==='review'){
+   await until(()=>js(window,'document.querySelector("#toast.show.error")?.textContent.includes("已变化")'),'Changed rune review was not rejected');
+   await until(()=>js(window,`(()=>{
+    const current=document.querySelector(${JSON.stringify(selector)});
+    return current&&!window.__pressedHero.isConnected&&current.dataset.heroContext!==window.__pressedHero.dataset.heroContext;
+   })()`),'The refreshed avatar did not replace the rejected review after pointer release');
+   assert.equal(attempts.length,attemptCount,'A stale avatar went to the client after the rune review changed');
+   pointerChecks.push({hero:id,staleReviewRejected:true});return;
+  }
   if(!expectSuccess){
    await until(()=>results.slice(before).some(value=>value.input.preselectOnly&&value.input.champion===id&&value.result.steps?.hover?.status==='failed'),'The real avatar did not receive its refusal');
    await until(()=>js(window,'document.querySelector("#toast")?.matches(".show.error")&&!!document.querySelector("#toast").textContent'),'The actual avatar refused without a visible reason');
@@ -129,6 +144,7 @@ async function run(){
  assert.equal(attempts.some(value=>!value.preselectOnly),false,'Configuration must still wait for the follow-up client context');
  releaseForcedStatus();releaseForcedStatus=null;
  await assertCompleted('Ashe');await control(side,'[data-action=companion-tab][data-tab=recommend]');await control(main,'[data-action=task-compare]');
+ await nativeClick(main,'Jinx','review');
  await nativeClick(main,'Jinx',true);await assertCompleted('Jinx');await control(side,'[data-action=companion-tab][data-tab=recommend]');
  // An explicit rune configuration switch is outside the avatar queue. It must not
  // swallow the automatic default for the hero chosen while that write waits.

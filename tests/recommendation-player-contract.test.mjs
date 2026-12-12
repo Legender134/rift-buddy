@@ -67,7 +67,8 @@ test('real room bindings reach production search with each of two through five m
   const controlled=roles.slice(0,count),input=fixture(controlled);
   input.slots=input.slots.map((slot,clientCellId)=>({...slot,clientCellId}));
   const client={connected:true,phase:'ChampSelect',session:{gameId:8000+count,localPlayerCellId:0,myTeam:roles.map((role,cellId)=>({cellId,assignedPosition:positions[cellId],championId:controlled.includes(role)?0:Number(game.champions.find(hero=>hero.id===preferred[role]).key)})),theirTeam:[],actions:[]},party:{status:'known',members:controlled.map((role,cellId)=>({cellId,local:cellId===0,publicRiotId:'Player'+cellId+'#CN1'}))}};
-  const room={room:'482913',mode:'client',transport:'relay',link:'connected',championUsage:true,members:controlled.map((role,index)=>({nick:'Player'+index+'#CN1',self:index===0,online:true,share:{pick:{role,champion:preferred[role]},championUsage:{version:1,mass:1,usage:profile(role).usage}}}))};
+  const memberId=index=>String(index+1).repeat(16);
+  const room={room:'482913',mode:'client',transport:'relay',link:'connected',championUsage:true,memberBindingGameId:String(8000+count),memberBindings:controlled.slice(1).map((_,index)=>({memberId:memberId(index+1),cellId:index+1})),members:controlled.map((role,index)=>({nick:'房间别名'+index,memberId:memberId(index),self:index===0,online:true,share:{pick:{role,champion:preferred[role]},championUsage:{version:1,mass:1,usage:profile(role).usage}}}))};
   const summary={status:'ready',session:'a'.repeat(32),usage:profile('top').usage};
   const context=roomFamiliarityContext({client,room,slots:input.slots,scope:'party',ownRole:'top',summary,mass:1});
   assert.deepEqual(Object.keys(context.familiarityByRole).sort(),[...controlled].sort());

@@ -6,7 +6,7 @@ import {electronExecutable} from './electron-runtime.mjs';
 import {defaultState,saveState} from '../services/storage.mjs';
 import {createSlots} from '../src/core/recommend.mjs';
 const root=await fs.mkdtemp(path.resolve('.local/pick-eligibility-smoke-'));
-const phases=['owned','restart','empty','banned','enemy','mirror','position','position-solo','position-restart','offline','locked','library','library-solo'];
+const phases=['owned','restart','empty','banned','enemy','enemy-selecting','mirror','position','position-solo','position-restart','offline','locked','library','library-solo'];
 for(const phase of phases){
  const profile=path.join(root,phase==='restart'?'owned':phase==='position-restart'?'position':phase);await fs.mkdir(profile,{recursive:true});
  if(!phase.endsWith('restart')){

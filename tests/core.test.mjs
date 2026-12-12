@@ -35,7 +35,7 @@ test('small candidate pool remains fully reachable by reroll',()=>{
  assert.equal(first.length,3);assert.equal(next.length,1);assert.ok(!first.some(r=>r.id===next[0].id));
 });
 test('automatic imports track changed picks and role swaps without displacing manual choices',()=>{
- const session={myTeam:[{cellId:1,championId:hero('Ashe').key,assignedPosition:'BOTTOM'},{cellId:2,championId:hero('Lux').key,assignedPosition:'UTILITY'}]};
+ const session={myTeam:[{cellId:1,championId:hero('Ashe').key,assignedPosition:'BOTTOM',pickState:'locked'},{cellId:2,championId:hero('Lux').key,assignedPosition:'UTILITY',pickState:'locked'}]};
  let draft=mergeClientSession(createSlots(),session,data.champions).slots;
  assert.equal(draft[3].clientCellId,1);
  session.myTeam[0].championId=hero('Jhin').key;draft=mergeClientSession(draft,session,data.champions).slots;

@@ -59,7 +59,7 @@ export function historyTooltipView(data,{kind,id,participant,game,label:heading,
 // One top-layer tooltip per page; it is not clipped by card/table scrolls.
 // Callers supply the attribute namespace and the content renderer, so the same
 // layer serves the history tabs and the ongoing-game page.
-export function bindHistoryTooltips({document:doc,attribute='data-history-tip',render,getData,getGame,setTimer=setTimeout,clearTimer=clearTimeout,tooltipId='history-hover-detail'}={}){
+export function bindHistoryTooltips({document:doc,attribute='data-history-tip',render,getData,getGame,allow=()=>true,setTimer=setTimeout,clearTimer=clearTimeout,tooltipId='history-hover-detail'}={}){
  const selector=`[${attribute}]`; let tip=null,target=null,showTimer=null,hideTimer=null;
  const cancel=()=>{clearTimer(showTimer);clearTimer(hideTimer);};
  function close(){cancel();target?.removeAttribute('aria-describedby');target=null;if(tip){tip.remove();tip=null;}}
@@ -79,7 +79,7 @@ export function bindHistoryTooltips({document:doc,attribute='data-history-tip',r
   const top=Math.max(8,Math.min(view.innerHeight-height-8,bounds.top));tip.style.left=left+'px';tip.style.top=top+'px';
  }
  function show(next){
-  if(!next?.isConnected)return;close();target=next;const data=getData(),game=getGame?.(next);
+  if(!next?.isConnected||!allow(next))return;close();target=next;const data=getData(),game=getGame?.(next);
   const custom=render?.(next,data);const html=custom??(data?historyTooltipView(data,{kind:next.dataset.historyTip,id:Number(next.dataset.tipId),label:next.dataset.tipTitle,text:next.dataset.tipText,participant:(game?.participants||[]).find(player=>String(player.id)===next.dataset.tipPlayer),game}):'');
   if(!html)return close();
   tip=doc.createElement('div');tip.id=tooltipId;tip.className='history-hover';tip.setAttribute('role','tooltip');tip.setAttribute('popover','manual');
@@ -88,7 +88,7 @@ export function bindHistoryTooltips({document:doc,attribute='data-history-tip',r
   tip.addEventListener('pointerenter',()=>clearTimer(hideTimer));tip.addEventListener('pointerleave',()=>{hideTimer=setTimer(close,100);});
   position();
  }
- function enter(event){const next=event.target.closest?.(selector);if(!next||event.relatedTarget&&next.contains(event.relatedTarget))return;cancel();if(next===target)return;showTimer=setTimer(()=>show(next),180);}
+ function enter(event){const next=event.target.closest?.(selector);if(!next||!allow(next)||event.relatedTarget&&next.contains(event.relatedTarget))return;cancel();if(next===target)return;showTimer=setTimer(()=>show(next),180);}
  function leave(event){const old=event.target.closest?.(selector);if(!old||old.contains(event.relatedTarget))return;clearTimer(showTimer);if(tip?.contains(event.relatedTarget))return;clearTimer(hideTimer);hideTimer=setTimer(close,120);}
  doc.addEventListener('pointerover',enter);doc.addEventListener('pointerout',leave);
  doc.addEventListener('focusin',event=>{const next=event.target.closest?.(selector);if(next)show(next);});

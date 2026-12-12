@@ -9,7 +9,7 @@ import {loadAbilities} from './abilities.mjs';
 import {loadCachedAbilitiesFeed} from './abilities-feed.mjs';
 import * as imageCache from './image-cache.mjs';
 import {applyFeedBundle,feedHash} from './data-feed.mjs';
-import {pureGameSnapshot,generationBaseIdentity} from './data-generation.mjs';
+import {prepareGameSnapshot,generationBaseIdentity} from './data-generation.mjs';
 import {readValidatedSnapshot,validSnapshot} from './data.mjs';
 import {validReferenceForUse,validHexReference,compareBuildPatches} from '../src/core/builds.mjs';
 import {validRankingReference,newerRanking} from '../src/core/rankings.mjs';
@@ -53,7 +53,8 @@ export async function createGameDataPreparer({bundleRoot,localRoot,catalogSummar
  const bundledAbilities=await loadAbilities(bundleRoot,bundled),bundledImages=new Map(images.imageEntries({...bundled,abilityReference:bundledAbilities}));
  const spellbook=spells&&spells.version===bundled.version?spells.champions||{}:{};
  return async function prepare(game,{current={},restore=false,bundle=null,manifest=null}={}){
-  const next=pureGameSnapshot(game),heroes=new Map(next.champions.map(c=>[c.id,c]));if(!validSnapshot(next))throw Error('准备的基础资料不完整');
+  if(!validSnapshot(game))throw Error('准备的基础资料不完整');
+  const next=prepareGameSnapshot(game),heroes=new Map(next.champions.map(c=>[c.id,c]));
   const roots=[bundleRoot,localRoot];
   [next.buildSources,next.opponentBuildSources,next.pairStatistics,next.rankings,next.patchNotes,next.hexBuilds]=await Promise.all([
    loadBuildSources(roots,next),loadOpponentBuildSources(localRoot,next),loadPairStatisticsCache([path.join(bundleRoot,'pair-statistics.json'),path.join(localRoot,'pair-statistics-cache.json')],next),loadRankings(roots,next),loadPatchNotes(bundleRoot,next),loadHexBuilds(roots,next),
@@ -73,7 +74,7 @@ export async function createGameDataPreparer({bundleRoot,localRoot,catalogSummar
   selectBuildSource(next,buildSource()||current.buildSource);
   if(bundle)applyFeedBundle(next,bundle,manifest);
   const identity=generationBaseIdentity(next),matchesBundle=identity===bundledIdentity;
-  next.gameBaseIdentity=identity;
+  Object.defineProperty(next,'gameBaseIdentity',{value:identity,enumerable:true});
   // Kick off all three optional signed feed reads concurrently once next.hexBuilds is finalized,
   // overlapping their disk I/O with image override checks and catalog validation.
   const optionalFeedsPromise=readOptionalStatistics(localRoot,next);
