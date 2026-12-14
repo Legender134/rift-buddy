@@ -6,7 +6,7 @@ let state=null;
 let session=null,regionsScheduled=false,lastRegionKey=null;
 let shell=null,ownedIds=[],detailsMarkup='';
 const rowsById=new Map();
-const interaction=holdRenderDuringPointer({document,root,render:()=>render(state),selector:'[data-remove-id], [data-action="clear"]'});
+const interaction=holdRenderDuringPointer({document,root,render:()=>render(state),selector:'[data-remove-id], [data-action="clear"], [data-pick-recent-id], [data-action="dismiss-recent"]'});
 
 const tierCls=t=>t==='S'?'tier-s':t==='A'?'tier-a':t==='C'?'tier-c':'tier-b';
 const rarityCls=r=>({kPrismatic:'r-prismatic',kGold:'r-gold',kSilver:'r-silver'})[r]||'';
@@ -20,12 +20,16 @@ function scheduleRegions(){
 
 function reportRegions(){
  const augs=root.querySelector('.hud-augs');
- const controls=[...root.querySelectorAll('.hud-head, [data-remove-id], [data-action="clear"]')];
+ const controls=[
+  ...root.querySelectorAll('.hud-head, [data-remove-id], [data-action="clear"]'),
+  ...root.querySelectorAll('[data-pick-recent-id], [data-action="dismiss-recent"]'),
+ ];
  if(augs&&augs.scrollHeight>augs.clientHeight)controls.push(augs);
  const viewport=augs?.getBoundingClientRect();
  const rows=controls.map(el=>{
   const {x,y,width,height,bottom}=el.getBoundingClientRect();
-  if(!el.hasAttribute('data-remove-id'))return {x,y,width,height};
+  if(!el.hasAttribute('data-remove-id')&&!el.hasAttribute('data-pick-recent-id')&&!el.hasAttribute('data-action')||el.dataset?.action==='clear')return {x,y,width,height};
+  if(!viewport)return {x,y,width,height};
   const top=Math.max(y,viewport.top);
   return {x,y:top,width,height:Math.min(bottom,viewport.bottom)-top};
  }).filter(row=>row.height>0);
@@ -52,7 +56,7 @@ function createShell(){
   <header class="hud-head hud-bar"><span class="hud-head-title" title="按住顶部可拖动位置，重置布局可恢复默认"><span class="hud-stripe hex" aria-hidden="true"></span><span class="hud-count"></span></span><button type="button" class="hud-control" data-action="clear">清空</button></header>
   <div class="hud-augs hud-scroll"><div class="hud-aug-list"></div><div class="hud-details"></div></div>
  </section>`;
- return {count:root.querySelector('.hud-count'),list:root.querySelector('.hud-aug-list'),details:root.querySelector('.hud-details')};
+ return {count:root.querySelector('.hud-count'),clear:root.querySelector('[data-action="clear"]'),list:root.querySelector('.hud-aug-list'),details:root.querySelector('.hud-details')};
 }
 
 function updateAugment(a){
@@ -79,7 +83,22 @@ function updateAugment(a){
  return row.el;
 }
 
+function recentOfferView(recent){
+ if(!recent?.offers?.length)return '';
+ const isSwap=recent.mode==='swap';
+ const title=isSwap?'已自动同步 · 选错了可换选':'刚结束选卡 · 点选实际拿到的';
+ const dismissLabel=isSwap?'关闭换选提示':'忽略本轮选卡';
+ return `<div class="hud-recent">
+  <div class="hud-recent-head">
+   <span>${title}</span>
+   <button type="button" class="hud-control hud-dismiss" data-action="dismiss-recent" aria-label="${dismissLabel}">×</button>
+  </div>
+  <div class="hud-recent-chips">${recent.offers.map(a=>`<button type="button" class="hud-control hud-recent-btn ${rarityCls(a.rarity)}" data-pick-recent-id="${e(a.id)}">${e(a.name)}</button>`).join('')}</div>
+ </div>`;
+}
+
 function detailView(value){
+ const recentHtml=recentOfferView(value.recentOffer);
  const itemsHtml=(value.items||[]).map(item=>`<div class="hud-item ${item.signature?'is-sig':''}" title="${e(item.name)}${item.fromAugmentName?' · 适配 '+e(item.fromAugmentName):''}">
   <img src="${e(imgSrc('item',item.id))}" alt="${e(item.name)}">
  </div>`).join('');
@@ -89,6 +108,7 @@ function detailView(value){
  const firstItemSource=['Mayhem:Meta',value.patch].filter(Boolean).join(' · ');
 
  return `
+  ${recentHtml}
   ${next||value.cue?`<div class="hud-hints">
    ${next?`<div class="hud-next hud-numbers" title="${e(next.reason)}"><span>${value.inventoryKnown?'下一件推荐':'首件参考'}</span><img src="${e(imgSrc('item',next.id))}" alt=""><b>${e(next.name)}</b>${firstItemStats?`<small>${e(firstItemStats)}</small><small>${e(firstItemSource)}</small>`:''}</div>`:''}
    ${value.cue?`<p class="hud-cue" title="${e(value.cue)}">${e(value.cue)}</p>`:''}
@@ -105,7 +125,8 @@ function render(value){
  const nextSession=JSON.stringify([value?.gameId,value?.hero?.id??value?.hero]);
  if(session!==nextSession)reset(nextSession);
  const owned=value?.ownedAugments||[];
- if(!owned.length){
+ const hasRecent=Boolean(value?.recentOffer?.offers?.length);
+ if(!owned.length&&!hasRecent){
   if(shell)reset(nextSession);
   scheduleRegions();
   return;
@@ -118,8 +139,9 @@ function render(value){
  }
  if(value.presentation)applyPresentation(value.presentation);
  shell??=createShell();
+ shell.count.textContent=owned.length?`已选海克斯 · ${owned.length}`:'刚结束选卡';
+ if(shell.clear)shell.clear.hidden=!owned.length;
  if(!sameOwned){
-  shell.count.textContent=`已选海克斯 · ${owned.length}`;
   const current=new Set(ids);
   for(const [id,row] of rowsById)if(!current.has(id)){
    row.el.remove();
@@ -143,8 +165,11 @@ function render(value){
 
 root.addEventListener('click',event=>{
  const remove=event.target.closest('[data-remove-id]');
- if(remove)api.remove(Number(remove.dataset.removeId)).catch(()=>{});
- else if(event.target.closest('[data-action="clear"]'))api.clear().catch(()=>{});
+ if(remove){api.remove(Number(remove.dataset.removeId)).catch(()=>{});return;}
+ const pickRecent=event.target.closest('[data-pick-recent-id]');
+ if(pickRecent){api.pick?.(Number(pickRecent.dataset.pickRecentId))?.catch(()=>{});return;}
+ if(event.target.closest('[data-action="dismiss-recent"]')){api.dismissRecent?.()?.catch(()=>{});return;}
+ if(event.target.closest('[data-action="clear"]'))api.clear().catch(()=>{});
 });
 window.addEventListener('resize',scheduleRegions);
 root.addEventListener('scroll',scheduleRegions,true);

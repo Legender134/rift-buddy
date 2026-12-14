@@ -33,10 +33,10 @@ export function rankAugmentOptions(args){return rankedOptions(args,createAdvice(
 function rerollAdvice(args,rows){
  const options=unique(args.options,4),known=new Set(args.data.augments.map(a=>a.id)),owned=new Set(unique(args.owned,HEX_OWNED_LIMIT));
  if(!championOf(args))return {recommended:false,status:'hero',text:'选择英雄后再比较。'};
- if(options.length!==3||options.some(id=>!known.has(id)||owned.has(id)))return {recommended:false,status:'incomplete',text:'先录入3个不同的实际选项，再判断是否重随。'};
+ if(options.length<3||options.length>4||options.some(id=>!known.has(id)||owned.has(id)))return {recommended:false,status:'incomplete',text:'先录入3～4个不同的实际选项，再判断是否重随。'};
  const best=rows.find(row=>row.top);
  if(best)return {recommended:false,status:'choice',text:`先看${best.name}的触发条件，不必为凑流派急着重随。`};
- if(hexContext(args)&&rows.length===3&&rows.every(row=>row.mechanicReviewed&&row.level==='conflict'))return {recommended:true,status:'conflict',text:'三项都与已选强化存在已核对冲突，可以考虑重随；新选项仍是随机的。'};
+ if(hexContext(args)&&rows.length>=3&&rows.length<=4&&rows.every(row=>row.mechanicReviewed&&row.level==='conflict'))return {recommended:true,status:'conflict',text:`${rows.length===4?'四项':'三项'}都与已选强化存在已核对冲突，可以考虑重随；新选项仍是随机的。`};
  const unresolved=rows.filter(row=>!row.mechanicReviewed||!hexContext(args)).length;
  return {recommended:false,status:'review',text:unresolved?`${unresolved}项适配尚待核对，不能因此判断重随更好。`:'先比较触发条件与当前打法，暂不判断重随更好。'};
 }

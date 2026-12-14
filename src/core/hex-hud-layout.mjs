@@ -1,12 +1,14 @@
 import {hexMicroPlacement} from './hex-micro.mjs';
 import {fitWindow} from './window-placement.mjs';
 
-export function computeHexHudBounds(ownedCount,itemCount,game,area,{scale=1,nextItem,cue,microWindows,offset}={}){
+export function computeHexHudBounds(ownedCount,itemCount,game,area,{scale=1,nextItem,cue,recentOffer,microWindows,offset}={}){
  const anchor=game||area;
- const rows=Math.max(1,ownedCount);
+ const recentCount=Array.isArray(recentOffer?.offers)?recentOffer.offers.length:0;
+ const rows=recentCount>0&&ownedCount===0?0:Math.max(1,ownedCount);
  const width=Math.min(area.width,Math.ceil(256*scale));
  // One column. The header stays pinned and unusually long rows or notes can scroll.
- const listHeight=rows*35+(rows-1)*5;
+ const listHeight=rows>0?rows*35+(rows-1)*5:0;
+ const recentHeight=recentCount>0?Math.ceil((28+Math.ceil(recentCount/2)*28)*scale):0;
  const gearRows=Math.ceil(itemCount/6);
  const wrappedLabelHeight=gearRows>1?Math.ceil(16*scale)+4:0;
  // The gear section has 13 DIP of spacing, 25 DIP icons and 4 DIP row gaps.
@@ -14,7 +16,7 @@ export function computeHexHudBounds(ownedCount,itemCount,game,area,{scale=1,next
  const nextHeight=nextItem?(Number.isFinite(nextItem.winRate)?70:26)*scale:0;
  const cueHeight=cue?Math.ceil(36*scale):0;
  const height=Math.min(area.height,Math.max(200,Math.round(area.height*.56)),
-  Math.ceil(44+listHeight+gearHeight+nextHeight+cueHeight));
+  Math.ceil(44+listHeight+recentHeight+gearHeight+nextHeight+cueHeight));
  if(Number.isInteger(offset?.x)&&Number.isInteger(offset?.y)){
   return fitWindow({x:anchor.x+offset.x,y:anchor.y+offset.y,width,height},area,
    {minWidth:width,minHeight:height,maxWidth:width,maxHeight:height});

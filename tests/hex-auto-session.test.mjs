@@ -83,3 +83,40 @@ test('RB-04 observes a round close only after consecutive foreground negative fr
  assert.deepEqual(session.onDetection({visible:false}),{action:'hide',reason:'closed'});
  assert.equal(session.onDetection({visible:true,slots}).action,'show');
 });
+
+test('cardSlotAtPoint maps 4-card geometry and fallback columns cleanly',()=>{
+ const geo4={normCentersX:[0.25,0.4167,0.5833,0.75],normTitleY:0.46};
+ assert.equal(cardSlotAtPoint({x:480,y:520},bounds,geo4),0);
+ assert.equal(cardSlotAtPoint({x:800,y:520},bounds,geo4),1);
+ assert.equal(cardSlotAtPoint({x:1120,y:520},bounds,geo4),2);
+ assert.equal(cardSlotAtPoint({x:1440,y:520},bounds,geo4),3);
+ assert.equal(cardSlotAtPoint({x:180,y:520},bounds,geo4),null);
+ // Fallback 4-card layout without OCR geometry
+ assert.equal(cardSlotAtPoint({x:480,y:520},bounds,null,{slotCount:4}),0);
+ assert.equal(cardSlotAtPoint({x:800,y:520},bounds,null,{slotCount:4}),1);
+ assert.equal(cardSlotAtPoint({x:1120,y:520},bounds,null,{slotCount:4}),2);
+ assert.equal(cardSlotAtPoint({x:1440,y:520},bounds,null,{slotCount:4}),3);
+});
+
+test('auto session ignores stale hover after moving off-card and freezes click slot once closing starts',()=>{
+ const slots=[{slot:0,id:1156},{slot:1,id:1030},{slot:2,id:1048},{slot:3,id:1004}];
+ const geo4={normCentersX:[0.25,0.4167,0.5833,0.75],normTitleY:0.46};
+
+ // 1. Hover card 1, move cursor off-card (e.g. hide button) for > offCardGraceMs before close -> no phantom pick
+ const s1=createHexAutoSession({autoCommitPick:true,closeConfirmFrames:2,offCardGraceMs:600});
+ s1.onDetection({visible:true,slots,foreground:true,now:1000});
+ assert.equal(s1.noteCursor({x:800,y:520},bounds,1100,geo4),1);
+ assert.equal(s1.noteCursor({x:960,y:900},bounds,1300,geo4),null);
+ assert.equal(s1.onDetection({visible:false,foreground:true,now:2000}).action,'noop');
+ assert.deepEqual(s1.onDetection({visible:false,foreground:true,now:2320}),{action:'hide',reason:'closed'});
+
+ // 2. Click card 3, then sweep cursor over card 0 during close confirmation -> keeps card 3!
+ const s2=createHexAutoSession({autoCommitPick:true,closeConfirmFrames:3,offCardGraceMs:600});
+ s2.onDetection({visible:true,slots,foreground:true,now:1000});
+ assert.equal(s2.noteCursor({x:1440,y:520},bounds,1200,geo4),3);
+ assert.equal(s2.onDetection({visible:false,foreground:true,now:1350}).action,'noop');
+ // Mouse sweeps across slot 0 while already walking in ARAM during confirmation frames
+ s2.noteCursor({x:480,y:520},bounds,1500,geo4);
+ assert.equal(s2.onDetection({visible:false,foreground:true,now:1670}).action,'noop');
+ assert.deepEqual(s2.onDetection({visible:false,foreground:true,now:1990}),{action:'picked',id:1004,slot:3});
+});

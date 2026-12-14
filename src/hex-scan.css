@@ -7,6 +7,8 @@ html,body{margin:0;padding:0;background:transparent;overflow:hidden;font-family:
 #hex-scan-root :where(div,article,button,img){box-sizing:border-box}
 .scan-wrap{display:grid;gap:4px;padding:2px 2px 4px}
 .scan-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));justify-items:center}
+.scan-grid[data-cols="4"]{grid-template-columns:repeat(4,minmax(0,1fr))}
+.scan-grid[data-cols="4"] .scan-card{width:calc(100% - 8px);padding:6px 7px}
 .scan-card{
  --scan-bg:var(--hud-bg);
  --scan-border:var(--hud-border);

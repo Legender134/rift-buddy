@@ -1,6 +1,8 @@
 const {contextBridge,ipcRenderer}=require('electron');
 contextBridge.exposeInMainWorld('hexHud',Object.freeze({
  bootstrap:()=>ipcRenderer.invoke('hex-hud-bootstrap'),
+ pick:id=>ipcRenderer.invoke('hex-hud-pick',id),
+ dismissRecent:()=>ipcRenderer.invoke('hex-hud-dismiss'),
  remove:id=>ipcRenderer.invoke('hex-hud-remove',id),
  clear:()=>ipcRenderer.invoke('hex-hud-clear'),
  regions:(rows,view)=>ipcRenderer.invoke('hex-hud-regions',rows,view),

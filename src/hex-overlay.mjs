@@ -10,7 +10,8 @@ export function hexOverlayState(result){
   if(!match&&!partial)return card;
   const conflict=card.conflicts[0];
   const notes=[];
-  if(partial)notes.push(`仅识别到 ${verdict.cards.length}/3 张候选，请补全后再比较首选`);
+  const expected=verdict.expectedCount===4||result.slots?.length===4?4:3;
+  if(partial)notes.push(`仅识别到 ${verdict.cards.length}/${expected} 张候选，请补全后再比较首选`);
   if(conflict)notes.unshift(conflict);
   if(match){
    const warning=card.radarConflict||match.evidenceTier==='conflict-warning';

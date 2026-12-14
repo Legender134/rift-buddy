@@ -525,13 +525,14 @@ function createIconProbe(image,templates,slot){
  };
 }
 
-// Compute nominal 3-card icon & title ROIs relative to game window height (scales across 16:9, 16:10, 21:9).
-export function defaultHexCardSlots(width,height){
+// Compute nominal 3- or 4-card icon & title ROIs relative to game window height (scales across 16:9, 16:10, 21:9).
+export function defaultHexCardSlots(width,height,count=3){
  const cx=width/2,unit=height;
- const offsets=[-0.345,0,0.345];
- const iconSize=Math.round(unit*0.095);
+ const four=count===4;
+ const offsets=four?[-0.45,-0.15,0.15,0.45]:[-0.345,0,0.345];
+ const iconSize=Math.round(unit*(four?0.088:0.095));
  const iconCenterY=Math.round(unit*0.315);
- const titleWidth=Math.round(unit*0.26);
+ const titleWidth=Math.round(unit*(four?0.22:0.26));
  const titleHeight=Math.round(unit*0.075);
  const titleTop=Math.round(unit*0.38);
  return offsets.map((dx,index)=>{
@@ -815,9 +816,9 @@ function buildOcrSlot(slotIdx,hit){
  };
 }
 
-// Detects the 3-card ARAM: Mayhem augment offer directly from wide-band WinRT OCR lines
+// Detects 3-card or 4-card ARAM: Mayhem augment offers directly from wide-band WinRT OCR lines
 // with pixel bounding boxes. Independent of resolution, DPI, aspect ratio, or HUD scale.
-// Returns exact pixel + normalized card geometry so overlays anchor pixel-perfectly above
+// Returns exact pixel + normalized card geometry so overlays anchor pixel-perfectly above/below
 // the real in-game cards and targeted icon rescue can fill any single OCR-missed slot.
 export function detectAugmentOffersFromOcrLines(lines,augments,{imageWidth=1920,imageHeight=1080,preferIds=null,unchangedOffer=false}={}){
  const W=Math.max(1,Number(imageWidth)||1920),H=Math.max(1,Number(imageHeight)||1080);
@@ -836,7 +837,7 @@ export function detectAugmentOffersFromOcrLines(lines,augments,{imageWidth=1920,
   .filter(l=>{
    if(!l.text)return false;
    const cx=l.x+l.width/2,cy=l.y+l.height/2;
-   return cx>=W*0.06&&cx<=W*0.94&&cy>=H*0.14&&cy<=H*0.78&&l.height>=8&&l.height<=H*0.09;
+   return cx>=W*0.04&&cx<=W*0.96&&cy>=H*0.14&&cy<=H*0.78&&l.height>=8&&l.height<=H*0.09;
   });
  if(!validLines.length)return empty;
 
@@ -875,16 +876,17 @@ export function detectAugmentOffersFromOcrLines(lines,augments,{imageWidth=1920,
  if(hits.length<2)return uncertain;
 
  // Cluster hits by horizontal row (card titles sit on the same baseline within ~4.5% H).
- const rowTol=H*0.05,minStep=H*0.18,maxStep=H*0.48,centerTol=H*0.15;
+ const rowTol=H*0.05,minStep=H*0.18,minStep4=H*0.15,maxStep=H*0.48,centerTol=H*0.15;
  const midX=W/2;
  let best=null;
 
  const consider=(arr,centersX,titleY,missingSlots,bonus)=>{
   const present=arr.filter(Boolean);
   const ids=new Set(present.map(p=>p.id));
-  if(ids.size<present.length)return; // Duplicate augment ID in same offer is not a valid 3-card row.
+  if(ids.size<present.length)return; // Duplicate augment ID in same offer is not a valid card row.
   const avgScore=present.reduce((s,p)=>s+p.score,0)/present.length;
-  const centerPenalty=Math.abs(centersX[1]-midX)/H;
+  const rowCenter=(centersX[0]+centersX[centersX.length-1])/2;
+  const centerPenalty=Math.abs(rowCenter-midX)/H;
   const rank=bonus+avgScore*2-centerPenalty*0.35;
   if(!best||rank>best.rank){
    best={rank,arr,centersX,titleY,missingSlots};
@@ -898,20 +900,58 @@ export function detectAugmentOffersFromOcrLines(lines,augments,{imageWidth=1920,
   const cols=[];
   for(const h of row){
    const prev=cols[cols.length-1];
-   if(prev&&h.cx-prev.cx<H*0.12){
+   if(prev&&h.cx-prev.cx<H*0.11){
     if(h.score>prev.score)cols[cols.length-1]=h;
    }else cols.push(h);
+  }
+  if(cols.length>=4){
+   for(let i=0;i<cols.length-3;i++){
+    for(let j=i+1;j<cols.length-2;j++){
+     for(let k=j+1;k<cols.length-1;k++){
+      for(let m=k+1;m<cols.length;m++){
+       const A=cols[i],B=cols[j],C=cols[k],D=cols[m];
+       const d1=B.cx-A.cx,d2=C.cx-B.cx,d3=D.cx-C.cx;
+       if(d1<minStep4||d1>maxStep||d2<minStep4||d2>maxStep||d3<minStep4||d3>maxStep)continue;
+       if(Math.max(d1,d2,d3)-Math.min(d1,d2,d3)>H*0.095)continue;
+       const rowMid=(A.cx+D.cx)/2;
+       if(Math.abs(rowMid-midX)>centerTol)continue;
+       consider([A,B,C,D],[A.cx,B.cx,C.cx,D.cx],(A.cy+B.cy+C.cy+D.cy)/4,[],4.2);
+      }
+     }
+    }
+   }
   }
   if(cols.length>=3){
    for(let i=0;i<cols.length-2;i++){
     for(let j=i+1;j<cols.length-1;j++){
      for(let k=j+1;k<cols.length;k++){
       const L=cols[i],C=cols[j],R=cols[k];
-      const d1=C.cx-L.cx,d2=R.cx-C.cx;
-      if(d1<minStep||d1>maxStep||d2<minStep||d2>maxStep)continue;
-      if(Math.abs(d1-d2)>H*0.095)continue;
-      if(Math.abs(C.cx-midX)>centerTol)continue;
-      consider([L,C,R],[L.cx,C.cx,R.cx],(L.cy+C.cy+R.cy)/3,[],3.0);
+      const d1=C.cx-L.cx,d2=R.cx-C.cx,titleY=(L.cy+C.cy+R.cy)/3;
+      if(d1>=minStep4&&d1<=maxStep&&d2>=minStep4&&d2<=maxStep&&Math.abs(d1-d2)<=H*0.095){
+       const d=(d1+d2)/2;
+       const cErr=Math.abs(C.cx-midX);
+       const r4=R.cx+d,midRight=(L.cx+r4)/2,rErr=Math.abs(midRight-midX);
+       if(r4<=W*0.96&&(midX-C.cx)>=Math.max(H*0.095,d*0.38)&&rErr<=H*0.045&&cErr>rErr*2.5){
+        consider([L,C,R,null],[L.cx,C.cx,R.cx,r4],titleY,[3],3.05);
+       }
+       const l4=L.cx-d,midLeft=(l4+R.cx)/2,lErr=Math.abs(midLeft-midX);
+       if(l4>=W*0.04&&(C.cx-midX)>=Math.max(H*0.095,d*0.38)&&lErr<=H*0.045&&cErr>lErr*2.5){
+        consider([null,L,C,R],[l4,L.cx,C.cx,R.cx],titleY,[0],3.05);
+       }
+       if(d1>=minStep&&d2>=minStep&&cErr<=centerTol){
+        consider([L,C,R],[L.cx,C.cx,R.cx],titleY,[],3.0);
+       }
+      }
+      // 3-of-4 with one missing inner slot (spacing ~2d and ~d, outer pair symmetric around midX)
+      const rowMid=(L.cx+R.cx)/2;
+      if(Math.abs(rowMid-midX)<=centerTol){
+       if(d2>=minStep4&&d2<=maxStep&&Math.abs(d1-2*d2)<=H*0.11){
+        consider([L,null,C,R],[L.cx,(L.cx+C.cx)/2,C.cx,R.cx],titleY,[1],3.05);
+       }
+       if(d1>=minStep4&&d1<=maxStep&&Math.abs(d2-2*d1)<=H*0.11){
+        consider([L,C,null,R],[L.cx,C.cx,(C.cx+R.cx)/2,R.cx],titleY,[2],3.05);
+       }
+      }
      }
     }
    }
@@ -945,17 +985,19 @@ export function detectAugmentOffersFromOcrLines(lines,augments,{imageWidth=1920,
  }
 
  if(!best)return uncertain;
- const [c0,c1,c2]=best.centersX;
- const spacing=(c2-c0)/2;
+ const centersX=best.centersX;
+ const count=centersX.length;
+ const spacing=(centersX[count-1]-centersX[0])/(count-1);
  return {
   visible:true,
-  slots:[buildOcrSlot(0,best.arr[0]),buildOcrSlot(1,best.arr[1]),buildOcrSlot(2,best.arr[2])],
+  slots:best.arr.map((hit,idx)=>buildOcrSlot(idx,hit)),
   missingSlots:best.missingSlots,
   geometry:{
-   centersX:[Math.round(c0),Math.round(c1),Math.round(c2)],
+   cardCount:count,
+   centersX:centersX.map(c=>Math.round(c)),
    titleY:Math.round(best.titleY),
    spacing:Math.round(spacing),
-   normCentersX:[c0/W,c1/W,c2/W],
+   normCentersX:centersX.map(c=>c/W),
    normTitleY:best.titleY/H,
    normSpacing:spacing/H,
    imageWidth:W,

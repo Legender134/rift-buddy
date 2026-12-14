@@ -13,9 +13,11 @@ const recognizedIds=slots=>[...new Set((slots||[]).map(slot=>slot?.id).filter(id
 
 // Zero-touch automatic ARAM: Mayhem augment overlay & owned-augment HUD:
 // - Passively watches the foreground Hex game window (420ms idle / 320ms while selecting).
-// - Floats 3 click-through per-card supplement panels aligned to the 3 in-game augment
+// - Floats 3 or 4 click-through per-card supplement panels aligned to the in-game augment
 //   windows with tier, standalone win rate, combo win rate with owned augments, and paired items.
 // - Detects individual or full card rerolls and immediately re-recognizes changed slot(s).
+// - Auto-syncs picked augments via OS cursor column when selection closes, rolls back
+//   if the exact same offer reappears after hiding, and keeps the recent 3/4 offers for 1-click swap/pick.
 // - Displays a compact, draggable HUD of owned augments and equipment.
 // - Zero memory reading, zero DLL injection, zero automated game inputs.
 module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getRecordedId=()=>undefined,getLiveInventory=()=>null,getPresentation=()=>undefined,
@@ -29,7 +31,7 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getR
  let hudLayoutVersion=0;
  let hudAdjusting=false,hudExpectedBounds=null,hudMoveTimer=null,hudOffsetSave=null,hudResetting=0;
  let depsCache=null,ocrWorker=null,autoSession=null,watchTimer=null,warmupTimer=null;
- let emptyScanTimer=null,trackedHero=null,pendingPick=null,recordedScan=null;
+ let emptyScanTimer=null,trackedHero=null,pendingPick=null,recordedScan=null,recentOffer=null;
  let lastScanInventoryKey=null;
  let lastBandSig=null,lastOfferBandSig=null,lastBandVisible=null,lastProbeSig=null,probeFrames=0,ocrRetryDelay=0;
  let comparisonInvalidated=false,checkingChangedHand=false,uncertainOcrRetries=0;
@@ -124,8 +126,20 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getR
   }
  }
 
+ function sampleCursor(now=Date.now()){
+  if(destroyed||!ctx.active||!ctx.foreground||overlayDiagnostic||!autoSession)return;
+  if(autoSession.snapshot().phase!=='selecting')return;
+  const hero=trackedHero||ctx.hero;
+  if(hero&&offerBlocked(hero))return;
+  const point=screen?.getCursorScreenPoint?.();
+  const game=getGameBounds();
+  if(point&&game)autoSession.noteCursor?.(point,game,now,lastGeometry);
+ }
+
  function hitTest(){
-  const cursor=screen.getCursorScreenPoint();
+  sampleCursor();
+  const cursor=screen?.getCursorScreenPoint?.();
+  if(!cursor)return;
   for(const [window,entry] of hitRegions){
    if(!window.isVisible())continue;
    const bounds=window.getContentBounds();
@@ -181,7 +195,8 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getR
  }
 
  function setScanRegions(event,rows,view){
-  if(!isSender(event,win)||!lastResult||!Array.isArray(rows)||rows.length>3)return false;
+  const maxButtons=lastResult?.slots?.length===4?4:3;
+  if(!isSender(event,win)||!lastResult||!Array.isArray(rows)||rows.length>maxButtons)return false;
   if(lastResult.kind==='recorded'&&rows.length>1)return false;
   const scale=normalizePresentation(getPresentation()).textScale;
   if(!view||view.layoutVersion!==scanLayoutVersion||view.offerRevision!==lastResult.offerRevision||view.scale!==scale)return false;
@@ -211,7 +226,7 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getR
   depsCache={matcher,ocr,tiers,autoMod,...hudLayout,hexOverlayState:overlay.hexOverlayState};
   if(!ocrWorker)ocrWorker=ocr.createPersistentOcrWorker({root});
   if(!autoSession){
-   autoSession=autoMod.createHexAutoSession({closeConfirmFrames:3,autoCommitPick:false});
+   autoSession=autoMod.createHexAutoSession({closeConfirmFrames:3,autoCommitPick:true});
    if(trackedHero)autoSession.trackOffer?.();
   }
   return depsCache;
@@ -240,15 +255,16 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getR
    return Math.min(Math.max(1,area.height-16),current?measurement.height:initialHeight);
   };
   let width,x;
-  const hasCardCenters=geometry?.normCentersX?.length===3&&geometry.normCentersX.every(Number.isFinite);
+  const count=geometry?.normCentersX?.length;
+  const hasCardCenters=(count===3||count===4)&&geometry.normCentersX.every(Number.isFinite);
   if(hasCardCenters){
-   const c0=geometry.normCentersX[0]*anchor.width;
-   const c1=geometry.normCentersX[1]*anchor.width;
-   const c2=geometry.normCentersX[2]*anchor.width;
-   const spacing=Math.max(180,(c2-c0)/2);
-   // 3 equal CSS grid columns have centers at W/6, W/2, 5W/6 -> spacing = W/3 -> W = 3 * spacing.
-   width=Math.min(area.width-20,Math.max(540,Math.round(spacing*3)));
-   x=Math.max(area.x+10,Math.min(area.x+area.width-width-10,Math.round(anchor.x+c1-width/2)));
+   const cFirst=geometry.normCentersX[0]*anchor.width;
+   const cLast=geometry.normCentersX[count-1]*anchor.width;
+   const cMid=(cFirst+cLast)/2;
+   const spacing=Math.max(count===4?160:180,(cLast-cFirst)/(count-1));
+   // N equal CSS grid columns have centers spaced by W/N -> W = N * spacing.
+   width=Math.min(area.width-20,Math.max(count===4?640:540,Math.round(spacing*count)));
+   x=Math.max(area.x+10,Math.min(area.x+area.width-width-10,Math.round(anchor.x+cMid-width/2)));
   }else{
    width=Math.min(area.width-24,Math.max(660,Math.round(anchor.height*0.92)));
    x=Math.max(area.x+12,Math.min(area.x+area.width-width-12,Math.round(anchor.x+(anchor.width-width)/2)));
@@ -340,7 +356,7 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getR
   const area=screen.getDisplayMatching(game||screen.getPrimaryDisplay().bounds).workArea;
   const scale=normalizePresentation(getPresentation()).textScale;
   return depsCache.computeHexHudBounds(plan.ownedAugments.length,plan.items.length,game,area,
-   {scale,nextItem:plan.nextItem,cue:plan.cue,microWindows:getMicroWindows(),offset});
+   {scale,nextItem:plan.nextItem,cue:plan.cue,recentOffer:plan.recentOffer,microWindows:getMicroWindows(),offset});
  }
 
  function setHudBounds(bounds){
@@ -388,6 +404,43 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getR
   return result;
  }
 
+ function buildRecentOfferPayload(data,hero,owned){
+  if(!recentOffer||recentOffer.hero!==hero||(recentOffer.gameId||null)!==(ctx.gameId||null))return null;
+  const ownedSet=new Set(owned||[]);
+  const catalog=new Map((data.augments||[]).map(a=>[a.id,a]));
+  const resolved=recentOffer.offers.map(id=>{
+   const aug=catalog.get(id);
+   return aug?{id:aug.id,name:aug.name,rarity:aug.rarity||'kGold'}:{id,name:`强化 #${id}`,rarity:'kGold'};
+  });
+  if(recentOffer.autoPickedId&&ownedSet.has(recentOffer.autoPickedId)){
+   const alternatives=resolved.filter(a=>a.id!==recentOffer.autoPickedId&&!ownedSet.has(a.id));
+   return alternatives.length?{mode:'swap',pickedId:recentOffer.autoPickedId,offers:alternatives}:null;
+  }
+  const candidates=resolved.filter(a=>!ownedSet.has(a.id));
+  return candidates.length?{mode:'pick',pickedId:null,offers:candidates}:null;
+ }
+
+ async function reconcileRecentOfferOnOpen(hero,slots){
+  if(!recentOffer||recentOffer.hero!==hero)return false;
+  const ids=recognizedIds(slots);
+  if(!ids.length)return false;
+  const prev=recentOffer;
+  recentOffer=null;
+  let rolledBack=false;
+  // If an auto-picked card reappears alongside another card from the same offer,
+  // the popup was only temporarily minimized/occluded rather than picked.
+  const overlap=ids.filter(id=>prev.offers.includes(id)).length;
+  if(prev.autoPickedId&&ids.includes(prev.autoPickedId)&&overlap>=Math.min(2,prev.offers.length)&&
+   (getOwned(hero)||[]).includes(prev.autoPickedId)){
+   try{
+    await onRemove(prev.autoPickedId,hero);
+    rolledBack=true;
+   }catch{}
+  }
+  syncHud().catch(()=>{});
+  return rolledBack;
+ }
+
  async function syncHud(){
   if(isQuitting()||!ctx.active||!ctx.foreground){hideHud();return;}
   try{
@@ -398,11 +451,19 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getR
    const owned=getOwned(hero)||[];
    const inventory=inventoryFor(hero);
    if(hero)refreshScanOwned(hero,inventory);
-   if(!hero||!owned.length){hideHud();return;}
    const data=getData();
-   const plan=tiers.buildHexOwnedEquipmentPlan({data,hero,owned,...inventory});
-   if(!plan.ownedAugments.length){hideHud();return;}
-   const nextHud={...plan,images:data.imageOverrides||{}};
+   const recentPayload=hero?buildRecentOfferPayload(data,hero,owned):null;
+   if(!hero||(!owned.length&&!recentPayload)){hideHud();return;}
+   let plan;
+   if(owned.length){
+    plan=tiers.buildHexOwnedEquipmentPlan({data,hero,owned,...inventory});
+    if(!plan.ownedAugments.length&&!recentPayload){hideHud();return;}
+   }else{
+    const champ=data.champions?.find(c=>c.id===hero);
+    if(!champ){hideHud();return;}
+    plan={hero:{id:champ.id,name:champ.name},patch:data.patch,ownedAugments:[],items:[],boot:null,reason:'',nextItem:null,cue:null,inventoryKnown:inventory.inventoryKnown};
+   }
+   const nextHud={...plan,...(recentPayload?{recentOffer:recentPayload}:{}),images:data.imageOverrides||{}};
    const changed=JSON.stringify(nextHud)!==JSON.stringify(lastHud);
    lastHud=nextHud;
    const previous=hudWin&&!hudWin.isDestroyed()?hudWin.getBounds():null;
@@ -646,10 +707,11 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getR
   const champ=data.champions?.find(c=>c.id===hero)||null;
   const offers=recognizedIds(slots);
   const inventory=inventoryFor(hero);
-  const verdict=champ&&offers.length&&(diagnosticOnly||!offerBlocked(hero))?tiers.evaluateHexOffers({data,hero,offers,owned,...inventory}):null;
+  const expectedCount=slots?.length===4?4:3;
+  const verdict=champ&&offers.length&&(diagnosticOnly||!offerBlocked(hero))?tiers.evaluateHexOffers({data,hero,offers,owned,expectedCount,...inventory}):null;
   // Convert from the actual captured DIP rectangle to game-relative coordinates.
   // Keeping those ratios lets a cached result follow a moved game window.
-  const gameGeometry=geometry?.normCentersX?.length===3&&captureBounds&&gameBounds?{
+  const gameGeometry=(geometry?.normCentersX?.length===3||geometry?.normCentersX?.length===4)&&captureBounds&&gameBounds?{
    ...geometry,
    normCentersX:geometry.normCentersX.map(x=>(captureBounds.x+x*captureBounds.width-gameBounds.x)/gameBounds.width),
    normTitleY:(captureBounds.y+geometry.normTitleY*captureBounds.height-gameBounds.y)/gameBounds.height,
@@ -692,6 +754,12 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getR
    if(checkingChangedHand&&!hasCards)invalidateComparison(hero,gameId);
    if(!stillCurrent())return null;
    if(hasCards&&!diagnosticOnly&&observeOffer(hero,result.slots)){
+    if(await reconcileRecentOfferOnOpen(hero,result.slots)&&stillCurrent()){
+     const updatedOwned=[...(getOwned(hero)||[])];
+     result.owned=updatedOwned;
+     result.verdict=depsCache.tiers.evaluateHexOffers({data:getData(),hero,offers:recognizedIds(result.slots),owned:updatedOwned,expectedCount:result.slots?.length===4?4:3,...inventory});
+    }
+    if(!stillCurrent())return null;
     const action=autoSession.onDetection({visible:true,slots:result.slots});
     if(!show&&lastResult&&(checkingChangedHand||action.action==='update'))retireComparisonOverlay();
     lastOfferBandSig=sig;
@@ -747,6 +815,8 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getR
     if(!changed)return;
     checkingChangedHand=!!lastOfferBandSig;
    }
+   const capturedAt=Date.now();
+   sampleCursor(capturedAt);
    const capture=await captureGameImage(null,{geometry:geometrySnapshot,stillCurrent});
    if(!stillCurrent())return;
    if(!capture){
@@ -787,7 +857,13 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getR
    }else if(visible){
     const blocked=offerBlocked(hero);
     if(hasCards||blocked&&trackedHero)lastOfferBandSig=sig;
-    const action=autoSession.onDetection({visible:true,slots:hasCards?result.slots:[],foreground:true});
+    if(hasCards&&!blocked&&await reconcileRecentOfferOnOpen(hero,result.slots)&&stillCurrent()){
+     const updatedOwned=[...(getOwned(hero)||[])];
+     result.owned=updatedOwned;
+     result.verdict=depsCache.tiers.evaluateHexOffers({data:getData(),hero,offers:recognizedIds(result.slots),owned:updatedOwned,expectedCount:result.slots?.length===4?4:3,...inventory});
+    }
+    if(!stillCurrent())return;
+    const action=autoSession.onDetection({visible:true,slots:hasCards?result.slots:[],foreground:true,now:capturedAt});
     if(blocked)return;
     if(hasCards&&(comparisonInvalidated||action.action==='show'||action.action==='update')&&observeOffer(hero,result.slots)){
      if(!stillCurrent())return;
@@ -802,9 +878,27 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getR
      }
     }
    }else{
-    const action=autoSession.onDetection({visible:false,foreground:true});
-    if(action.action==='hide'){
+    const closingHero=trackedHero||hero;
+    const closingOffers=recognizedIds(autoSession.snapshot().activeSlots);
+    const alreadyRecorded=!!closingHero&&offerBlocked(closingHero);
+    const action=autoSession.onDetection({visible:false,foreground:true,now:capturedAt});
+    if(action.action==='picked'||action.action==='hide'){
      closeTrackedOffer();
+     if(!alreadyRecorded&&closingHero&&closingOffers.length){
+      let autoPickedId=null;
+      if(action.action==='picked'&&!(getOwned(closingHero)||[]).includes(action.id)){
+       try{
+        if(await onPick(action.id,closingHero,ctx.gameId,{trackOffer:false})===true)autoPickedId=action.id;
+       }catch(error){diagnostic(`hex auto-pick skipped: ${error.message}`);}
+      }
+      if(stillCurrent()){
+       const currentOwned=getOwned(closingHero)||[];
+       if(closingOffers.some(id=>!currentOwned.includes(id))){
+        recentOffer={hero:closingHero,gameId:ctx.gameId||null,offers:closingOffers,autoPickedId};
+       }
+       if(autoPickedId||recentOffer)await syncHud();
+      }
+     }
     }
    }
   }catch(error){
@@ -858,11 +952,12 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getR
   const deactivated=ctx.active&&!active;
   const identified=active&&gameIdChanged&&gameId!==null&&continuesUnknownGame(hero);
   const changedGame=!identified&&(gameIdChanged||heroChanged||deactivated);
-  if(changedGame)closeTrackedOffer();
+  if(changedGame){closeTrackedOffer();recentOffer=null;}
   if(identified){
    for(const result of [lastResult,pendingPick?.result,recordedScan?.result]){
     if(result?.hero===hero&&result.gameId===null&&!result.diagnosticOnly)result.gameId=gameId;
    }
+   if(recentOffer?.hero===hero&&recentOffer.gameId===null)recentOffer.gameId=gameId;
   }
   if(gameIdChanged||heroChanged||ctx.active!==active||ctx.foreground!==foreground){
    ctxVersion++;
@@ -903,7 +998,7 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getR
   destroyed=true;
   for(const event of displayEvents)screen?.removeListener?.(event,onDisplayChange);
   clearTimeout(warmupTimer);warmupTimer=null;
-  for(const name of ['hex-scan-bootstrap','hex-hud-bootstrap','hex-scan-close','hex-scan-rescan','hex-scan-regions','hex-hud-regions','hex-scan-pick','hex-hud-remove','hex-hud-clear','hex-scan-override'])ipcMain.removeHandler(name);
+  for(const name of ['hex-scan-bootstrap','hex-hud-bootstrap','hex-scan-close','hex-scan-rescan','hex-scan-regions','hex-hud-regions','hex-scan-pick','hex-hud-pick','hex-hud-dismiss','hex-hud-remove','hex-hud-clear','hex-scan-override'])ipcMain.removeHandler(name);
   clearTimeout(watchTimer);watchTimer=null;
   clearTimeout(emptyScanTimer);emptyScanTimer=null;
   clearTimeout(hudMoveTimer);hudMoveTimer=null;hudOffsetSave=null;
@@ -934,7 +1029,7 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getR
   if(inventoryKey===lastScanInventoryKey&&owned.length===prevOwned.length&&owned.every((id,idx)=>id===prevOwned[idx]))return;
   const offers=(lastResult.slots||[]).map(s=>s?.id).filter(Boolean);
   const verdict=depsCache?.tiers&&hero&&offers.length
-   ?depsCache.tiers.evaluateHexOffers({data:getData(),hero,offers,owned,...inventory})
+   ?depsCache.tiers.evaluateHexOffers({data:getData(),hero,offers,owned,expectedCount:lastResult.slots?.length===4?4:3,...inventory})
    :lastResult.verdict;
   lastResult={...lastResult,owned,verdict};
   lastScanInventoryKey=inventoryKey;
@@ -945,6 +1040,7 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getR
   if(!hero||ctx.hero&&ctx.hero!==hero)return;
   const id=getRecordedId(hero);
   if(id!==undefined){
+   if(recentOffer?.hero===hero)recentOffer=null;
    trackedHero=hero;
    autoSession?.trackOffer?.();
    syncTimers();
@@ -970,7 +1066,7 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getR
   if(overlayDiagnostic||!ctx.foreground||lastResult?.kind!=='recorded')return;
   const inventory=inventoryFor(hero),owned=getOwned(hero)||[];
   const offers=recognizedIds(comparison.result.slots);
-  const verdict=depsCache.tiers.evaluateHexOffers({data:getData(),hero,offers,owned,...inventory});
+  const verdict=depsCache.tiers.evaluateHexOffers({data:getData(),hero,offers,owned,expectedCount:comparison.result.slots?.length===4?4:3,...inventory});
   showOverlay({...comparison.result,owned,verdict},comparison.geometry,{manual:comparison.manual,inventory});
  }
 
@@ -1018,25 +1114,53 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getR
   refreshScanOwned(hero);
   return true;
  }
+ ipcMain.handle('hex-hud-pick',async(event,id)=>{
+  if(!isSender(event,hudWin)||!hudWin.isVisible()||!lastHud||!ctx.active||!ctx.foreground)return false;
+  const hero=lastHud.hero?.id;
+  if(!hero||!recentOffer||recentOffer.hero!==hero||!recentOffer.offers.includes(id))return false;
+  const swapFrom=recentOffer.autoPickedId;
+  recentOffer=null;
+  if(swapFrom&&swapFrom!==id&&(getOwned(hero)||[]).includes(swapFrom)){
+   await onRemove(swapFrom,hero);
+  }
+  if(!(getOwned(hero)||[]).includes(id)){
+   await onPick(id,hero,ctx.gameId,{trackOffer:false});
+  }
+  syncRound(hero);
+  await syncHud();
+  refreshScanOwned(hero);
+  return true;
+ });
+ ipcMain.handle('hex-hud-dismiss',async event=>{
+  if(!isSender(event,hudWin)||!hudWin.isVisible()||!lastHud||!ctx.active||!ctx.foreground)return false;
+  recentOffer=null;
+  await syncHud();
+  return true;
+ });
  ipcMain.handle('hex-hud-remove',(event,id)=>{
   if(!lastHud?.ownedAugments.some(augment=>augment.id===id))return false;
+  if(recentOffer?.autoPickedId===id)recentOffer={...recentOffer,autoPickedId:null};
   return editHud(event,hero=>onRemove(id,hero));
  });
- ipcMain.handle('hex-hud-clear',event=>editHud(event,hero=>onClear(hero)));
+ ipcMain.handle('hex-hud-clear',event=>{
+  recentOffer=null;
+  return editHud(event,hero=>onClear(hero));
+ });
  ipcMain.handle('hex-scan-override',(event,payload)=>{
   if(!isSender(event,win)||!overlayDiagnostic&&!captureAllowed())return null;
   if(payload===undefined)return lastResult;
   if(!lastResult||!depsCache?.tiers||!payload||typeof payload!=='object'||!overlayDiagnostic&&(checkingChangedHand||offerBlocked(lastResult.hero)))return null;
   const {slot,id,offerRevision:expectedRevision}=payload;
   if(!Number.isSafeInteger(expectedRevision)||expectedRevision!==offerRevision)return null;
-  if(!Number.isInteger(slot)||slot<0||slot>2||!Number.isSafeInteger(id)||id<=0)return null;
+  const slotCount=lastResult.slots?.length===4?4:3;
+  if(!Number.isInteger(slot)||slot<0||slot>=slotCount||!Number.isSafeInteger(id)||id<=0)return null;
   const data=getData(),augment=Array.isArray(data?.augments)?data.augments.find(row=>row?.id===id):null;
   if(!augment||augment.catalogEnabled===false||hexCatalogDisabled(data,augment))return null;
-  const slots=Array.from({length:3},(_,index)=>lastResult.slots?.[index]??null);
+  const slots=Array.from({length:slotCount},(_,index)=>lastResult.slots?.[index]??null);
   slots[slot]={slot,id:augment.id,name:augment.name,confidence:1,manualOverride:true};
   const offers=slots.map(card=>card?.id).filter(Boolean);
   const inventory=inventoryFor(lastResult.hero);
-  const verdict=depsCache.tiers.evaluateHexOffers({data,hero:lastResult.hero,offers,owned:lastResult.owned,...inventory});
+  const verdict=depsCache.tiers.evaluateHexOffers({data,hero:lastResult.hero,offers,owned:lastResult.owned,expectedCount:slotCount,...inventory});
   const {error,...comparison}=lastResult;
   clearTimeout(emptyScanTimer);emptyScanTimer=null;
   lastResult={...comparison,slots,verdict,changedSlots:[slot]};
