@@ -25,7 +25,7 @@ const external=await walk(release.directory);
 const championUsageFiles=[...entries,...external].filter(name=>privateUsagePattern.test(name)).length;
 if(championUsageFiles)throw Error('Private champion-usage.json cache in package');
 const entryNames=new Set(entries);
-const allowed=new Set(['electron','services','src','assets','data','package.json','NOTICE.md','THIRD_PARTY_NOTICES.md','使用说明.txt','组合库维护说明.txt']);
+const allowed=new Set(['electron','services','src','assets','data','package.json','LICENSE','NOTICE.md','THIRD_PARTY_NOTICES.md','使用说明.txt','组合库维护说明.txt']);
 const unexpected=entries.filter(name=>!allowed.has(name.split('/')[0])||isExcludedServiceFile(name));
 if(unexpected.length)throw Error('Unexpected package contents: '+unexpected.join(', '));
 for(const name of entries)if(/\.[mc]js$/.test(name))assertBundledScript(name,asar.extractFile(file,path.normalize(name)).toString('utf8'));
@@ -34,7 +34,7 @@ const builds=JSON.parse(asar.extractFile(file,'data/builds.json'));
 const hex=JSON.parse(asar.extractFile(file,'data/hex-builds.json'));
 const mismatch=[];
 async function walk(folder){const found=[];for(const child of await fs.readdir(folder,{withFileTypes:true})){const name=path.join(folder,child.name);if(child.isDirectory())found.push(...await walk(name));else found.push(name);}return found;}
-const expected=['package.json','NOTICE.md','THIRD_PARTY_NOTICES.md','使用说明.txt','组合库维护说明.txt',...(await Promise.all(['src','electron','services','data','assets'].map(walk))).flat()].filter(name=>!isExcludedServiceFile(name));
+const expected=['package.json','LICENSE','NOTICE.md','THIRD_PARTY_NOTICES.md','使用说明.txt','组合库维护说明.txt',...(await Promise.all(['src','electron','services','data','assets'].map(walk))).flat()].filter(name=>!isExcludedServiceFile(name));
 for(const name of expected){
  if(name==='package.json'){
   const {scripts,devDependencies,private:privateFlag,packageManager,...runtimePackage}=JSON.parse(await fs.readFile(name,'utf8'));
