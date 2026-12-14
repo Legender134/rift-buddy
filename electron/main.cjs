@@ -594,12 +594,12 @@ async function boot(){
   const snap=hexRounds.snapshot();
   return liveHero||selHero||snap.live?.hero||snap.manual?.hero||null;
  };
- const addHexOwnedAugment=async(id,heroOverride=null,gameId=null)=>{
+ const addHexOwnedAugment=async(id,heroOverride=null,gameId=null,{trackOffer=true}={})=>{
   const hero=resolveActiveHexHero(heroOverride);if(!hero)return false;
   if(gameId!==publicClientGameId(latestClient))return false;
   const record=hexRoundForHero(hexRounds.snapshot(),hero)||hexRounds.select(hero,data);
   if(record.owned.includes(id))return false;
-  hexRounds.change({...record,operation:'own',id},data,{trackOffer:true,gameId});
+  hexRounds.change({...record,operation:'own',id},data,{trackOffer,gameId});
   publishHexRound();hexScanner?.syncRound?.(hero);syncHexGuide().catch(()=>{});
   return true;
  };
@@ -641,7 +641,7 @@ async function boot(){
  };
  const syncScannedHexOffers=async(result)=>{
   if(!result?.hero||result.diagnosticOnly||!Array.isArray(result.slots)||(result.gameId||null)!==publicClientGameId(latestClient))return;
-  const ids=result.slots.map(s=>s?.id).filter(id=>Number.isSafeInteger(id)&&id>0).slice(0,3);
+  const ids=result.slots.map(s=>s?.id).filter(id=>Number.isSafeInteger(id)&&id>0).slice(0,4);
   if(!ids.length&&result.comparisonInvalidated!==true)return;
   const before=hexRounds.snapshot().revision;
   if(hexRounds.replaceOptions(result.hero,ids,data,{trackOffer:true,gameId:result.gameId||null}).revision===before)return;
@@ -705,7 +705,7 @@ async function boot(){
   },
   getGameBounds:()=>guide?.getGameBounds?.()||null,getCaptureBounds:()=>foregroundGameBounds(observedWindows,observedAt),
   getMicroWindows:()=>guide?.windowInfo?.(),isQuitting:()=>quitting,
-  onPick:(id,hero,gameId)=>addHexOwnedAugment(id,hero,gameId),
+  onPick:(id,hero,gameId,opts)=>addHexOwnedAugment(id,hero,gameId,opts),
   onRemove:(id,hero)=>removeHexOwnedAugments(hero,id),
   onClear:hero=>removeHexOwnedAugments(hero),
   onOfferClosed:(hero,gameId)=>closeScannedHexOffers(hero,gameId),

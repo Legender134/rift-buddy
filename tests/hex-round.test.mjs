@@ -31,8 +31,8 @@ test('same-round loading and transient disconnects preserve notes; known new her
 });
 
 test('round actions validate operations, current catalog and limits; missing previously-owned records remain removable',()=>{
- const store=fixture();store.select('Ashe',data);for(const id of [1002,1047,1048])change(store,'compare',id);
- assert.throws(()=>change(store,'compare',1141),/最多比较/);assert.throws(()=>change(store,'own',9999),/没有/);
+ const store=fixture();store.select('Ashe',data);for(const id of [1002,1047,1048,1141])change(store,'compare',id);
+ assert.throws(()=>change(store,'compare',1205),/最多比较/);assert.throws(()=>change(store,'own',9999),/没有/);
  assert.throws(()=>change(store,'overwrite',1002),/不正确/);change(store,'own',1047);
  assert.deepEqual(store.snapshot().manual.options,[]);
  const projected=hexRoundSelection({id:'Ashe',mode:'hex'},store.snapshot().manual);assert.deepEqual(projected.ownedAugmentIds,[1047]);

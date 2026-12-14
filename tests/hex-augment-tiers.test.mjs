@@ -393,3 +393,23 @@ test('parseHexAugmentStats extracts real combos, evaluateHexOffers computes hero
  assert.doesNotMatch(draftHtml,/暂无当版胜率/);
  assert.match(draftHtml,/53\.\d%/);
 });
+
+test('evaluateHexOffers supports complete 4-card offers, partial 3/4 offers, and 4-card conflict reroll notice',()=>{
+ const complete4=evaluateHexOffers({data,hero:'Ahri',offers:[1156,1030,1048,1004]});
+ assert.equal(complete4.incompleteOffers,false);
+ assert.equal(complete4.expectedCount,4);
+ assert.equal(complete4.cards.length,4);
+ assert.ok(complete4.bestId);
+ assert.deepEqual(complete4.cards.filter(c=>c.recommended).map(c=>c.id),[complete4.bestId]);
+
+ const partial4=evaluateHexOffers({data,hero:'Ahri',offers:[1156,1030,1048],expectedCount:4});
+ assert.equal(partial4.incompleteOffers,true);
+ assert.equal(partial4.expectedCount,4);
+ assert.equal(partial4.bestId,null);
+ assert.match(partial4.summary,/仅识别到 3\/4 张候选/u);
+
+ const conflict4=evaluateHexOffers({data,hero:'Camille',offers:[1349,1413,2134,1011],owned:[1004]});
+ assert.equal(conflict4.incompleteOffers,false);
+ assert.equal(conflict4.rerollSuggested,true);
+ assert.match(conflict4.summary,/四张均与已选强化冲突/u);
+});

@@ -842,7 +842,7 @@ test('Wave 2 Hex scanner guards IPC owners, tolerates cold dependencies and remo
   }
   assert.deepEqual(f.removed.toSorted(), [
     'hex-scan-bootstrap', 'hex-hud-bootstrap', 'hex-scan-close', 'hex-scan-rescan', 'hex-scan-regions',
-    'hex-hud-regions', 'hex-scan-pick', 'hex-hud-remove', 'hex-hud-clear', 'hex-scan-override'
+    'hex-hud-regions', 'hex-scan-pick', 'hex-hud-pick', 'hex-hud-dismiss', 'hex-hud-remove', 'hex-hud-clear', 'hex-scan-override'
   ].toSorted());
   assert.equal(f.handlers.size, 0);
   assert.ok(f.windows.every(win => win.isDestroyed()));

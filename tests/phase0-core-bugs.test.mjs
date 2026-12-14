@@ -99,7 +99,7 @@ test('replacing Hex offers validates the whole hand and advances both revisions 
   store.change({...store.snapshot().live, operation:'own', id:1048}, hex);
   store.change({...store.snapshot().live, operation:'compare', id:1058}, hex);
   const before = store.snapshot();
-  for (const bad of [[1004,9999], [1004,3170], [1004,'1058'], [1004,1048,1058,1011], null]) {
+  for (const bad of [[1004,9999], [1004,3170], [1004,'1058'], [1004,1048,1058,1011,1349], null]) {
     assert.throws(() => store.replaceOptions('Ahri', bad, hex));
     assert.deepEqual(store.snapshot(), before);
   }

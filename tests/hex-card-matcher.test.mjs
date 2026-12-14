@@ -179,3 +179,51 @@ test('fuseCardRecognition preserves a valid medium-confidence Chinese OCR match 
  assert.equal(fused.id,target.id);
  assert.equal(fused.method,'ocr');
 });
+
+test('detectAugmentOffersFromOcrLines identifies 4-card rows and 3-of-4 geometric inference',()=>{
+ const ids=[1156,1030,1048,1004];
+ const augs=ids.map(id=>game.augments.find(a=>a.id===id));
+ assert.ok(augs.every(Boolean));
+ const xs=[420,740,1060,1380]; // spacing 320px, centered around 960 (width 120 -> centers 480,800,1120,1440)
+ const makeLine=(idx)=>({text:augs[idx].name,x:xs[idx],y:490,width:120,height:26});
+
+ // 1. All 4 titles detected
+ const full4=detectAugmentOffersFromOcrLines([0,1,2,3].map(makeLine),game.augments,{imageWidth:1920,imageHeight:1080});
+ assert.equal(full4.visible,true);
+ assert.deepEqual(full4.missingSlots,[]);
+ assert.deepEqual(full4.slots.map(s=>s.id),ids);
+ assert.equal(full4.geometry.cardCount,4);
+ assert.equal(full4.geometry.normCentersX.length,4);
+
+ // 2. 3-of-4 missing rightmost card
+ const missRight=detectAugmentOffersFromOcrLines([0,1,2].map(makeLine),game.augments,{imageWidth:1920,imageHeight:1080});
+ assert.equal(missRight.visible,true);
+ assert.deepEqual(missRight.missingSlots,[3]);
+ assert.deepEqual(missRight.slots.map(s=>s?.id??null),[1156,1030,1048,null]);
+ assert.ok(Math.abs(missRight.geometry.centersX[3]-1440)<=4);
+
+ // 3. 3-of-4 missing leftmost card
+ const missLeft=detectAugmentOffersFromOcrLines([1,2,3].map(makeLine),game.augments,{imageWidth:1920,imageHeight:1080});
+ assert.equal(missLeft.visible,true);
+ assert.deepEqual(missLeft.missingSlots,[0]);
+ assert.deepEqual(missLeft.slots.map(s=>s?.id??null),[null,1030,1048,1004]);
+ assert.ok(Math.abs(missLeft.geometry.centersX[0]-480)<=4);
+
+ // 4. 3-of-4 missing inner slot 1 or 2
+ const missInner1=detectAugmentOffersFromOcrLines([0,2,3].map(makeLine),game.augments,{imageWidth:1920,imageHeight:1080});
+ assert.equal(missInner1.visible,true);
+ assert.deepEqual(missInner1.missingSlots,[1]);
+ assert.deepEqual(missInner1.slots.map(s=>s?.id??null),[1156,null,1048,1004]);
+ assert.ok(Math.abs(missInner1.geometry.centersX[1]-800)<=4);
+
+ const missInner2=detectAugmentOffersFromOcrLines([0,1,3].map(makeLine),game.augments,{imageWidth:1920,imageHeight:1080});
+ assert.equal(missInner2.visible,true);
+ assert.deepEqual(missInner2.missingSlots,[2]);
+ assert.deepEqual(missInner2.slots.map(s=>s?.id??null),[1156,1030,null,1004]);
+ assert.ok(Math.abs(missInner2.geometry.centersX[2]-1120)<=4);
+
+ // 5. defaultHexCardSlots supports 4-card nominal layout
+ const fourDefaults=defaultHexCardSlots(1920,1080,4);
+ assert.equal(fourDefaults.length,4);
+ assert.ok(fourDefaults[0].centerX<fourDefaults[1].centerX&&fourDefaults[2].centerX<fourDefaults[3].centerX);
+});

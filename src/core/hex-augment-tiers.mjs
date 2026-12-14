@@ -431,7 +431,7 @@ export {formatHexPoints};
 // Selected-game statistics describe past outcomes. Neither the eligible draw
 // pool nor its sampling distribution is known, even for a confirmed round.
 function historicalComparison({tierModel,cards,catalog,statRows,reference,round}){
- if(!reference||tierModel.mode!=='winrate'||cards.length!==3)return null;
+ if(!reference||tierModel.mode!=='winrate'||cards.length<3||cards.length>4)return null;
  const rarity=reference.rarity;
  const measured=row=>row&&!row.owned&&!row.conflicts.length&&!row.withheld&&row.games>=40&&
   Number.isFinite(row.winRate)&&Number.isFinite(row.baselineWinRate);
@@ -448,7 +448,7 @@ function historicalComparison({tierModel,cards,catalog,statRows,reference,round}
   round:Number.isInteger(round)&&round>=1&&round<=4?round:null};
 }
 
-export function evaluateHexOffers({data,hero,offers=[],owned=[],round=null,liveInventory=null,inventoryKnown}={}){
+export function evaluateHexOffers({data,hero,offers=[],owned=[],round=null,expectedCount=null,liveInventory=null,inventoryKnown}={}){
  owned=[...new Set((owned||[]).map(Number).filter(id=>Number.isSafeInteger(id)&&id>0))];
  const uniqueOffers=[...new Set((offers||[]).map(Number).filter(id=>Number.isSafeInteger(id)&&id>0))].slice(0,4);
  const tierModel=hexHeroAugmentTiers({data,hero,owned});
@@ -535,8 +535,10 @@ export function evaluateHexOffers({data,hero,offers=[],owned=[],round=null,liveI
   };
  });
 
+ const targetCount=expectedCount===4?4:expectedCount===3?3:offers?.length===4?4:3;
  const recognized=cards.filter(card=>tierModel.byId.has(card.id)||card.conflicts.length).length;
- const incompleteOffers=offers?.length!==3||cards.length!==3||recognized!==3;
+ const incompleteOffers=offers?.length!==targetCount||cards.length!==targetCount||recognized!==targetCount;
+ const countLabel=targetCount===4?'四张':'三张';
  const rerollSuggested=!incompleteOffers&&cards.every(card=>!card.owned&&card.conflicts.length>0);
  const allWeak=!incompleteOffers&&cards.every(card=>card.tier==='C'&&!card.conflicts.length&&!card.owned);
  const [leader,runnerUp]=cards.filter(c=>!c.conflicts.length&&!c.owned).sort((a,b)=>b.rankingScore-a.rankingScore||a.id-b.id);
@@ -547,10 +549,10 @@ export function evaluateHexOffers({data,hero,offers=[],owned=[],round=null,liveI
  if(best)best.recommended=true;
  const conflictingCard=incompleteOffers?cards.find(c=>c.conflicts.length):null;
  const summary=incompleteOffers
-  ?`${conflictingCard?`【${conflictingCard.name}】${conflictingCard.conflicts[0]}。`:''}${recognized<3?`仅识别到 ${recognized}/3 张候选，请补全其余选项后再比较首选`:'候选数量不匹配，请重新确认三张候选'}`
+  ?`${conflictingCard?`【${conflictingCard.name}】${conflictingCard.conflicts[0]}。`:''}${recognized<targetCount?`仅识别到 ${recognized}/${targetCount} 张候选，请补全其余选项后再比较首选`:`候选数量不匹配，请重新确认${countLabel}候选`}`
   :rerollSuggested
-  ?'三张均与已选强化冲突，可考虑刷新'
-  :allWeak?'三张候选的历史表现均偏弱，实际刷新结果未知。'
+  ?`${countLabel}均与已选强化冲突，可考虑刷新`
+  :allWeak?`${countLabel}候选的历史表现均偏弱，实际刷新结果未知。`
   :best
    ?`推荐【${best.name}】${best.tier!=='—'?' · '+best.tier+'级':''}${best.winRate!==null?' · 胜率 '+best.winRate.toFixed(1)+'%':''}${best.delta!==null?' · 较英雄基准 '+formatHexPoints(best.delta):''}`
    :HEX_NO_CLEAR_CHOICE;
@@ -558,6 +560,6 @@ export function evaluateHexOffers({data,hero,offers=[],owned=[],round=null,liveI
  const ownedAugments=(owned||[]).map(id=>{const a=data?.augments?.find(x=>x.id===id);return a?{id:a.id,name:a.name}:null;}).filter(Boolean);
  return {
   hero:tierModel.hero,patch:tierModel.patch,mode:tierModel.mode,source:tierModel.source,
-  ownedAugments,cards,bestId:best?.id??null,incompleteOffers,rerollSuggested,summary,comparison,
+  ownedAugments,cards,expectedCount:targetCount,bestId:best?.id??null,incompleteOffers,rerollSuggested,summary,comparison,
  };
 }

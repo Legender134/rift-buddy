@@ -63,7 +63,7 @@ export function createHexRoundStore({newToken=()=>crypto.randomUUID()}={}){
    if(!Array.isArray(augmentIds))throw Error('强化操作不正确');
    if(!isCurrentHexData(data)&&!isReadableHexData(data))throw Error(HEX_DATA_PENDING);
    const options=[...new Set(augmentIds)];
-   if(options.length>3)throw Error('最多比较 3 个实际选项，请先移出一个');
+   if(options.length>4)throw Error('最多比较 4 个实际选项，请先移出一个');
    for(const id of options){
     const augment=data.augments.find(a=>a.id===id);
     if(!Number.isSafeInteger(id)||id<1||!augment)throw Error('当前资料没有这项强化');
@@ -89,7 +89,7 @@ export function createHexRoundStore({newToken=()=>crypto.randomUUID()}={}){
    if(['compare','own'].includes(op)&&!hexAugmentAcquisition(data,data.augments.find(a=>a.id===id)).manualOption)throw Error('该特殊强化暂不能作为普通选项录入，请在图鉴查看来源。');
    if(op==='compare'){
     if(record.options.includes(id))record.options=record.options.filter(x=>x!==id);
-    else{if(record.options.length>=3)throw Error('最多比较 3 个实际选项，请先移出一个');record.options.push(id);}
+    else{if(record.options.length>=4)throw Error('最多比较 4 个实际选项，请先移出一个');record.options.push(id);}
    }else if(op==='clear')record.options=[];
    else if(op==='own'){
     if(record.owned.includes(id))return snapshot();

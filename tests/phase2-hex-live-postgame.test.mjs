@@ -862,6 +862,7 @@ async function hexScannerFixture(t, {hero='Ahri',gameId='321',probeStaticFrames=
   if (!data.augments.some(augment => augment.id === 1156)) data.augments.push({id:1156, key:'FixtureAugment1156', name:'Fixture augment'});
   let inventory = {inventory: [{id: 9000, count: 1}], inventoryKnown: true};
   let frame = {ids: [20001, 20002, 20003], status: 'ok', shade: 20};
+  let cursor = {x: 0, y: 0};
   let decidePick = async () => true, beforeCapture = () => {}, beforeOcr = () => {}, evaluations = 0;
   let token=0;
   const roundStore=createHexRoundStore({newToken:()=> String(++token)});
@@ -929,7 +930,7 @@ async function hexScannerFixture(t, {hero='Ahri',gameId='321',probeStaticFrames=
       handle: (channel, handler) => handlers.set(channel, handler),
       removeHandler: channel => handlers.delete(channel)
     },
-    screen: {getDisplayMatching: () => display, getPrimaryDisplay: () => display},
+    screen: {getDisplayMatching: () => display, getPrimaryDisplay: () => display, getCursorScreenPoint: () => cursor},
     nativeImage: {createFromPath: () => image()},
     desktopCapturer: {getSources: async ({thumbnailSize}) => {
       if(await beforeCapture(thumbnailSize.width)==='unmatched')return [{display_id:'other-1'},{display_id:'other-2'}];
@@ -944,8 +945,13 @@ async function hexScannerFixture(t, {hero='Ahri',gameId='321',probeStaticFrames=
     '../services/hex-card-ocr.mjs': {
       createPersistentOcrWorker: () => ({recognizeFrame: async () => {
         await beforeOcr();
+        const count = frame.ids.length;
         return {
-          rows: frame.ids.flatMap((id,slot)=>id?[{text:'Augment '+id,x:233+slot*240,y:128,width:130,height:20}]:[]),
+          rows: frame.ids.flatMap((id,slot)=>{
+            if(!id)return [];
+            const x = count===4 ? 148+slot*220 : 233+slot*240;
+            return [{text:'Augment '+id,x,y:128,width:130,height:20}];
+          }),
           status: frame.status
         };
       }}),
@@ -973,10 +979,10 @@ async function hexScannerFixture(t, {hero='Ahri',gameId='321',probeStaticFrames=
     root: process.cwd(), getData: () => data, getHero: () => hero, getOwned: hero => currentRound(hero)?.owned||[],
     getRecordedId: hero => currentRound(hero)?.recordedId,
     getLiveInventory: () => inventory, getGameBounds: () => area, getCaptureBounds: () => area, isQuitting: () => false, probeStaticFrames,
-    onPick: async (id,hero,offerGameId) => {
+    onPick: async (id,hero,offerGameId,opts) => {
       picks.push(id);
       if (!await decidePick()) return false;
-      return mainHex.addHexOwnedAugment(id,hero,offerGameId);
+      return mainHex.addHexOwnedAugment(id,hero,offerGameId,opts);
     },
     onRemove: (id,hero) => mainHex.removeHexOwnedAugments(hero,id),
     onClear: hero=>mainHex.removeHexOwnedAugments(hero),
@@ -997,6 +1003,7 @@ async function hexScannerFixture(t, {hero='Ahri',gameId='321',probeStaticFrames=
     hud: windows.find(win => win.path.endsWith('hex-hud.html')),
     overlay: () => windows.findLast(win => win.path.endsWith('hex-scan.html')),
     setInventory(value) { inventory = value; },
+    setCursor(point) { cursor = point; },
     setFrame(ids, {status=ids.some(Boolean)?'ok':'empty',shade=(frame.shade+20)%256}={}) { frame={ids,status,shade}; },
     setCaptureGate(fn) { beforeCapture=fn; },
     setOcrGate(fn) { beforeOcr=fn; },
@@ -1547,5 +1554,77 @@ test('Hex HUD and scan hints refresh on inventory changes and label unconfirmed 
   renderer.render(unknownHud);
   assert.match(renderer.details(), /<span>首件参考<\/span>/);
   assert.doesNotMatch(renderer.details(), /下一件推荐/);
+  assert.deepEqual(f.diagnostics, []);
+});
+
+test('auto-pick records clicked augment on close, rolls back on same-hand reopen, supports HUD quick-swap/pick, and recognizes 4-card offers', async t => {
+  const f = await hexScannerFixture(t);
+  const {hud} = f;
+  hud.emit('ready-to-show');
+  const getHud = () => f.call(hud, 'hex-hud-bootstrap');
+
+  // 1. 4-card offer appears and is evaluated cleanly
+  f.setFrame([20001, 20002, 20003, 20004]);
+  await f.tick([320, 420]);
+  const overlay = f.overlay();
+  overlay.emit('ready-to-show');
+  const boot4 = f.call(overlay, 'hex-scan-bootstrap');
+  assert.equal(boot4.slots.length, 4);
+  assert.equal(boot4.verdict.cards.length, 4);
+  assert.equal(boot4.verdict.incompleteOffers, false);
+  assert.equal(boot4.verdict.bestId, 20004);
+  assert.deepEqual(f.currentRound().options, [20001, 20002, 20003, 20004]);
+  assert.equal(f.call(overlay, 'hex-scan-override', {slot: 4, id: 20001, offerRevision: boot4.offerRevision}), null);
+
+  // 2. Player moves mouse onto slot 3 (4th card: 20004) and clicks it in-game -> popup closes -> auto-picked without clicking "+ 已选"!
+  // 4-card centers on 1280x720: cropX=102, x=148+3*220=808 -> center=102+808+65=975; titleY=173+128+10=311
+  f.setCursor({x: 975, y: 310});
+  f.setFrame([]);
+  for (let i = 0; i < 3; i++) await f.tick([320, 420]);
+  assert.deepEqual(f.currentRound().owned, [1156, 20004]);
+  assert.equal(f.currentRound().recordedId, undefined, 'post-close auto-pick must not lock the next round');
+  const afterAuto = getHud();
+  assert.equal(afterAuto.recentOffer.mode, 'swap');
+  assert.equal(afterAuto.recentOffer.pickedId, 20004);
+  assert.deepEqual(Array.from(afterAuto.recentOffer.offers, o => o.id), [20001, 20002, 20003]);
+
+  // 3. If the exact same hand reappears (player had only minimized/hidden it), scanner auto-rolls back the phantom pick
+  f.setCursor({x: 0, y: 0});
+  f.setFrame([20001, 20002, 20003, 20004]);
+  await f.tick([320, 420]);
+  assert.deepEqual(f.currentRound().owned, [1156]);
+  assert.equal(getHud().recentOffer, undefined);
+
+  // 4. Re-closing with cursor on slot 1 (20002) auto-picks 20002, then 1-click swap in HUD switches it to 20003
+  f.setCursor({x: 535, y: 310});
+  f.setFrame([]);
+  for (let i = 0; i < 3; i++) await f.tick([320, 420]);
+  assert.deepEqual(f.currentRound().owned, [1156, 20002]);
+  assert.equal(await f.call(hud, 'hex-hud-pick', 20003), true);
+  assert.deepEqual(f.currentRound().owned, [1156, 20003]);
+  assert.equal(getHud().recentOffer, undefined);
+
+  // 5. Closing WITHOUT cursor on any card (e.g. timer auto-pick) adds no phantom pick and offers 1-click recent-offer pick & dismiss
+  f.setCursor({x: 0, y: 0});
+  f.setFrame([20001, 20002, 20004]);
+  await f.tick([320, 420]);
+  f.setFrame([]);
+  for (let i = 0; i < 3; i++) await f.tick([320, 420]);
+  assert.deepEqual(f.currentRound().owned, [1156, 20003]);
+  const pendingHud = getHud();
+  assert.equal(pendingHud.recentOffer.mode, 'pick');
+  assert.deepEqual(Array.from(pendingHud.recentOffer.offers, o => o.id), [20001, 20002, 20004]);
+  assert.equal(await f.call(hud, 'hex-hud-pick', 20004), true);
+  assert.deepEqual(f.currentRound().owned, [1156, 20003, 20004]);
+  assert.equal(getHud().recentOffer, undefined);
+
+  // 6. Dismissing a recent-offer prompt clears it cleanly
+  f.setFrame([20001, 20002, 20003]);
+  await f.tick([320, 420]);
+  f.setFrame([]);
+  for (let i = 0; i < 3; i++) await f.tick([320, 420]);
+  assert.equal(getHud().recentOffer.mode, 'pick');
+  assert.equal(await f.call(hud, 'hex-hud-dismiss'), true);
+  assert.equal(getHud().recentOffer, undefined);
   assert.deepEqual(f.diagnostics, []);
 });

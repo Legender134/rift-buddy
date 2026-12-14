@@ -68,7 +68,8 @@ function cardFooter(card,verdict,{picked,diagnostic,conflict,layoutVersion}){
 
 function comparisonView(verdict,complete){
  if(!complete)return '';
- if(verdict.rerollSuggested&&verdict.cards.every(card=>card.conflicts.length>0))return '<div class="scan-alert hud-surface">三张均与已选强化冲突，可考虑刷新</div>';
+ const countLabel=verdict.cards?.length===4?'四张':'三张';
+ if(verdict.rerollSuggested&&verdict.cards.every(card=>card.conflicts.length>0))return `<div class="scan-alert hud-surface">${countLabel}均与已选强化冲突，可考虑刷新</div>`;
  const comparison=verdict.comparison;
  if(comparison?.kind!=='historical-comparison')return '';
  const reference=verdict.cards.find(card=>card.id===comparison.referenceId);
@@ -92,11 +93,12 @@ function render(value){
  }
 
  const verdict=value.verdict,owned=new Set(value.owned||[]),refreshed=new Set(value.changedSlots||[]);
- const cards=Array.from({length:3},(_,index)=>{
+ const slotCount=value.slots?.length===4||verdict?.expectedCount===4||verdict?.cards?.length===4?4:3;
+ const cards=Array.from({length:slotCount},(_,index)=>{
   const id=value.slots?.[index]?.id;
   return id?verdict?.cards?.find(candidate=>candidate.id===id):null;
  });
- const complete=value.slots?.length===3&&verdict?.cards?.length===3&&!verdict.incompleteOffers&&cards.every(Boolean)&&new Set(cards.map(card=>card.id)).size===3;
+ const complete=value.slots?.length===slotCount&&verdict?.cards?.length===slotCount&&!verdict.incompleteOffers&&cards.every(Boolean)&&new Set(cards.map(card=>card.id)).size===slotCount;
  const cardsHtml=cards.map((card,index)=>{
   const refreshedClass=refreshed.has(index)?' is-refreshed':'';
   if(!card)return `<article class="scan-card hud-surface${refreshedClass}"><p class="scan-note">${value.kind==='scanning'?'识别中…':'未识别'}</p></article>`;
@@ -118,7 +120,7 @@ function render(value){
  }).join('');
  const alert=value.error?'':comparisonView(verdict,complete);
  const notice=value.notice||(complete&&verdict?.bestId===null&&!verdict.rerollSuggested?verdict.summary:'');
- const body=value.error?`<div class="scan-empty hud-surface" role="status">${e(value.error)}${value.diagnosticOnly?' · 截图诊断':''}</div>`:`<div class="scan-grid">${cardsHtml}</div>`;
+ const body=value.error?`<div class="scan-empty hud-surface" role="status">${e(value.error)}${value.diagnosticOnly?' · 截图诊断':''}</div>`:`<div class="scan-grid" data-cols="${slotCount}">${cardsHtml}</div>`;
  root.innerHTML=`<div class="scan-wrap">${notice?`<div class="scan-empty hud-surface" role="status">${e(notice)}</div>`:''}${alert}${body}</div>`;
  reportRegions();
 }
