@@ -28,7 +28,7 @@ function isFresh(publishedAt,now){
 
 export async function fetchHexRankingsFeed(data,{fetcher=fetch,clock=()=>new Date().toISOString(),keys=DATA_FEED_KEYS}={}){
  let bytes;
- try{bytes=await downloadSignedFeed(HEX_RANKINGS_FEED_PATH,{fetcher,timeout:12000,limit:1_000_000,label:'海克斯榜单资料'});}
+ try{bytes=await downloadSignedFeed(HEX_RANKINGS_FEED_PATH,{fetcher,limit:1_000_000,label:'海克斯榜单资料'});}
  catch(error){if(error?.status===404||error?.status===410||error?.status>=500||error?.name==='TimeoutError'||error instanceof TypeError)return null;throw error;}
  const envelope=JSON.parse(bytes.toString('utf8'));
  const authenticated=verifyHexRankingsEnvelope(envelope,undefined,{keys});

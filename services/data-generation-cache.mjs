@@ -20,10 +20,11 @@ export function preserveGameContext(getData,data=getData()){
  const semantic=key=>!['dataFeed','communityFeed','hexRankings','hexRankingsSource','hexItemStats','communityRadar'].includes(key),entries=Object.entries(data).filter(([key])=>semantic(key)),base=generationBaseIdentity(data),catalog=JSON.stringify(data.catalog);
  return ()=>getData()===data&&Object.keys(data).filter(semantic).length===entries.length&&entries.every(([key,value])=>data[key]===value)&&JSON.stringify(data.catalog)===catalog&&generationBaseIdentity(data)===base;
 }
+const CHECK_INTERVAL=12*60*60*1000,RETRY_INTERVAL=15*60*1000;
 export async function createDataGenerationCache({root,getData,prepare,replace,getContext=()=>null,getOptionalRevision=()=>0,readOptional=readOptionalStatistics,canActivate=()=>false,manualBase=null,onChange=()=>{},restoreAtStartup=true,download=downloadDataGeneration,keys=DATA_FEED_KEYS,clock=()=>Date.now(),write=atomicJSON,promote=renameSync,decodeAssets=decodeGenerationAssets}){
  if(typeof prepare!=='function'||typeof replace!=='function')throw Error('整套资料缺少准备与启用操作');
  const filename=path.join(root,'data-generation.json'),pendingFile=path.join(root,'data-generation.pending.json');
- let active=null,activeData=null,pending=null,flight=null,activation=null,activating=null,failure=null,lastAttempt=-Infinity,lastVersion=null,manual=manualBase;
+ let active=null,activeData=null,pending=null,flight=null,activation=null,activating=null,failure=null,lastAttempt=-Infinity,retryInterval=CHECK_INTERVAL,lastVersion=null,manual=manualBase;
  let status={phase:'idle',mode:'generation',checkedAt:null,updatedAt:null,message:'',...protocolStatus(null)};
  const publish=patch=>{status={...status,...patch};onChange({...status});return {...status};};
  const future=manifest=>{if(Date.parse(manifest.publishedAt)>clock()+300000||Date.parse(manifest.checkedAt)>clock()+300000)throw Error('整套资料发布时间无效');};
@@ -110,8 +111,11 @@ export async function createDataGenerationCache({root,getData,prepare,replace,ge
  }
  function check({force=false}={}){
   if(flight)return flight;
-  if(!force&&lastVersion===getData().version&&clock()-lastAttempt<12*60*60*1000)return Promise.resolve({...status});
-  lastAttempt=clock();lastVersion=getData().version;
+  if(!force&&lastVersion===getData().version&&clock()-lastAttempt<retryInterval){
+   if(pending&&canActivate())return activate().then(()=>({...status}));
+   return Promise.resolve({...status});
+  }
+  lastAttempt=clock();retryInterval=RETRY_INTERVAL;lastVersion=getData().version;
   flight=(async()=>{
    publish({phase:'checking',message:'正在检查整套游戏资料'});
    const original=getData(),manualContext=manual;
@@ -128,10 +132,12 @@ export async function createDataGenerationCache({root,getData,prepare,replace,ge
      const checkedAt=new Date(clock()).toISOString();
      if(!pending&&matchesActive(manifest)){
       currentVersion(manifest,active.bundle.game);
+      retryInterval=CHECK_INTERVAL;
       publish({phase:'ready',checkedAt,serverCheckedAt:manifest.checkedAt,message:'整套资料已是最新'});break;
      }
      if(pending&&JSON.stringify(manifest)===JSON.stringify(pending.manifest)){
       currentVersion(manifest,pending.bundle.game);
+      retryInterval=CHECK_INTERVAL;
       publish({checkedAt,...pendingStatus()});await activate({retry:force});break;
      }
      const assets={},record={schema:1,envelope,assets:{},checkedAt,manualToken:manualContext?.token||null};
@@ -142,9 +148,10 @@ export async function createDataGenerationCache({root,getData,prepare,replace,ge
      const stage=pendingFile+'.'+process.pid+'-'+randomUUID()+'.stage';
      try{await write(stage,record);if(getData()!==original||manual!==manualContext)throw Error('基础资料已变化');promote(stage,pendingFile);pending={record,manifest,bundle,file:pendingFile};failure=null;}
      finally{await fs.unlink(stage).catch(()=>{});}
+     retryInterval=CHECK_INTERVAL;
      publish({checkedAt:record.checkedAt,...pendingStatus()});if(!activation)await activate();break;
     }catch(error){if(attempt===0&&error.code==='DATA_GENERATION_REPLACED')continue;throw error;}
-   }catch{if(getData()!==original||manual!==manualContext)lastAttempt=-Infinity;publish({phase:pending?'pending':'offline',...pendingStatus(),checkedAt:new Date(clock()).toISOString(),message:pending?pendingStatus().message:'暂时无法更新，继续使用本地完整资料'});}
+   }catch{if(getData()!==original||manual!==manualContext)lastAttempt=-Infinity;else retryInterval=RETRY_INTERVAL;publish({phase:pending?'pending':'offline',...pendingStatus(),checkedAt:new Date(clock()).toISOString(),message:pending?pendingStatus().message:'暂时无法更新，继续使用本地完整资料'});}
    return {...status};
   })().finally(()=>flight=null);return flight;
  }

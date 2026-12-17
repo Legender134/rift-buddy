@@ -13,6 +13,7 @@ function createOptionalFeedCoordinator({
   canActivate,
   publishData,
   onCommit = () => {},
+  onExtraBuildsUpdate = null,
   factories,
   generation,
   legacyFeed,
@@ -25,7 +26,15 @@ function createOptionalFeedCoordinator({
       root: dataRoot,
       getData,
       canActivate,
-      onUpdate: () => { onCommit(); publishData(spec.publishKeys); },
+      onUpdate: () => {
+        onCommit();
+        if (spec.key === 'extraBuilds' && typeof onExtraBuildsUpdate === 'function') {
+          onExtraBuildsUpdate();
+          publishData([...spec.publishKeys, 'catalogInfo']);
+          return;
+        }
+        publishData(spec.publishKeys);
+      },
     });
   }
   const optionalList = OPTIONAL_FEED_SPECS.map(spec => feeds[spec.key]);

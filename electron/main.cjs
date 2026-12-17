@@ -274,7 +274,7 @@ async function boot(){
  const {createAbilitiesFeedSync}=await import('../services/abilities-feed.mjs');
  const {createExtraBuildsFeedSync}=await import('../services/extra-builds-feed.mjs');
  const optionalFeeds=createOptionalFeedCoordinator({
-  dataRoot:path.join(storeRoot,'data'),getData:()=>data,canActivate:canActivateOptionalFeed,publishData,onCommit:()=>{optionalFeedRevision++;},
+  dataRoot:path.join(storeRoot,'data'),getData:()=>data,canActivate:canActivateOptionalFeed,publishData,onCommit:()=>{optionalFeedRevision++;},onExtraBuildsUpdate:refreshCatalogAvailability,
   factories:{createHexRankingsCache,createHexItemsFeedSync,createCommunityRadarFeedSync,createPairsFeedSync,createAbilitiesFeedSync,createExtraBuildsFeedSync},
   generation,legacyFeed,communityFeed,
  });
@@ -745,6 +745,7 @@ async function boot(){
   if(!client)return client;
   const lobbyContext=rendererLobbyContext(client);
   const {own,party,usageConnection,region,...rest}=client,{key,...cleanParty}=party||{};
+  delete rest.clientAbsent;delete rest.gameProcessPresent;
   const binding=client===latestClient&&client.phase==='ChampSelect'?{memberBindingRevision:roomCoordinator.getMemberBindingRevision()}:{};
   return {...rest,...binding,...gameDisplay.rendererFields(client),...(own?.riotId?{playerName:own.riotId}:{}),...(lobbyContext?{lobbyContext}:{}),...(party?{party:cleanParty}:{})};
  };
@@ -1415,8 +1416,8 @@ async function boot(){
    publishData(Object.keys(data),true);guide.publish();typeof afterBaseChange==='function'?afterBaseChange():refreshPreparedBuild();return {imageCache:prepared.imageCache,dataRevision};
   }finally{await fs.unlink(pendingSnapshot).catch(()=>{});updating=false;}
  });
- guard('check-data-feed',async()=>dataResult(await dataFeed.check({force:true})));
- guard('adopt-data-generation',async release=>{if(typeof release!=='string'||!/^[a-f0-9]{64}$/.test(release))throw Error('资料候选已变化，请重新检查');if(!await generation.activate({release,explicit:true}))throw Error('当前无法启用，请在大厅重新检查资料');return dataResult(generation.summary());});
+ guard('check-data-feed',async()=>{if(!feedObservation.signed())await feedObservation.recheckSigned().catch(()=>false);return dataResult(await dataFeed.check({force:true}));});
+ guard('adopt-data-generation',async release=>{if(typeof release!=='string'||!/^[a-f0-9]{64}$/.test(release))throw Error('资料候选已变化，请重新检查');if(!feedObservation.signed())await feedObservation.recheckSigned().catch(()=>false);if(!await generation.activate({release,explicit:true}))throw Error('当前无法启用，请在关闭游戏或回到大厅后重试');return dataResult(generation.summary());});
   async function broadcastChampSelectNotice(notice,binding,operation){
    const allowed=()=>state.preferences?.chatNotice===true&&preparationLedger.snapshot().revision>=operation.operationId&&latestNoticeOperation===operation.operationId;
    if(!notice||!allowed())return;
@@ -1620,7 +1621,7 @@ async function boot(){
  statusTimer=setInterval(()=>{if(state.preferences.autoSync!==false)status().catch(()=>{});else lcuEvents.disconnect();},1000);
  liveTimer=setInterval(()=>{if(state.preferences.autoLive===false&&latestLive){latestLive=null;guide.publish();}else pollLive().catch(()=>{});},3000);
  if(state.preferences.autoSync!==false)status().catch(()=>{});
- const checkStatistics=()=>{if(state.preferences.autoCheck!==false&&!quitting)dataFeed.check().catch(()=>{});};
+ const checkStatistics=()=>{if(state.preferences.autoCheck!==false&&!quitting)dataFeed.check().then(info=>{if(state.preferences.autoSync===false&&!feedObservation.signed()&&(info?.phase==='pending'||communityFeed.summary().phase==='pending'))return feedObservation.recheckSigned().then(ok=>ok?dataFeed.activate():false);}).catch(()=>{});};
  dataFeedStartup=setTimeout(checkStatistics,10000);dataFeedTimer=setInterval(checkStatistics,60000);
  diagnostic(`guide-hotkey-registered ${guideHotkeyAvailable}`);
  try{const {observeWindows}=await import('../services/window-observer.mjs');const observer=await observeWindows({root,onSnapshot:value=>{

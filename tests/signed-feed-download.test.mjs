@@ -45,3 +45,9 @@ test('a stalled body exhausts the total budget and cancels the reader without fa
  await Promise.all([assert.rejects(downloadSignedFeed(relative,{limit:100,fetcher,timeout:20}),{name:'TimeoutError'}),new Promise(resolve=>setTimeout(resolve,40))]);
  assert.equal(calls,1);assert.equal(cancelled,true);
 });
+
+test('missing optional /community/v1/latest.json (404) stops immediately without retrying backup origin',async()=>{
+ let calls=0;
+ await assert.rejects(downloadSignedFeed('/community/v1/latest.json',{limit:16384,fetcher:async()=>{calls++;return new Response('',{status:404});}}),{status:404});
+ assert.equal(calls,1);
+});

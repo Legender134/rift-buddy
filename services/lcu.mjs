@@ -175,10 +175,10 @@ export async function clientSnapshot(installPath='',{discover=discoverClient,req
  const native=discover===discoverClient&&request===lcuRequest;
  const cached=native&&!!snapshotAuth&&snapshotPath===installPath&&now()>=snapshotAuthAt&&now()-snapshotAuthAt<30000;
  let absent=false,gameProcessPresent=null;
- const auth=cached?snapshotAuth:await discover(installPath,phaseOnly?{onAbsent:evidence=>{
+ const auth=cached?snapshotAuth:await discover(installPath,{onAbsent:evidence=>{
   absent=true;
   if(typeof evidence?.gameProcessPresent==='boolean')gameProcessPresent=evidence.gameProcessPresent;
- }}:undefined);
+ }});
  // The final activation check needs only the public phase. Do not update
  // party caches or wait for additional profile reads after this observation.
  if(phaseOnly){
@@ -188,7 +188,7 @@ export async function clientSnapshot(installPath='',{discover=discoverClient,req
  if(!auth||auth.unreadable){
   lobbyCaches.delete(request);
   if(native){snapshotAuth=null;snapshotAuthAt=0;}
-  return auth?{connected:false,phase:'Offline',needsElevation:true,message:'已发现客户端；需要 Windows 权限确认才能读取公开选人信息'}:{connected:false,phase:'Offline',message:'未发现客户端，可先手动选人'};
+  return auth?{connected:false,phase:'Offline',needsElevation:true,message:'已发现客户端；需要 Windows 权限确认才能读取公开选人信息'}:{connected:false,phase:'Offline',message:'未发现客户端，可先手动选人',...(absent?{clientAbsent:true,gameProcessPresent}:{})};
  }
  let cache,phaseRead=false;
  try{

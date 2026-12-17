@@ -25,9 +25,10 @@ export async function downloadCommunityFeed(relative,{limit,fetcher=fetch,signal
 // prepare returns a synchronous, non-throwing commit after validating and
 // deriving everything. No awaited work occurs between the final gate, disk
 // promotion, and the owning data object's reference assignments.
+const CHECK_INTERVAL=12*60*60*1000,RETRY_INTERVAL=15*60*1000;
 export async function createCommunityFeedCache({root,getData,prepare,getContext=()=>getData().catalog,canActivate=()=>false,restoreAtStartup=false,currentVersion,bundledVersion=BUNDLED_CATALOG.version,onChange=()=>{},download=downloadCommunityFeed,keys=DATA_FEED_KEYS,clock=()=>Date.now(),write=atomicJSON,promote=renameSync}){
  const file=path.join(root,'community-feed.json'),pendingFile=path.join(root,'community-feed.pending.json');
- let active=null,pending=null,appliedData=null,clearedData=null,clearedContext=null,blocked=null,retry=null,flight=null,lastAttempt=-Infinity,lastPatch=null;
+ let active=null,pending=null,appliedData=null,clearedData=null,clearedContext=null,blocked=null,retry=null,flight=null,lastAttempt=-Infinity,retryInterval=CHECK_INTERVAL,lastPatch=null;
  let status={phase:'idle',message:'使用内置社区资料',checkedAt:null,updatedAt:null};
  const publish=patch=>{const next={...status,...patch};if(JSON.stringify(next)!==JSON.stringify(status)){status=next;onChange({...status});}return {...status};};
  function manifest(envelope){const m=verifyCommunityEnvelope(envelope,{keys});
@@ -89,9 +90,12 @@ export async function createCommunityFeedCache({root,getData,prepare,getContext=
  if(pending)status={...status,phase:'pending',message:'新社区资料将在空闲时启用'};
  const check=({force=false}={})=>{
   if(flight)return flight;
-  if(!force&&getData().patch===lastPatch&&clock()-lastAttempt<12*60*60*1000)return Promise.resolve({...status});
+  if(!force&&getData().patch===lastPatch&&clock()-lastAttempt<retryInterval){
+   if(pending&&canActivate())return Promise.resolve(activate()).then(()=>({...status}));
+   return Promise.resolve({...status});
+  }
   if(force)retry=null;
-  lastAttempt=clock();lastPatch=getData().patch;
+  lastAttempt=clock();retryInterval=RETRY_INTERVAL;lastPatch=getData().patch;
   flight=(async()=>{
    publish({phase:'checking',message:'正在检查社区资料'});const original=getData();
    try{
@@ -99,7 +103,7 @@ export async function createCommunityFeedCache({root,getData,prepare,getContext=
      const raw=await download('/community/v1/latest.json',{limit:MAX_MANIFEST});if(raw.length>MAX_MANIFEST)throw Error('社区清单过大');
      const envelope=JSON.parse(raw),next=manifest(envelope);compatible(next,original);
      const prior=pending?.manifest||active?.manifest;if(!follows(next,prior))throw Error('社区资料版本倒退');
-     if(active&&JSON.stringify(next)===JSON.stringify(active.manifest)&&!pending&&appliedData===getData()){publish({phase:'ready',checkedAt:new Date(clock()).toISOString(),message:'社区资料已是最新'});break;}
+     if(active&&JSON.stringify(next)===JSON.stringify(active.manifest)&&!pending&&appliedData===getData()){retryInterval=CHECK_INTERVAL;publish({phase:'ready',checkedAt:new Date(clock()).toISOString(),message:'社区资料已是最新'});break;}
      const previous=[pending,active].find(c=>c?.packedVerified&&c.manifest.sha256===next.sha256),packed=previous?Buffer.from(previous.record.packed,'base64'):await download('/community/v1/assets/'+next.file,{limit:next.bytes});
      // Verify identity, signature and both byte hashes while busy; the full
      // catalog/mechanism inspection is deferred to idle activation.
@@ -114,10 +118,16 @@ export async function createCommunityFeedCache({root,getData,prepare,getContext=
       if(metadataOnly){promote(stage,file);active={record,manifest:next,value,file,packedVerified:true};}
       else{promote(stage,pendingFile);pending={record,manifest:next,value,file:pendingFile,packedVerified:true};clearedData=null;blocked=null;}}
      finally{await fs.unlink(stage).catch(()=>{});}
+     retryInterval=CHECK_INTERVAL;
      if(metadataOnly)publish({phase:'ready',version:next.version,updatedAt:next.publishedAt,checkedAt:record.checkedAt,message:'社区资料已是最新'});
      else if(!await activate())publish({phase:'pending',checkedAt:record.checkedAt,message:blocked?.candidate===pending?blocked.message:retry?'社区资料暂未启用，稍后重试':'新社区资料已备好，将在空闲时启用'});else publish({checkedAt:record.checkedAt});break;
     }catch(error){if(attempt===0&&error.code==='COMMUNITY_REPLACED')continue;throw error;}
-   }catch{if(getData()!==original)lastAttempt=-Infinity;publish({phase:pending?'pending':'offline',checkedAt:new Date(clock()).toISOString(),message:pending?'新社区资料将在空闲时启用':'暂时无法更新，继续使用本地社区资料'});}
+   }catch(error){
+    if(getData()!==original)lastAttempt=-Infinity;
+    const absent=!pending&&!active&&[404,410].includes(error?.status);
+    retryInterval=absent?CHECK_INTERVAL:RETRY_INTERVAL;
+    publish({phase:pending?'pending':absent?'idle':'offline',checkedAt:new Date(clock()).toISOString(),message:pending?'新社区资料将在空闲时启用':absent?'使用内置社区资料（暂无额外快照）':'暂时无法更新，继续使用本地社区资料'});
+   }
    return {...status};
   })().finally(()=>flight=null);return flight;
  };

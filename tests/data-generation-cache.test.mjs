@@ -179,3 +179,23 @@ test('equal verified active and pending decode one bundle, repeated manifest nee
  await f.restart({decodeAssets});assert.equal(count,2);assert.equal(f.cache().summary().phase,'pending');
  assert.ok(await f.cache().activate());
 });
+
+test('transient offline check uses 15-minute retry backoff instead of 12-hour lockout',async t=>{
+ let time=now;
+ const f=await setup(t);
+ await f.restart({clock:()=>time});
+ f.offline(true);
+ assert.equal((await f.cache().check()).phase,'offline');
+ const afterFail=f.requests.length;
+ time+=10*60*1000;
+ await f.cache().check();
+ assert.equal(f.requests.length,afterFail,'stays within 15-minute failure backoff');
+ f.offline(false);
+ time+=5*60*1000;
+ assert.equal((await f.cache().check()).phase,'ready');
+ assert.ok(f.requests.length>afterFail,'automatically retries after 15 minutes and recovers');
+ const afterSuccess=f.requests.length;
+ time+=60*60*1000;
+ await f.cache().check();
+ assert.equal(f.requests.length,afterSuccess,'successful check keeps 12-hour interval');
+});

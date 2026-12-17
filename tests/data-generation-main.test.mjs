@@ -308,3 +308,27 @@ test('manual update rechecks the direct status channel without a WebSocket and n
  const result=await f.handlers.get('update-data')();
  assert.ok(result.dataRevision);assert.equal(reads,3);assert.notEqual(f.context.data,before);
 });
+
+test('signed generation activates while offline once both League processes are confirmed absent and 404 community snapshot stays calm',async t=>{
+ const f=await mainFixture(t,{autoCheck:false});
+ const absent={connected:false,phase:'Offline',clientAbsent:true,gameProcessPresent:false};
+ f.context.helper={active:()=>false,transportCurrent:()=>true,statusWithTransport:async()=>({client:absent,transport:{}})};
+ f.serve(changed);
+ // Before observation, signed generation downloads to pending and waits.
+ await f.main.dataFeed.check({force:true});
+ assert.equal(f.main.generation.summary().phase,'pending');
+ // Once poll observes confirmed CLIENT_AND_GAME_ABSENT, pending activates immediately!
+ await f.main.observe(absent);
+ assert.equal(f.main.generation.summary().phase,'ready');
+ assert.equal(f.main.generation.isActive(),true);
+ assert.equal(f.publications.filter(row=>row.replace).length,1);
+
+ // Community feed HTTP 404 keeps idle status rather than reporting a server outage.
+ const notFoundCache=await createCommunityFeedCache({
+  root:f.cacheRoot,getData:()=>f.context.data,prepare:()=>()=>{},currentVersion:'1.4.6',
+  download:async()=>{throw Object.assign(Error('社区资料服务暂不可用'),{status:404});},
+ });
+ const summary=await notFoundCache.check({force:true});
+ assert.equal(summary.phase,'idle');
+ assert.match(summary.message,/暂无额外快照/);
+});
