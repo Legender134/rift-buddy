@@ -172,11 +172,13 @@ test('kernel optional-feeds wires all six optional feeds, contains check errors 
     check: async () => ({phase: 'ok'}),
     activate: () => flushed.push('community'),
   };
+  let extraBuildsRefreshed = 0;
   const coord = createOptionalFeedCoordinator({
     dataRoot: 'mock-root',
     getData: () => ({}),
     canActivate: () => true,
     publishData: keys => published.push(keys),
+    onExtraBuildsUpdate: () => { extraBuildsRefreshed++; },
     factories,
     generation,
     legacyFeed,
@@ -188,6 +190,8 @@ test('kernel optional-feeds wires all six optional feeds, contains check errors 
   assert.deepEqual(checkResult, {phase: 'legacy-ok'});
   // 5 succeeding optional feeds published; 1 failing feed contained without breaking check()
   assert.equal(published.length, 5);
+  assert.equal(extraBuildsRefreshed, 1);
+  assert.ok(published.some(keys => keys.includes('buildSources') && keys.includes('catalogInfo')));
 
   await coord.dataFeed.activate();
   assert.deepEqual(flushed, ['legacy', 'community', ...OPTIONAL_FEED_SPECS.map(s => s.key)]);

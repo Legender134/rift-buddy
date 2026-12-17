@@ -21,7 +21,6 @@
   </template>
   <div v-else class="empty-state">没有找到英雄，试试其他称呼。</div>
  </div>
- <details class="ui-help"><summary>配置来源</summary><p>优先展示所选来源的当前版本配置；没有位置样本时使用机制基础方案。</p></details>
 </template>
 <script>
 import {ROLES, profile, matchesSearch} from '../core/rules.mjs';

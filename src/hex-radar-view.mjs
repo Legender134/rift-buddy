@@ -7,6 +7,20 @@ const evidenceLabels={
  'stat-backed':'当版数据核验',
  'community-trending':'社区热门',
 };
+import {stripItemMarkup} from './core/patch-notes-zh.mjs';
+const hasChinese=value=>/[\u4e00-\u9fff]/.test(String(value||''));
+function displayRadarTitle(play,hero,augments,data){
+ if(hasChinese(play.title))return play.title;
+ if(augments.length)return augments.map(a=>a.name).join(' + ');
+ const itemNames=(play.itemIds||[]).map(id=>stripItemMarkup(data.items?.[id]?.name)).filter(Boolean).slice(0,2);
+ if(itemNames.length)return `${hero.name} · ${itemNames.join(' / ')} 玩法`;
+ return `${hero.name} · 海克斯玩法推荐`;
+}
+function displayRadarNote(note,warning){
+ if(!note)return '';
+ if(!warning&&!hasChinese(note))return '';
+ return note;
+}
 const searchLabel='搜索英雄、套路或强化';
 const pct=value=>value.toFixed(2)+'%';
 
@@ -35,7 +49,7 @@ function statsStrip({winRate,delta,pickRate,games}){
 
 function playCard(play,hero,augments,data){
  const itemIcons=(play.itemIds||[]).filter(id=>data.items?.[id]).slice(0,4).map(id=>{
-  const {name}=data.items[id];
+  const name=stripItemMarkup(data.items[id].name)||data.items[id].name;
   return `<span title="${e(name)}">${asset('item',id,name)}</span>`;
  }).join('');
  const metadata=[play.author,play.publishedAt?.slice(0,10),play.views!=null?`${formatNumber(play.views)} 次观看`:null]
@@ -46,7 +60,8 @@ function playCard(play,hero,augments,data){
  const warning=play.evidenceTier==='conflict-warning';
  const partialBacking=play.evidenceTier==='stat-backed'&&play.augmentIds.length>(play.stats.kind==='combo'?2:1);
  const badge=partialBacking?(play.stats.kind==='combo'?'双卡有当版统计':'单卡有当版统计'):evidenceLabels[play.evidenceTier];
- const note=warning?play.summary:getRadarGameplayNote(play);
+ const note=displayRadarNote(warning?play.summary:getRadarGameplayNote(play),warning);
+ const cardTitle=displayRadarTitle(play,hero,augments,data);
  // A conflict warning can still carry statistics for a single augment or pair.
  const statsScope=warning&&play.stats?describeRadarEvidenceScope({...play,evidenceTier:undefined},data):scope;
 
@@ -56,7 +71,7 @@ function playCard(play,hero,augments,data){
    <span class="hex-radar-source-tag">${e(COMMUNITY_RADAR_SOURCE_LABELS[play.source])}</span>
    <span class="hex-radar-badge ${e(play.evidenceTier)}">${e(warning?scope:badge)}</span>
   </header>
-  <h3 class="hex-radar-title">${e(play.title)}</h3>
+  <h3 class="hex-radar-title">${e(cardTitle)}</h3>
   ${note?`<p class="hex-radar-summary">${e(note)}</p>`:''}
   ${augments.length?`<div class="hex-rank-aug-chips">${augments.map(augmentChip).join('')}</div>`:''}
   ${itemIcons?`<div class="hex-radar-items" aria-label="装备">${itemIcons}</div>`:''}

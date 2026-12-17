@@ -27,7 +27,7 @@ test('patch view searches hero aliases and warns when patch coverage trails the 
  assert.match(patchNotesView(data,{patch:'16.20',query:'Rocketbelt'}),/海克斯科技火箭腰带/);
 });
 test('official prose and national-server annotations keep separate attribution without invented before values',()=>{
- const html=patchNotesView(data,{patch:'16.22',query:'Mel'});assert.match(html,/官方英文原文/);assert.match(html,/国服官方补充/);assert.match(html,/并非本应用实测/);assert.match(html,/50\/80\/110\/140\/170/);assert.match(html,/Reworked/);assert.doesNotMatch(html,/undefined/);
+ const html=patchNotesView(data,{patch:'16.22',query:'Mel'});assert.match(html,/查看英文原文/);assert.match(html,/机制重做/);assert.match(html,/国服官方补充/);assert.match(html,/并非本应用实测/);assert.match(html,/50\/80\/110\/140\/170/);assert.match(html,/Reworked/);assert.doesNotMatch(html,/undefined/);
  const patch1622=data.patchNotes.patches.find(p=>p.patch==='16.22');
  for(const change of patch1622.champions.flatMap(row=>row.changes)){assert.equal(typeof change.text,'string');assert.equal(Object.hasOwn(change,'before'),false);}
  for(const sourceURL of ['https://example.org/37101296.html','https://lol.qq.com/gicp/news/410/37101296.html?token=x','http://lol.qq.com/gicp/news/410/37101296.html']){const bad=structuredClone(data.patchNotes);bad.patches.find(p=>p.patch==='16.22').regionalNotes[0].sourceURL=sourceURL;assert.equal(validPatchNotes(bad,data),false);}

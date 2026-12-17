@@ -138,3 +138,57 @@ test('phase-only checks neither confuse missing credentials with absence nor rea
  gate.native({client:{},gameProcessPresent:false});
  assert.equal(await gate.capture(gate.manual).refresh(),false);
 });
+
+test('confirmed client and game absence authorizes offline signed activation with a final phase-only recheck',async()=>{
+ const {clientSnapshot}=await import('../services/lcu.mjs');
+ const absent=await clientSnapshot('',{discover:async(_,options)=>{options.onAbsent({gameProcessPresent:false});return null;}});
+ assert.equal(absent.connected,false);
+ assert.equal(absent.clientAbsent,true);
+ assert.equal(absent.gameProcessPresent,false);
+
+ let probe=absent,reads=0;
+ const gate=createFeedObservation({readStatus:async()=>{reads++;return probe;}});
+ assert.equal(gate.signed(),false);
+ gate.observe({connected:false},gate.epoch());
+ assert.equal(gate.signed(),false,'bare disconnect without absence proof stays blocked');
+ assert.equal(gate.observe(absent,gate.epoch()),true);
+ assert.equal(gate.signed(),true);
+ const permit=gate.capture();
+ assert.equal(typeof permit.refresh,'function');
+ assert.equal(await permit.refresh(),true);
+ assert.equal(reads,1);
+
+ // A running game on final recheck rejects promotion and revokes permission.
+ probe={connected:false,clientAbsent:true,gameProcessPresent:true};
+ assert.equal(await permit.refresh(),false);
+ assert.equal(gate.signed(),false);
+
+ // Native client window appearing revokes an offline-absent permit immediately.
+ assert.equal(gate.observe(absent,gate.epoch()),true);
+ const beforeNative=gate.capture();
+ gate.native({client:{x:0,y:0,width:1280,height:720},gameProcessPresent:false});
+ assert.equal(beforeNative(),false);
+ assert.equal(gate.signed(),false);
+});
+
+test('recheckSigned probes phase-only status when auto-sync is off and respects active game vetoes',async()=>{
+ const absent={connected:false,phase:'Offline',clientAbsent:true,gameProcessPresent:false};
+ let probe=absent,reads=0;
+ const gate=createFeedObservation({readStatus:async()=>{reads++;return probe;}});
+ assert.equal(gate.signed(),false);
+ assert.equal(await gate.recheckSigned(),true);
+ assert.equal(reads,1);
+ assert.equal(gate.signed(),true);
+
+ // Revoked observation with native game present refuses to probe or authorize.
+ gate.revoke();
+ gate.native({game:{x:0,y:0,width:1920,height:1080},gameProcessPresent:true});
+ assert.equal(await gate.recheckSigned(),false);
+ assert.equal(reads,1);
+
+ // Clearing native game allows recheckSigned to confirm Lobby.
+ gate.native({game:null,gameProcessPresent:false});
+ probe={connected:true,phase:'Lobby'};
+ assert.equal(await gate.recheckSigned(),true);
+ assert.equal(reads,2);
+});

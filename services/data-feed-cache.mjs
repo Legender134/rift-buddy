@@ -10,8 +10,9 @@ export async function downloadDataFeed(relative,{limit,fetcher=fetch,signal}={})
  if(!/^\/v1\/(?:patches\/[1-9]\d{0,2}\.[1-9]\d{0,2}\/latest\.json|assets\/[a-f0-9]{64}\.json\.gz)$/.test(relative)||!Number.isSafeInteger(limit)||limit<1||limit>DATA_FEED_MAX_PACKED)throw Error('资料下载地址或限制无效');
  return downloadSignedFeed(relative,{limit,fetcher,signal,label:'资料',replacedCode:'DATA_FEED_REPLACED'});
 }
+const CHECK_INTERVAL=12*60*60*1000,RETRY_INTERVAL=15*60*1000;
 export async function createDataFeedCache({root,getData,canActivate=()=>false,capturePermit=canActivate.capture,restoreAtStartup=false,onChange=()=>{},download=downloadDataFeed,keys=DATA_FEED_KEYS,clock=()=>Date.now(),write=atomicJSON,promote=renameSync}){
- const filename=path.join(root,'data-feed.json'),pendingFile=path.join(root,'data-feed.pending.json'),stage=path.join(root,`data-feed-${process.pid}-${randomUUID()}.stage.json`);let accepted=null,manifest=null,pending=null,pendingPath=null,flight=null,lastAttempt=-Infinity,lastAttemptPatch=null,activeRelease=null,activeSequence=null,activeData=null;
+ const filename=path.join(root,'data-feed.json'),pendingFile=path.join(root,'data-feed.pending.json'),stage=path.join(root,`data-feed-${process.pid}-${randomUUID()}.stage.json`);let accepted=null,manifest=null,pending=null,pendingPath=null,flight=null,lastAttempt=-Infinity,retryInterval=CHECK_INTERVAL,lastAttemptPatch=null,activeRelease=null,activeSequence=null,activeData=null;
  let status={phase:'idle',checkedAt:null,updatedAt:null,message:''};
  const publish=patch=>{status={...status,...patch};onChange({...status});return {...status};};
  async function decode(record){
@@ -68,8 +69,11 @@ export async function createDataFeedCache({root,getData,canActivate=()=>false,ca
  }
  const check=({force=false}={})=>{
   if(flight)return flight;
-  if(!force&&getData().patch===lastAttemptPatch&&clock()-lastAttempt<12*60*60*1000)return Promise.resolve({...status});
-  lastAttempt=clock();lastAttemptPatch=getData().patch;
+  if(!force&&getData().patch===lastAttemptPatch&&clock()-lastAttempt<retryInterval){
+   if(pending&&canActivate())return Promise.resolve(activate()).then(()=>({...status}));
+   return Promise.resolve({...status});
+  }
+  lastAttempt=clock();retryInterval=RETRY_INTERVAL;lastAttemptPatch=getData().patch;
   flight=(async()=>{
    const patch=getData().patch;if(!validFeedPatch(patch))return {...status};
    publish({phase:'checking',message:'正在检查统计资料'});
@@ -93,7 +97,7 @@ export async function createDataFeedCache({root,getData,canActivate=()=>false,ca
      bundle[name]=await decodeFeedFile(packed,file);record.assets[file.sha256]=packed.toString('base64');
     }
     if(getData().patch!==patch)throw Error('资料补丁已变化');validateFeedBundle(bundle,getData(),{allowInvalidEquipment:true});
-    if(activeRelease===next.release&&activeSequence===next.sequence&&activeData===getData()&&!pending){publish({phase:'ready',checkedAt:record.checkedAt,serverCheckedAt:next.checkedAt||null,updatedAt:next.publishedAt,message:'统计资料已是最新'});break;}
+    if(activeRelease===next.release&&activeSequence===next.sequence&&activeData===getData()&&!pending){retryInterval=CHECK_INTERVAL;publish({phase:'ready',checkedAt:record.checkedAt,serverCheckedAt:next.checkedAt||null,updatedAt:next.publishedAt,message:'统计资料已是最新'});break;}
     const preparedFor=getData();
     try{
      // A distinct stage lets a previously pending generation activate while
@@ -102,11 +106,12 @@ export async function createDataFeedCache({root,getData,canActivate=()=>false,ca
      if(getData()!==preparedFor||getData().patch!==patch)throw Error('资料上下文已变化，下次重新核对');
      promote(stage,pendingFile);accepted=record;manifest=next;pending=bundle;pendingPath=pendingFile;
     }finally{await fs.unlink(stage).catch(()=>{});}
+    retryInterval=CHECK_INTERVAL;
     if(pending&&!await activate())publish({phase:'pending',checkedAt:record.checkedAt,updatedAt:next.publishedAt,message:'新资料已备好，将在空闲时启用'});
     else publish({phase:'ready',checkedAt:record.checkedAt,serverCheckedAt:next.checkedAt||null,updatedAt:next.publishedAt,message:'统计资料已是最新'});
     break;
     }catch(error){if(attempt===0&&error.code==='DATA_FEED_REPLACED')continue;throw error;}}
-   }catch{publish({phase:pending?'pending':'offline',checkedAt:new Date(clock()).toISOString(),message:pending?'新资料将在空闲时启用':'暂时无法更新，继续使用本地资料'});}
+   }catch{retryInterval=RETRY_INTERVAL;publish({phase:pending?'pending':'offline',checkedAt:new Date(clock()).toISOString(),message:pending?'新资料将在空闲时启用':'暂时无法更新，继续使用本地资料'});}
    return {...status};
   })().finally(()=>flight=null);return flight;
  };

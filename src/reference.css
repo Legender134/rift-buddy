@@ -22,6 +22,8 @@
 .ranking-scope-note{font-size:calc(12px * var(--text-scale,1));color:#8fa6bc;line-height:1.6;margin:5px 0 12px}
 .ranking-search{display:flex;align-items:center;gap:12px;margin:16px 0;font-size:calc(13px * var(--text-scale,1));color:#a9bdd0}
 .ranking-search input{background:#132130;border:1px solid #3b5064;border-radius:5px;padding:9px 12px;color:#e2eee8;max-width:360px;min-width:0;flex:1}
+.ranking-filters .ranking-search{margin:0;flex:1 1 180px;max-width:260px}
+.ranking-filters .ranking-search input{flex:none;width:100%;max-width:none;height:36px;min-height:36px;padding:0 12px}
 .ranking-count{font-size:calc(12px * var(--text-scale,1));color:#9bb2c7;margin:12px 0 8px}
 .ranking-table-scroll{overflow-x:auto}
 .ranking-table{width:100%;border-collapse:collapse;font-size:calc(13px * var(--text-scale,1));font-variant-numeric:tabular-nums}
@@ -71,11 +73,16 @@ to{opacity:1;transform:none}
 .ranking-compact h3{font-size:calc(15px * var(--text-scale,1));margin:0 0 5px}
 
 .patch-workspace{animation:reference-enter .16s ease-out;min-width:0}
-.patch-toolbar{display:flex;gap:12px;align-items:end;flex-wrap:wrap;margin:18px 0}
-.patch-toolbar label{display:flex;flex-direction:column;gap:6px;font-size:calc(12px * var(--text-scale,1));color:var(--rb-muted)}
-.patch-toolbar input{background:var(--rb-panel);border:1px solid var(--rb-line);border-radius:5px;padding:10px 12px;color:var(--rb-ink);min-width:230px}
-.patch-section-heading{font-size:calc(17px * var(--text-scale,1));margin:24px 0 10px;color:var(--rb-ink)}
-.patch-entry{border-top:1px solid var(--rb-line);padding:16px 0 20px}
+.patch-toolbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:0 0 10px}
+.patch-toolbar .select{height:36px}
+.patch-toolbar input{background:var(--rb-panel);border:1px solid var(--rb-line);border-radius:6px;height:36px;padding:0 12px;color:var(--rb-ink);min-width:220px;flex:1 1 220px;max-width:340px}
+.patch-toolbar .btn{margin-inline-start:auto}
+.patch-section-heading{font-size:calc(16px * var(--text-scale,1));margin:18px 0 8px;color:var(--rb-ink)}
+.patch-entry{border-top:1px solid var(--rb-line);padding:12px 0 14px}
+.patch-raw-source{margin-top:8px;font-size:12px;color:var(--rb-muted)}
+.patch-raw-source>summary{cursor:pointer;color:var(--rb-muted)}
+.patch-raw-source>summary:hover{color:var(--rb-ink)}
+.patch-official-text.is-raw{margin-top:6px;padding:6px 10px;border-radius:6px;background:var(--rb-bg);color:var(--rb-muted);font-size:12px}
 .patch-entry header{display:flex;gap:10px;align-items:center;margin-bottom:10px}
 .patch-entry header .portrait{width:32px;height:32px;border-radius:5px}
 .patch-entry h3{font-size:calc(15px * var(--text-scale,1));margin:0}

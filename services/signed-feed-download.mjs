@@ -16,12 +16,12 @@ function abortable(task,signal,onLate){
  });
 }
 
-export async function downloadSignedFeed(relative,{limit,fetcher=fetch,signal,label='资料',replacedCode,timeout=20000}={}){
+export async function downloadSignedFeed(relative,{limit,fetcher=fetch,signal,label='资料',replacedCode,timeout=30000}={}){
  if(!allowed.test(relative)||!Number.isSafeInteger(limit)||limit<1||limit>16*1024*1024)throw Error('资料下载地址或限制无效');
  if(signal?.aborted)throw signal.reason;
  const overall=new AbortController(),onAbort=()=>overall.abort(signal.reason);
  signal?.addEventListener('abort',onAbort,{once:true});
- const timer=setTimeout(()=>overall.abort(timeoutError()),Math.max(1,Math.min(timeout,20000)));timer.unref?.();
+ const timer=setTimeout(()=>overall.abort(timeoutError()),Math.max(1,Math.min(timeout,30000)));timer.unref?.();
  const cached=preferred?.fetcher===fetcher&&preferred.until>Date.now()?preferred.origin:null;
  const origins=cached?[cached,...SIGNED_FEED_ORIGINS.filter(origin=>origin!==cached)]:SIGNED_FEED_ORIGINS;
  let lastError;
@@ -30,7 +30,7 @@ export async function downloadSignedFeed(relative,{limit,fetcher=fetch,signal,la
    const attempt=new AbortController(),abort=()=>attempt.abort(overall.signal.reason);
    overall.signal.addEventListener('abort',abort,{once:true});
    let response,reader,retryable=true;
-   const headersTimer=setTimeout(()=>attempt.abort(timeoutError()),Math.min(6000,Math.max(1,timeout/2)));headersTimer.unref?.();
+   const headersTimer=setTimeout(()=>attempt.abort(timeoutError()),Math.min(10000,Math.max(1,timeout/2)));headersTimer.unref?.();
    try{
     if(overall.signal.aborted)throw overall.signal.reason;
     response=await abortable(()=>fetcher(origin+relative,{redirect:'error',credentials:'omit',signal:attempt.signal,headers:{Accept:'application/json, application/octet-stream'}}),attempt.signal,value=>cancelBody(value?.body));
@@ -38,7 +38,7 @@ export async function downloadSignedFeed(relative,{limit,fetcher=fetch,signal,la
     if(!response.ok){
      const error=Object.assign(Error(label+'服务暂不可用'),{status:response.status});
      if([404,410].includes(response.status)){
-      if(relative==='/v3/latest.json'||relative==='/builds-extra/v2/latest.json')retryable=false;
+      if(relative==='/v3/latest.json'||relative==='/builds-extra/v2/latest.json'||relative==='/community/v1/latest.json'||/^\/(?:hex-rankings|hex-items|community-radar|pairs|abilities)\/v1\/latest\.json$/.test(relative))retryable=false;
       else if(replacedCode&&relative.includes('/assets/')){error.code=replacedCode;retryable=false;}
      }
      throw error;

@@ -100,12 +100,17 @@ export function createDataFeedActivationGate({requireIdleConfirmation=false,maxA
    return valid=valid&&issued===generation&&fresh(age);
   };
  };
- const observe=client=>{
+ const observe=(client,{allowOfflineAbsent=false}={})=>{
   if(client?.connected){
    const now=clock();
    if(observedAt!==null&&!fresh(now-observedAt))generation++;
    observedAt=now;
    idle=idleClientPhase(client);
+  }else if(allowOfflineAbsent&&offlineAbsentIdle(client)){
+   const now=clock();
+   if(observedAt!==null&&!fresh(now-observedAt))generation++;
+   observedAt=now;
+   idle=true;
   }else if(requireIdleConfirmation||observedAt!==null)invalidate();
   return current();
  };
@@ -113,6 +118,7 @@ export function createDataFeedActivationGate({requireIdleConfirmation=false,maxA
 }
 
 const idleClientPhase=client=>!!client?.connected&&!client.session&&['None','Lobby','EndOfGame','PreEndOfGame'].includes(client.phase);
+const offlineAbsentIdle=client=>client?.connected===false&&client.clientAbsent===true&&client.gameProcessPresent===false;
 
 // Phase evidence has a single lifetime, but only a manual refresh may start
 // offline before the first authoritative client observation.
@@ -121,7 +127,7 @@ export function createFeedObservation({clock:timeSource,hasLive=()=>false,helper
  const clock=timeSource??Date.now;
  const manualPhase=createDataFeedActivationGate({clock:timeSource,maxAgeMs:15000});
  const signedPhase=createDataFeedActivationGate({clock:timeSource,requireIdleConfirmation:true,maxAgeMs:15000});
- let epoch=0,nativeGame=false,nativeClient=false,liveAt=null,previouslyAllowed=true,initialOffline=true;
+ let epoch=0,nativeGame=false,nativeClient=false,liveAt=null,previouslyAllowed=true,initialOffline=true,signedOffline=false;
  const liveCurrent=()=>liveAt!==null&&clock()>=liveAt&&clock()-liveAt<=12000;
  function live(value){
   if(!value?.available||!Number.isFinite(value.at)||value.at>clock()||clock()-value.at>12000)return;
@@ -131,11 +137,15 @@ export function createFeedObservation({clock:timeSource,hasLive=()=>false,helper
   liveAt=Math.max(liveAt??0,value.at);
  }
  function revoke(){
-  epoch++;previouslyAllowed=false;initialOffline=false;manualPhase.invalidate();signedPhase.invalidate();onRevoke(epoch);
+  epoch++;previouslyAllowed=false;initialOffline=false;signedOffline=false;manualPhase.invalidate();signedPhase.invalidate();onRevoke(epoch);
  }
  function native(value){
   // Losing the observer is not evidence that a running game exited.
-  if(value)nativeClient=!!value.client;
+  if(value){
+   const nextClient=!!value.client;
+   if(nextClient&&!nativeClient&&signedOffline){nativeClient=true;revoke();}
+   else nativeClient=nextClient;
+  }
   const present=!!value?.game||value?.gameProcessPresent===true;
   if(present&&!nativeGame){nativeGame=true;revoke();}
   else if(!present&&nativeGame&&value?.gameProcessPresent===false){nativeGame=false;revoke();}
@@ -143,25 +153,30 @@ export function createFeedObservation({clock:timeSource,hasLive=()=>false,helper
  function observe(client,ticket){
   if(ticket!==epoch)return false;
   if(client?.connected)initialOffline=false;
-  manualPhase(client);signedPhase(client);
+  const confirmedAbsent=!nativeClient&&!nativeGame&&!helperActive()&&offlineAbsentIdle(client);
+  const wasSignedOffline=signedOffline;
+  signedOffline=confirmedAbsent;
+  if(wasSignedOffline!==signedOffline&&!client?.connected&&signedPhase.current())signedPhase.invalidate();
+  manualPhase(client,{allowOfflineAbsent:confirmedAbsent});
+  signedPhase(client,{allowOfflineAbsent:confirmedAbsent});
   if(previouslyAllowed&&!manualPhase.current())revoke();
   previouslyAllowed=manualPhase.current();
   return signed();
  }
- const signed=()=>signedPhase.current()&&!nativeGame&&!liveCurrent()&&!hasLive();
+ const signed=()=>signedPhase.current()&&!nativeGame&&!(signedOffline&&(nativeClient||helperActive()))&&!liveCurrent()&&!hasLive();
  const manual=()=>manualPhase.current()&&!nativeGame&&!liveCurrent()&&!hasLive();
  function capture(check=signed){
-  const ticket=epoch,elevated=helperActive();
+  const ticket=epoch,elevated=helperActive(),offlinePermit=check===signed&&signedOffline;
   const manualUpdate=check===manual,withinLifetime=(manualUpdate?manualPhase:signedPhase).capture();
   const current=()=>ticket===epoch&&elevated===helperActive()&&withinLifetime()&&check();
   // A helper or disconnected event stream leaves a gap between polls.
   // Ask the transport directly after staging, never the outer status() poll.
-  if(elevated||!eventsConnected()||manualUpdate&&initialOffline)current.refresh=async()=>{
+  if(elevated||!eventsConnected()||manualUpdate&&initialOffline||offlinePermit)current.refresh=async()=>{
    if(!current())return false;
    let client;
    try{client=await readStatus();}catch{}
    if(!current())return false;
-   if(!elevated&&!nativeClient&&initialOffline&&manualUpdate&&client?.connected===false&&client.clientAbsent===true&&client.gameProcessPresent===false)return true;
+   if(!elevated&&!nativeClient&&(offlinePermit||manualUpdate&&initialOffline)&&offlineAbsentIdle(client))return true;
    if(!idleClientPhase(client)){revoke();return false;}
    return current();
   };
@@ -174,5 +189,15 @@ export function createFeedObservation({clock:timeSource,hasLive=()=>false,helper
   try{client=await readStatus();}catch{return;}
   if(elevated===helperActive()&&idleClientPhase(client))observe(client,ticket);
  }
- return {epoch:()=>epoch,observe,revoke,native,live,liveCurrent,capture,signed,manual,recheckManual};
+ async function recheckSigned(){
+  if(signed())return true;
+  if(nativeGame||liveCurrent()||hasLive())return false;
+  const ticket=epoch,elevated=helperActive();
+  let client;
+  try{client=await readStatus?.();}catch{return false;}
+  if(ticket!==epoch||elevated!==helperActive())return false;
+  if(idleClientPhase(client)||!elevated&&!nativeClient&&offlineAbsentIdle(client))observe(client,ticket);
+  return signed();
+ }
+ return {epoch:()=>epoch,observe,revoke,native,live,liveCurrent,capture,signed,manual,recheckManual,recheckSigned};
 }
