@@ -29,7 +29,7 @@
       <button v-if="entry.heroId" type="button" class="patch-hero-link" data-action="reference-hero" :data-id="entry.heroId" data-tab="changes">{{ entry.name }}</button>
       <template v-else>{{ entry.name }}</template>
      </h3>
-     <span :class="['patch-direction', entry.row.direction]">{{ directionLabel(entry.row.direction) }}</span>
+     <span :class="['patch-direction', entry.direction]"><span class="patch-dir-arrow" aria-hidden="true">{{ directionArrow(entry.direction) }}</span>{{ directionLabel(entry.direction) }}</span>
      <span class="patch-count">{{ (entry.row.changes || []).length }} 项</span>
     </summary>
     <template v-if="entry.isOfficialText">
@@ -40,7 +40,7 @@
       </button>
      </p>
      <div class="patch-official-text">
-      <p v-for="(c, cidx) in entry.zhChanges" :key="cidx"><template v-if="c.skill"><b>{{ c.skill }}</b> · </template><template v-if="c.note"><b>{{ c.note }}</b> · </template>{{ c.text }}</p>
+      <p v-for="(c, cidx) in entry.zhChanges" :key="cidx" class="patch-change-line"><span :class="['patch-line-arrow', c.direction]" :title="directionLabel(c.direction)" :aria-label="directionLabel(c.direction)">{{ directionArrow(c.direction) }}</span><span class="patch-line-body"><template v-if="c.skill"><b>{{ c.skill }}</b> · </template><template v-if="c.note"><b>{{ c.note }}</b> · </template>{{ c.text }}</span></p>
      </div>
      <p v-if="entry.zhNote" class="patch-row-note">{{ entry.zhNote }}</p>
      <details class="patch-raw-source">
@@ -56,7 +56,7 @@
        <thead><tr><th scope="col">属性</th><th scope="col">改动前</th><th scope="col">改动后</th></tr></thead>
        <tbody>
         <tr v-for="(c, cidx) in entry.row.changes" :key="cidx">
-         <th scope="row"><template v-if="c.skill"><b>{{ c.skill }}</b> · </template>{{ c.field }}<small :class="['patch-direction', c.direction]">{{ directionLabel(c.direction) }}</small></th>
+         <th scope="row"><template v-if="c.skill"><b>{{ c.skill }}</b> · </template>{{ c.field }}<small :class="['patch-direction', c.direction]"><span class="patch-dir-arrow" aria-hidden="true">{{ directionArrow(c.direction) }}</span>{{ directionLabel(c.direction) }}</small></th>
          <td>{{ c.before }}</td>
          <td>{{ c.after }}<small v-if="c.note">{{ c.note }}</small></td>
         </tr>
@@ -73,7 +73,7 @@
    <details v-for="entry in items" :key="entry.key" class="patch-entry">
     <summary>
      <h3>{{ entry.name }}</h3>
-     <span :class="['patch-direction', entry.row.direction]">{{ directionLabel(entry.row.direction) }}</span>
+     <span :class="['patch-direction', entry.direction]"><span class="patch-dir-arrow" aria-hidden="true">{{ directionArrow(entry.direction) }}</span>{{ directionLabel(entry.direction) }}</span>
      <span class="patch-count">{{ (entry.row.changes || []).length }} 项</span>
     </summary>
     <template v-if="entry.isOfficialText">
@@ -84,7 +84,7 @@
       </button>
      </p>
      <div class="patch-official-text">
-      <p v-for="(c, cidx) in entry.zhChanges" :key="cidx"><template v-if="c.skill"><b>{{ c.skill }}</b> · </template><template v-if="c.note"><b>{{ c.note }}</b> · </template>{{ c.text }}</p>
+      <p v-for="(c, cidx) in entry.zhChanges" :key="cidx" class="patch-change-line"><span :class="['patch-line-arrow', c.direction]" :title="directionLabel(c.direction)" :aria-label="directionLabel(c.direction)">{{ directionArrow(c.direction) }}</span><span class="patch-line-body"><template v-if="c.skill"><b>{{ c.skill }}</b> · </template><template v-if="c.note"><b>{{ c.note }}</b> · </template>{{ c.text }}</span></p>
      </div>
      <p v-if="entry.zhNote" class="patch-row-note">{{ entry.zhNote }}</p>
      <details class="patch-raw-source">
@@ -100,7 +100,7 @@
        <thead><tr><th scope="col">属性</th><th scope="col">改动前</th><th scope="col">改动后</th></tr></thead>
        <tbody>
         <tr v-for="(c, cidx) in entry.row.changes" :key="cidx">
-         <th scope="row"><template v-if="c.skill"><b>{{ c.skill }}</b> · </template>{{ c.field }}<small :class="['patch-direction', c.direction]">{{ directionLabel(c.direction) }}</small></th>
+         <th scope="row"><template v-if="c.skill"><b>{{ c.skill }}</b> · </template>{{ c.field }}<small :class="['patch-direction', c.direction]"><span class="patch-dir-arrow" aria-hidden="true">{{ directionArrow(c.direction) }}</span>{{ directionLabel(c.direction) }}</small></th>
          <td>{{ c.before }}</td>
          <td>{{ c.after }}<small v-if="c.note">{{ c.note }}</small></td>
         </tr>
@@ -117,12 +117,12 @@
    <details v-for="entry in systems" :key="entry.key" class="patch-entry">
     <summary>
      <h3>{{ entry.name }}</h3>
-     <span :class="['patch-direction', entry.row.direction]">{{ directionLabel(entry.row.direction) }}</span>
+     <span :class="['patch-direction', entry.direction]"><span class="patch-dir-arrow" aria-hidden="true">{{ directionArrow(entry.direction) }}</span>{{ directionLabel(entry.direction) }}</span>
      <span class="patch-count">{{ (entry.row.changes || []).length }} 项</span>
     </summary>
     <template v-if="entry.isOfficialText">
      <div class="patch-official-text">
-      <p v-for="(c, cidx) in entry.zhChanges" :key="cidx"><template v-if="c.skill"><b>{{ c.skill }}</b> · </template><template v-if="c.note"><b>{{ c.note }}</b> · </template>{{ c.text }}</p>
+      <p v-for="(c, cidx) in entry.zhChanges" :key="cidx" class="patch-change-line"><span :class="['patch-line-arrow', c.direction]" :title="directionLabel(c.direction)" :aria-label="directionLabel(c.direction)">{{ directionArrow(c.direction) }}</span><span class="patch-line-body"><template v-if="c.skill"><b>{{ c.skill }}</b> · </template><template v-if="c.note"><b>{{ c.note }}</b> · </template>{{ c.text }}</span></p>
      </div>
      <p v-if="entry.zhNote" class="patch-row-note">{{ entry.zhNote }}</p>
      <details class="patch-raw-source">
@@ -138,7 +138,7 @@
        <thead><tr><th scope="col">属性</th><th scope="col">改动前</th><th scope="col">改动后</th></tr></thead>
        <tbody>
         <tr v-for="(c, cidx) in entry.row.changes" :key="cidx">
-         <th scope="row"><template v-if="c.skill"><b>{{ c.skill }}</b> · </template>{{ c.field }}<small :class="['patch-direction', c.direction]">{{ directionLabel(c.direction) }}</small></th>
+         <th scope="row"><template v-if="c.skill"><b>{{ c.skill }}</b> · </template>{{ c.field }}<small :class="['patch-direction', c.direction]"><span class="patch-dir-arrow" aria-hidden="true">{{ directionArrow(c.direction) }}</span>{{ directionLabel(c.direction) }}</small></th>
          <td>{{ c.before }}</td>
          <td>{{ c.after }}<small v-if="c.note">{{ c.note }}</small></td>
         </tr>
@@ -155,7 +155,7 @@
 </template>
 <script>
 import {patchDirectionLabel} from '../core/patch-notes.mjs';
-import {localizePatchItemName, localizePatchNote, localizePatchSkill, localizePatchText} from '../core/patch-notes-zh.mjs';
+import {inferPatchChangeDirection, inferPatchRowDirection, localizePatchItemName, localizePatchNote, localizePatchSkill, localizePatchText, patchDirectionArrow} from '../core/patch-notes-zh.mjs';
 import {dateLabel} from '../ui.mjs';
 import {championIcon} from '../core/client-dictionary.mjs';
 
@@ -226,14 +226,16 @@ export default {
  methods: {
   buildEntry(key, name, row, extra = {}) {
    const isOfficialText = (row.changes || []).some(c => c.text !== undefined);
+   const direction = inferPatchRowDirection(row);
    const zhChanges = isOfficialText
     ? (row.changes || []).map(c => ({
        skill: c.skill ? localizePatchSkill(c.skill, row.champion, this.data) : '',
        note: c.note ? localizePatchNote(c.note) : '',
        text: localizePatchText(c.text || `${c.field}: ${c.before} ⇒ ${c.after}`),
+       direction: inferPatchChangeDirection(c),
       }))
     : [];
-   return {key, name, row, isOfficialText, zhChanges, zhNote: row.note ? localizePatchNote(row.note) : '', ...extra};
+   return {key, name, row, direction, isOfficialText, zhChanges, zhNote: row.note ? localizePatchNote(row.note) : '', ...extra};
   },
   matchesRow(row, hero) {
    if (!this.needle) return true;
@@ -244,6 +246,9 @@ export default {
   },
   directionLabel(direction) {
    return patchDirectionLabel(direction);
+  },
+  directionArrow(direction) {
+   return patchDirectionArrow(direction);
   },
   formatDate(value) {
    return dateLabel(value);

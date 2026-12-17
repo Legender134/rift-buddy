@@ -2,12 +2,16 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import {
+  inferPatchChangeDirection,
+  inferPatchRowDirection,
   localizePatchItemName,
   localizePatchNote,
   localizePatchSkill,
   localizePatchText,
+  patchDirectionArrow,
   stripItemMarkup,
 } from '../src/core/patch-notes-zh.mjs';
+import {patchNotesView} from '../src/patch-notes-view.mjs';
 import {renderHexRadar} from '../src/hex-radar-view.mjs';
 
 const game = JSON.parse(await fs.readFile(new URL('../data/game.json', import.meta.url), 'utf8'));
@@ -68,4 +72,26 @@ test('community radar replaces purely English video titles and summaries with cl
   assert.match(html, /<h3 class="hex-radar-title">虚幻武器 \+ 秘术冲拳<\/h3>/);
   assert.doesNotMatch(html, /THIS BROKE ARAM MAYHEM/);
   assert.doesNotMatch(html, /Stack ability haste/);
+});
+
+test('patch direction inference distinguishes buffs, nerfs, cooldown/cost inversions, and mixed adjustments with arrows', () => {
+  assert.equal(patchDirectionArrow('buff'), '↑');
+  assert.equal(patchDirectionArrow('nerf'), '↓');
+  assert.equal(patchDirectionArrow('adjustment'), '⇄');
+  assert.equal(inferPatchChangeDirection({direction: 'adjustment', text: 'Damage: 40 / 55 / 70 ⇒ 35 / 50 / 65'}), 'nerf');
+  assert.equal(inferPatchChangeDirection({direction: 'adjustment', text: 'Cooldown: 130 / 110 / 90 ⇒ 130 / 120 / 110'}), 'nerf');
+  assert.equal(inferPatchChangeDirection({direction: 'adjustment', text: 'Seed Ammo Cooldown: 18 / 16 / 14s ⇒ 16 / 14.5 / 13s'}), 'buff');
+  assert.equal(inferPatchChangeDirection({direction: 'adjustment', text: 'Total Cost: 1000g ⇒ 1100g'}), 'nerf');
+  assert.equal(inferPatchChangeDirection({direction: 'adjustment', text: 'On-Hit Damage: 30 / 65 (+60% AP) ⇒ 30 / 65 (+60% AP) (+30% bonus AD)'}), 'buff');
+  assert.equal(inferPatchChangeDirection({direction: 'adjustment', text: 'Mana: 480 + 23.5 / Level ⇒ 420 + 40 / Level'}), 'adjustment');
+  assert.equal(inferPatchChangeDirection({direction: 'adjustment', text: 'Attack Speed Scaling: 1% per 5% bonus Attack Speed ⇒ 1% per 4% bonus Attack Speed'}), 'buff');
+
+  const p1624 = patchNotes.patches.find(p => p.patch === '16.24');
+  assert.equal(inferPatchRowDirection(p1624.champions.find(c => c.champion === 'Briar')), 'nerf');
+  assert.equal(inferPatchRowDirection(p1624.champions.find(c => c.champion === 'Kennen')), 'buff');
+  assert.equal(inferPatchRowDirection(p1624.champions.find(c => c.champion === 'Akshan')), 'buff');
+
+  const html = patchNotesView({...game, patchNotes}, {patch: '16.24', query: 'Briar'});
+  assert.match(html, /patch-direction nerf[^>]*><span class="patch-dir-arrow"[^>]*>↓<\/span>削弱/);
+  assert.match(html, /patch-line-arrow nerf[^>]*>↓<\/span>/);
 });

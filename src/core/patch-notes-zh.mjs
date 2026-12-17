@@ -5,7 +5,7 @@ export function stripItemMarkup(name) {
   return name
     .replace(/<subtitleLeft>[\s\S]*?<\/subtitleLeft>/gi, '')
     .replace(/<br\s*\/?>/gi, ' ')
-    .replace(/<\/?[a-zA-Z][^>]*>/g, '')
+    .replace(/<\/?(?:rarity[A-Za-z]+|silver|ornnBonus|mainText|stats|attention|passive|active|flavorText|keyword[A-Za-z]*|scale[A-Za-z]*|font)(?:\s[^>]*)?>/gi, '')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -300,4 +300,104 @@ export function localizePatchText(text) {
     out = out.replace(pattern, replacement);
   }
   return out;
+}
+
+export function patchDirectionArrow(direction) {
+  return direction === 'buff' ? '↑' : direction === 'nerf' ? '↓' : '⇄';
+}
+
+function extractNumbers(text) {
+  return (String(text || '').match(/\d*\.\d+|\d+/g) || []).map(Number).filter(Number.isFinite);
+}
+
+export function inferPatchChangeDirection(change) {
+  if (!change) return 'adjustment';
+  if (change.direction === 'buff' || change.direction === 'nerf') return change.direction;
+  const raw = String(change.text || '').trim();
+  if (!raw) return 'adjustment';
+
+  const parts = raw.split(/\s*(?:⇒|=>)\s*/);
+  if (parts.length !== 2) {
+    if (/^(?:Bug\s*Fix|Tooltip|Context|Sabotage Duration Context|Cast Behavior)/i.test(raw)) return 'adjustment';
+    if (/^(?:NEW\b|New\s*[-–:]|Reveal:\s*Now reveals)/i.test(raw)) return 'buff';
+    return 'adjustment';
+  }
+
+  const [leftFull, right] = parts;
+  const colonIdx = leftFull.indexOf(':');
+  const field = colonIdx > 0 && colonIdx < 64 ? leftFull.slice(0, colonIdx).trim() : '';
+  const left = colonIdx > 0 && colonIdx < 64 ? leftFull.slice(colonIdx + 1).trim() : leftFull;
+  const lowerIsBetter =
+    /\b(cooldown|mana cost|energy cost|health cost|total cost|combine cost|cost|charge time|recharge|reload|delay|cast time|windup|lockout)\b/i.test(field) &&
+    !/\b(refund|reduction|haste|increase)\b/i.test(field);
+
+  // Special case: "1% per 5% ... ⇒ 1% per 4% ..." (smaller threshold = buff)
+  const perLeft = left.match(/^1%\s*per\s*(\d+(?:\.\d+)?)%/i);
+  const perRight = right.match(/^1%\s*per\s*(\d+(?:\.\d+)?)%/i);
+  if (perLeft && perRight) {
+    const b = Number(perLeft[1]);
+    const a = Number(perRight[1]);
+    if (a < b) return 'buff';
+    if (a > b) return 'nerf';
+    return 'adjustment';
+  }
+
+  // Special case: finite duration ⇒ Infinite
+  if (/^Infinite\b/i.test(right.trim())) {
+    return lowerIsBetter ? 'nerf' : 'buff';
+  }
+
+  const bNums = extractNumbers(left);
+  const aNums = extractNumbers(right);
+  if (!bNums.length || !aNums.length) return 'adjustment';
+
+  if (bNums.length === aNums.length) {
+    let ups = 0;
+    let downs = 0;
+    for (let i = 0; i < bNums.length; i++) {
+      if (aNums[i] > bNums[i]) ups++;
+      else if (aNums[i] < bNums[i]) downs++;
+    }
+    if (ups > 0 && downs === 0) return lowerIsBetter ? 'nerf' : 'buff';
+    if (downs > 0 && ups === 0) return lowerIsBetter ? 'buff' : 'nerf';
+    return 'adjustment';
+  }
+
+  // Melee / Ranged split from single baseline value
+  if (bNums.length === 1 && aNums.length === 2 && /\bMelee\b/i.test(right) && /\bRanged\b/i.test(right)) {
+    const base = bNums[0];
+    const [melee, ranged] = aNums;
+    if (melee >= base && ranged >= base && (melee > base || ranged > base)) return lowerIsBetter ? 'nerf' : 'buff';
+    if (melee <= base && ranged <= base && (melee < base || ranged < base)) return lowerIsBetter ? 'buff' : 'nerf';
+    return 'adjustment';
+  }
+
+  // Added positive scaling term with all existing values non-decreasing (e.g. Neeko W, Annie R)
+  if (
+    !lowerIsBetter &&
+    aNums.length === bNums.length + 1 &&
+    bNums.every((v, i) => aNums[i] >= v) &&
+    /(?:\(\s*\+|\+\s*\d)/.test(right.slice(Math.floor(right.length / 2)))
+  ) {
+    return 'buff';
+  }
+
+  return 'adjustment';
+}
+
+export function inferPatchRowDirection(row) {
+  if (!row) return 'adjustment';
+  if (row.direction === 'buff' || row.direction === 'nerf') return row.direction;
+  const changes = row.changes || [];
+  if (!changes.length) return 'adjustment';
+  let hasBuff = false;
+  let hasNerf = false;
+  for (const c of changes) {
+    const dir = inferPatchChangeDirection(c);
+    if (dir === 'buff') hasBuff = true;
+    else if (dir === 'nerf') hasNerf = true;
+  }
+  if (hasBuff && !hasNerf) return 'buff';
+  if (hasNerf && !hasBuff) return 'nerf';
+  return 'adjustment';
 }

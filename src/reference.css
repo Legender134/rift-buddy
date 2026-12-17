@@ -86,8 +86,11 @@ to{opacity:1;transform:none}
 .patch-entry header{display:flex;gap:10px;align-items:center;margin-bottom:10px}
 .patch-entry header .portrait{width:32px;height:32px;border-radius:5px}
 .patch-entry h3{font-size:calc(15px * var(--text-scale,1));margin:0}
-.patch-direction{font-size:var(--fs-meta);color:var(--rb-muted);font-weight:400}
-.patch-direction.buff{color:var(--rb-success)}.patch-direction.nerf{color:var(--rb-danger)}
+.patch-direction{display:inline-flex;align-items:center;gap:3px;padding:2px 8px;border-radius:999px;font-size:var(--fs-meta);font-weight:600;border:1px solid var(--rb-line);background:rgba(148,163,184,.1);color:var(--rb-muted);line-height:1.35}
+.patch-direction.buff{color:#34d399;background:rgba(52,211,153,.14);border-color:rgba(52,211,153,.35)}
+.patch-direction.nerf{color:#f87171;background:rgba(248,113,113,.14);border-color:rgba(248,113,113,.35)}
+.patch-direction.adjustment{color:#93c5fd;background:rgba(147,197,253,.12);border-color:rgba(147,197,253,.28)}
+.patch-dir-arrow{font-weight:700;line-height:1}
 .patch-table-scroll{overflow-x:auto}
 .patch-change-table{width:100%;background:var(--rb-panel);color:var(--rb-ink);border-collapse:collapse;font-size:calc(13px * var(--text-scale,1));table-layout:fixed;line-height:1.7}
 .patch-change-table th,.patch-change-table td{border-bottom:1px solid var(--rb-line);padding:9px 10px;text-align:left;vertical-align:top;overflow-wrap:anywhere}
@@ -95,10 +98,17 @@ to{opacity:1;transform:none}
 .patch-change-table thead th{font-size:var(--fs-meta);color:var(--rb-muted)}
 .patch-change-table td{width:35%;color:var(--rb-ink)}.patch-change-table td:last-child{color:var(--rb-ink)}
 .patch-change-table small{display:block;font-size:var(--fs-meta);line-height:1.6;color:var(--rb-muted);margin-top:3px}
-.patch-change-table .patch-direction.buff{color:var(--rb-success)}.patch-change-table .patch-direction.nerf{color:var(--rb-danger)}
+.patch-change-table small.patch-direction{display:inline-flex;width:fit-content;margin-top:5px}
+.patch-change-table .patch-direction.buff{color:#34d399}.patch-change-table .patch-direction.nerf{color:#f87171}
 .patch-row-note{font-size:calc(12px * var(--text-scale,1));line-height:1.7;color:var(--rb-muted);margin-top:8px}
 .patch-official-text{font-size:calc(13px * var(--text-scale,1));line-height:1.7;overflow-wrap:anywhere}
 .patch-official-text p{padding:8px 0;margin:0;border-bottom:1px solid var(--rb-line);white-space:pre-line}
+.patch-official-text p.patch-change-line{display:flex;align-items:flex-start;gap:8px}
+.patch-line-arrow{flex:none;display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;margin-top:2px;border-radius:5px;font-size:13px;font-weight:700;line-height:1}
+.patch-line-arrow.buff{color:#34d399;background:rgba(52,211,153,.16)}
+.patch-line-arrow.nerf{color:#f87171;background:rgba(248,113,113,.16)}
+.patch-line-arrow.adjustment{color:#93c5fd;background:rgba(147,197,253,.14)}
+.patch-line-body{min-width:0;flex:1}
 @media(prefers-reduced-motion:reduce){.patch-workspace{animation:none}}
 .reference-workspace{min-width:0;animation:reference-enter .16s ease-out}
 .sidebar>nav{overflow-y:auto;min-height:120px;flex-shrink:1}
