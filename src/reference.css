@@ -142,7 +142,7 @@ to{opacity:1;transform:none}
 .reference-provenance{margin:20px 0;font-size:calc(12px * var(--text-scale,1));color:#90a9bf;line-height:1.7}.reference-provenance summary{cursor:pointer}.reference-provenance p{max-width:800px}
 @media(max-width:900px){.reference-skill-layout{grid-template-columns:minmax(0,1fr);gap:12px}.reference-skills{flex-direction:row;position:static;gap:6px}.reference-skills button{flex:1;display:flex;flex-direction:column;gap:5px;text-align:center;padding:8px 4px}.reference-skills img{width:32px;height:32px}.reference-skills small{display:none}.reference-hero-heading{flex-wrap:wrap}.reference-hero-actions{margin-left:0}.ability-card>header{flex-wrap:wrap}}
 @media(prefers-reduced-motion:reduce){.reference-workspace{animation:none}}
-.reference-kind{display:inline-flex;margin-bottom:10px}
+.reference-kind{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}
 .item-reference-toolbar{display:flex;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:12px}
 .item-reference-toolbar .ranking-search{margin:0;flex:1;min-width:200px}
 .reference-workspace .library-toolbar .ranking-search{margin:0;flex:1;min-width:220px}

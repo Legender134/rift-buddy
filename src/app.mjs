@@ -360,8 +360,18 @@ function clearOngoingPresentation(){
  if(ongoingPaint!==null){clearTimeout(ongoingPaint);ongoingPaint=null;}
  ongoingTooltips.close();
 }
+const RIFT_HUB_ROUTES=new Set(['rankings','builds','reference','patches']);
+let riftLastRoute='rankings';
+function activeRiftTab(){return route==='reference'&&referenceKind==='champions'?'builds':route;}
+function renderRiftHubTabs(){
+ const active=activeRiftTab();
+ const tabs=[['rankings','排行'],['builds','英雄'],['reference','装备与符文'],['patches','改动']];
+ return `<nav class="segmented hex-tabs rift-hub-tabs" aria-label="峡谷资料">${tabs.map(([id,label])=>`<button type="button" class="segment ${active===id?'active':''}" data-action="rift-tab" data-tab="${id}" aria-pressed="${active===id}">${label}</button>`).join('')}</nav>`;
+}
 function changeRoute(next){
+ if(next==='rift')next=typeof riftLastRoute==='string'?riftLastRoute:'rankings';
  const previous=route;route=next;
+ if(typeof riftLastRoute==='string'&&['rankings','builds','reference','patches'].includes(next))riftLastRoute=next==='reference'&&typeof referenceKind==='string'&&referenceKind==='champions'?'builds':next;
  if(previous==='ongoing'&&next!==previous){
   clearOngoingPresentation();
   ongoing.stop();
@@ -486,11 +496,15 @@ function repaintNationalDetail(){
 }
 let patchVersion='',patchQuery='';
 let referenceHero='',referenceQuery='',referenceRole='all',referenceTab='skills',referenceSkill='Q',referenceVariant=0;
-let referenceKind='champions',referenceItem='',referenceItemQuery='',referenceItemMode='rift',referenceItemScope='shop',referenceRuneId='',referenceShardRow='';
+let referenceKind='items',referenceItem='',referenceItemQuery='',referenceItemMode='rift',referenceItemScope='shop',referenceRuneId='',referenceShardRow='';
 let renderedItemReference=null;
 function renderReference(){
- const tabs=[['champions','英雄'],['items','装备'],['runes','符文']].map(([id,name])=>`<button type="button" class="segment ${referenceKind===id?'active':''}" data-action="reference-kind" data-kind="${id}" aria-pressed="${referenceKind===id}">${name}</button>`).join('');
- return `<nav class="segmented reference-kind" aria-label="图鉴分类">${tabs}</nav>`+(referenceKind==='items'?itemReferenceView(data,{id:referenceItem,query:referenceItemQuery,mode:referenceItemMode,scope:referenceItemScope}):referenceKind==='runes'?runeReferenceView(data,{id:referenceRuneId,shardRow:referenceShardRow}):championReferenceView(data,{id:referenceHero,query:referenceQuery,role:referenceRole,tab:referenceTab,skill:referenceSkill,variant:referenceVariant}));
+ if(referenceKind==='champions'&&referenceHero){
+  return championReferenceView(data,{id:referenceHero,query:referenceQuery,role:referenceRole,tab:referenceTab,skill:referenceSkill,variant:referenceVariant});
+ }
+ const activeKind=referenceKind==='runes'?'runes':'items';
+ const tabs=[['items','装备'],['runes','符文']].map(([id,name])=>`<button type="button" class="chip ${activeKind===id?'active':''}" data-action="reference-kind" data-kind="${id}" aria-pressed="${activeKind===id}">${name}</button>`).join('');
+ return `<nav class="chips reference-kind" aria-label="装备与符文分类">${tabs}</nav>`+(activeKind==='runes'?runeReferenceView(data,{id:referenceRuneId,shardRow:referenceShardRow}):itemReferenceView(data,{id:referenceItem,query:referenceItemQuery,mode:referenceItemMode,scope:referenceItemScope}));
 }
 const rankingPending=new Set(),rankingErrors=new Map();
 const rankingOptions=()=>{const source=rankingSource||data.buildSource,key=rankingKey(data.patch,source);return {source,role:rankingRole,query:rankingQuery,sort:rankingSort,pending:rankingPending.has(key),error:rankingErrors.get(key)||'',heroAction:renderedHeroAction};};
@@ -758,7 +772,7 @@ const rarityName={kSilver:'白银',kGold:'黄金',kPrismatic:'棱彩'};
 const navGroups=[
  ['开黑',[['draft','开黑推荐','team'],['room','开黑房间','link'],['ongoing','实时对局','live']]],
  ['我的',[['history','历史战绩','history'],['favorites','我的收藏','star']]],
- ['资料库',[['builds','符文与出装','rune'],['reference','图鉴','book'],['rankings','各路排行','podium'],['patches','版本改动','patch'],['hex','海克斯手册','hex']]],
+ ['资料库',[['rift','峡谷资料','podium'],['hex','海克斯手册','hex']]],
 ];
 const settingsNav=['settings','数据与连接','database'];
 const nav=[...navGroups.flatMap(([,items])=>items),settingsNav];
@@ -1108,14 +1122,14 @@ function render(){
   if(focus&&(focus.room&&companionTab==='room'||old?.dataset.focusScope===focusScope)){const target=focus.id?document.getElementById(focus.id):[...app.querySelectorAll('button,input,select')].find(control=>control.tagName===focus.tag&&Object.keys(focus.data).length&&Object.entries(focus.data).every(([key,value])=>control.dataset[key]===value));if(target&&!target.disabled&&(!focus.room||!target.readOnly)){if(focus.room){target.value=focus.value;if(['room-nick','room-relay-url'].includes(target.id))target.restoredChangeDraft=true;}target.focus({preventScroll:true});if(focus.room)try{target.setSelectionRange(focus.start,focus.end);}catch{}}}return;
  }
  const collapsed=sidebarCollapsed(saved.preferences.sidebarCollapsed,window.innerWidth);
- const shell=`<div class="app-shell recommendation-app sidebar-shell" data-sidebar-collapsed="${collapsed}">${mainSidebar(collapsed)}<div class="workspace"><header class="topbar">${mainWindowActions()}</header>${client.connected||client.needsElevation?clientConnectionNotice(client,saved.preferences,manualSyncing):''}<main class="page" id="main" data-page="${route}" aria-label="${e(nav.find(([id])=>id===route)?.[1]||'开黑搭子')}">${stateRecoveryView(stateRecovery)}`;
+ const shell=`<div class="app-shell recommendation-app sidebar-shell" data-sidebar-collapsed="${collapsed}">${mainSidebar(collapsed)}<div class="workspace"><header class="topbar">${mainWindowActions()}</header>${client.connected||client.needsElevation?clientConnectionNotice(client,saved.preferences,manualSyncing):''}<main class="page" id="main" data-page="${route}" aria-label="${e(nav.find(([id])=>id===route)?.[1]||(RIFT_HUB_ROUTES.has(route)?'峡谷资料':'开黑搭子'))}">${stateRecoveryView(stateRecovery)}`;
  // Search already updates its live input, tiles and count without repainting the page.
  const itemReference=route==='reference'&&referenceKind==='items'?[shell,referenceItem,referenceItemMode,referenceItemScope]:null;
  if(itemReference&&renderedItemReference&&itemReference.every((value,index)=>value===renderedItemReference[index]))return;
  const keptScroll=captureScroll(app);
  const sidebarPosition=captureSidebarPosition();
  const historyProjection=route==='history'?privateHistoryState(history.state):null;
- const content=route==='ongoing'?ongoingGameView(ongoing.state,data):route==='history'?matchHistoryView(history.state,data,historyProjection):route==='draft'?renderDraft():route==='room'?renderRoom():route==='builds'?renderLibrary():route==='reference'?renderReference():route==='rankings'?rankingContent():route==='patches'?'<div data-vue-route="patches"></div>':route==='hex'?renderHex():route==='favorites'?renderFavorites():renderSettings();
+ const content=route==='ongoing'?ongoingGameView(ongoing.state,data):route==='history'?matchHistoryView(history.state,data,historyProjection):route==='draft'?renderDraft():route==='room'?renderRoom():route==='builds'?renderRiftHubTabs()+renderLibrary():route==='reference'?renderRiftHubTabs()+renderReference():route==='rankings'?renderRiftHubTabs()+rankingContent():route==='patches'?renderRiftHubTabs()+'<div data-vue-route="patches"></div>':route==='hex'?renderHex():route==='favorites'?renderFavorites():renderSettings();
  historyTooltips.close();ongoingTooltips.close();replacingApp=true;let routeRender;
  try{routeRender=vueRoutes.render(app,shell+content+'</main></div></div>',{route,props:route==='favorites'?{data,favorites:saved.favorites}:route==='history'?currentHistoryCards(historyProjection):route==='builds'?{data,query:libraryQuery,role:libraryRole}:route==='patches'?{data,patch:patchVersion,query:patchQuery}:undefined});}finally{replacingApp=false;}
  if(historyProjection){publishHistoryHover(historyProjection);scrollHistoryReview();}
@@ -1187,8 +1201,8 @@ function mainSidebarStatus(count,inGame){
  </section>`;
 }
 function mainNavigationItem([id,name,ico],{badge='',meta=''}={}){
- const hint=badge||meta;
- return `<button type="button" class="sidebar-nav-item" data-action="navigate" data-route="${id}" ${route===id?'aria-current="page"':''} ${sidebarTooltip(hint?`${name} · ${hint}`:name)}>
+ const hint=badge||meta,active=id==='rift'?RIFT_HUB_ROUTES.has(route):route===id;
+ return `<button type="button" class="sidebar-nav-item" data-action="navigate" data-route="${id}" ${active?'aria-current="page"':''} ${sidebarTooltip(hint?`${name} · ${hint}`:name)}>
   ${icon(ico)}<span class="sidebar-nav-label">${name}</span>
   ${badge?`<span class="sidebar-nav-badge" data-badge="${id==='ongoing'?'game':id}" aria-hidden="true"><span>${badge}</span></span>`:''}
   ${meta?`<span class="sidebar-nav-meta">${e(meta)}</span>`:''}</button>`;
@@ -2844,6 +2858,7 @@ document.addEventListener('click',async event=>{
  if(await roomActions.handleAction(action,el))return;
  if(action.startsWith('catalog-')&&!boot.desktop)throw Error('组合库管理请在桌面版使用');
  if(action==='navigate'){changeRoute(el.dataset.route);closeOverlay();render();if(route==='ongoing'&&!windowLayout.docked)ongoing.start();if(route==='history')history.autoLoadOwn(client,championUsage).catch(error=>toast(error.message,true));window.scrollTo(0,0);}
+ else if(action==='rift-tab'){const tab=el.dataset.tab;if(!RIFT_HUB_ROUTES.has(tab))return;if(tab==='reference'&&referenceKind==='champions')referenceKind='items';if(tab==='builds')referenceHero='';changeRoute(tab);closeOverlay();render();document.querySelector(`.rift-hub-tabs [data-tab="${tab}"]`)?.focus({preventScroll:true});return;}
  else if(action==='catalog-import'||action==='catalog-check'){if(catalogBusy)return;catalogBusy=true;const request=++catalogRequest;try{const preview=action==='catalog-import'?await api.catalogPreview():await api.catalogCheck();if(preview&&request===catalogRequest){closeOverlay();catalogPreview=preview;overlay.innerHTML=catalogPreviewDialog(preview);}}finally{catalogBusy=false;}}
  else if(action==='catalog-source'){catalogRequest++;const result=await dataOperation(api.catalogSource(document.querySelector('#catalog-url').value.trim()));useCatalogResult(result);toast('组合库地址已保存');}
  else if(action==='catalog-apply'){if(catalogBusy)return;catalogBusy=true;const request=++catalogRequest;try{const result=await dataOperation(api.catalogApply(catalogPreview?.token));useCatalogResult(result);if(request===catalogRequest)closeOverlay();toast('组合库已更新，推荐与配置已同步');}finally{catalogBusy=false;}}
