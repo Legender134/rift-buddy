@@ -9,12 +9,12 @@
 
 <p align="center"><strong>选人有搭子，进局有参考。</strong><br>阵容推荐 · 分路配置 · 局内小窗 · 海克斯大乱斗</p>
 <p align="center">
-  <a href="https://room.riftbuddy.dpdns.org/downloads/v1.4.6/RiftBuddy-1.4.6-Setup.exe"><strong>↓ 下载 Windows 版</strong></a>　 ·　
+  <a href="https://room.riftbuddy.dpdns.org/downloads/v1.4.7/RiftBuddy-1.4.7-Setup.exe"><strong>↓ 下载 Windows 版</strong></a>　 ·　
   <a href="https://room.riftbuddy.dpdns.org/downloads/">浏览官网</a>　 ·　
-  <a href="https://github.com/Legender134/rift-buddy/releases/tag/v1.4.6">GitHub 下载</a>　 ·　
-  <a href="https://gitee.com/legender134/rift-buddy/releases/v1.4.6">Gitee 镜像</a>
+  <a href="https://github.com/Legender134/rift-buddy/releases/tag/v1.4.7">GitHub 下载</a>　 ·　
+  <a href="https://gitee.com/legender134/rift-buddy/releases/v1.4.7">Gitee 镜像</a>
 </p>
-<p align="center"><sub>1.4.6 正式版 · Windows x64 · 免费使用 · 无需注册助手账号</sub></p>
+<p align="center"><sub>1.4.7 正式版 · Windows x64 · 免费使用 · 无需注册助手账号</sub></p>
 
 ---
 
@@ -112,14 +112,15 @@
 2. **进选人，点头像。** 在侧栏查看阵容，点本人英雄预选并准备配置，再去客户端确认锁定。
 3. **无边框，抬眼看。** 进局前按提示切换无边框，游戏中用小窗查看参考。
 
-**下载 1.4.6 正式版** → [完整安装包（约 144 MiB）](https://room.riftbuddy.dpdns.org/downloads/v1.4.6/RiftBuddy-1.4.6-Setup.exe) · [GitHub](https://github.com/Legender134/rift-buddy/releases/tag/v1.4.6) · [Gitee](https://gitee.com/legender134/rift-buddy/releases/v1.4.6) · [SHA-256 校验](https://room.riftbuddy.dpdns.org/downloads/v1.4.6/SHA256SUMS-1.4.6.txt)
+**下载 1.4.7 正式版** → [完整安装包（约 144 MiB）](https://room.riftbuddy.dpdns.org/downloads/v1.4.7/RiftBuddy-1.4.7-Setup.exe) · [GitHub](https://github.com/Legender134/rift-buddy/releases/tag/v1.4.7) · [Gitee](https://gitee.com/legender134/rift-buddy/releases/v1.4.7) · [SHA-256 校验](https://room.riftbuddy.dpdns.org/downloads/v1.4.7/SHA256SUMS-1.4.7.txt)
 
 <details>
 <summary><strong>已经安装？查看增量更新与镜像下载说明</strong></summary>
 
 在「数据与连接 → 软件更新」检查更新。适用的补丁会在助手退出后后台安装，完成后自动打开新版，保留收藏和个人配置。
 
-- **1.4.5 → 1.4.6**：[专用增量补丁（约 611 KiB）](https://room.riftbuddy.dpdns.org/downloads/v1.4.6/RiftBuddy-1.4.6-From-1.4.5-Update.exe)。仅适用于对应旧版本，其他版本请使用完整包。
+- **1.4.6 → 1.4.7**：[专用增量补丁（约 638 KiB）](https://room.riftbuddy.dpdns.org/downloads/v1.4.7/RiftBuddy-1.4.7-From-1.4.6-Update.exe)。
+- **1.4.5 → 1.4.7**：[专用增量补丁（约 955 KiB）](https://room.riftbuddy.dpdns.org/downloads/v1.4.7/RiftBuddy-1.4.7-From-1.4.5-Update.exe)。仅适用于对应旧版本，其他版本请使用完整包。
 - **Gitee 手动下载**：将全部分卷与 `Merge.cmd` 放在同一文件夹，运行 `Merge.cmd` 合并生成完整安装包。
 
 </details>
