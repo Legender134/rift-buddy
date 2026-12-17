@@ -114,6 +114,7 @@ export function createReferenceActionHandler(ctx) {
     }
     if (action === 'reference-back') {
       s.referenceHero = '';
+      s.route = 'builds';
       ctx.render();
       return true;
     }
