@@ -1,3 +1,4 @@
+import {readHexPage} from './hex-sources.mjs';
 import {decodeHydration,resolveReferences} from './source-parser.mjs';
 import {validHexPoolRecord,validHexAugmentStats} from '../src/core/hex-pool-evidence.mjs';
 
@@ -12,9 +13,11 @@ function extractMayhemTable(html,{patch,slug}){
  if(!/^[a-z0-9-]{1,50}$/.test(slug)||!/^\d{2}\.\d{1,2}$/.test(patch))throw Error('英雄或补丁格式不正确');
  const canonical=String(html).match(/<link rel="canonical" href="([^"]+)"/)?.[1],title=String(html).match(/<title>(.*?)<\/title>/)?.[1];
  if(canonical!==origin+'/champions/'+slug||!title?.includes('Build '+patch+' '))throw Error('英雄池来源的英雄或补丁不匹配');
- const {nodes}=decodeHydration(html),tables=nodes.filter(n=>!Array.isArray(n)&&n.title==='All Augments'&&Array.isArray(n.rows));
- if(tables.length!==1||!Array.isArray(tables[0].extraFilter?.rows))throw Error('英雄强化记录格式已变化');
- const raw=[...tables[0].rows,...tables[0].extraFilter.rows];if(!raw.length||raw.length>400)throw Error('英雄强化记录数量异常');
+ const {nodes,refs}=decodeHydration(html),tables=nodes.filter(n=>!Array.isArray(n)&&n.title==='All Augments');
+ if(tables.length!==1)throw Error('英雄强化记录格式已变化');
+ const rows=resolveReferences(tables[0].rows,refs),extra=resolveReferences(tables[0].extraFilter,refs);
+ if(!Array.isArray(rows)||extra!=null&&!Array.isArray(extra.rows))throw Error('英雄强化记录格式已变化');
+ const raw=[...rows,...(extra?.rows||[])];if(!raw.length||raw.length>400)throw Error('英雄强化记录数量异常');
  return {canonical,raw};
 }
 export function parseHexPoolPage(html,{champion,patch,slug,clock=Date.now}={}){
@@ -73,8 +76,8 @@ export function parseHexAugmentStats(html,{champion,patch,slug,clock=Date.now}={
 }
 export async function fetchHexPoolIndex({patch,fetcher=fetch}={}){
  if(patch!==undefined&&!/^\d{2}\.\d{1,2}$/.test(patch))throw Error('英雄来源补丁格式不正确');
- const response=await fetcher(origin+'/',{redirect:'error',signal:AbortSignal.timeout(25000)});if(!response.ok)throw Error('英雄来源索引暂不可用');
- const html=await response.text();if(html.length>4_000_000)throw Error('英雄索引过大');
+ const response=await fetcher(origin+'/',{redirect:'error',credentials:'omit',signal:AbortSignal.timeout(25000)});if(!response.ok)throw Error('英雄来源索引暂不可用');
+ const html=await readHexPage(response);
  const {nodes,refs}=decodeHydration(html);
  if(patch!==undefined){
   // The site silently returns its default patch for unavailable requests.
@@ -90,9 +93,10 @@ export async function fetchHexPoolIndex({patch,fetcher=fetch}={}){
  return new Map(index.map(r=>[r.champion_id,r.slug]));
 }
 export async function fetchHexPoolEvidence(champion,{patch,slug,fetcher=fetch,clock=Date.now}){
- const url=origin+'/champions/'+encodeURIComponent(slug)+'?patch='+encodeURIComponent(patch),response=await fetcher(url,{redirect:'error',signal:AbortSignal.timeout(25000)});
+ if(!/^[a-z0-9-]{1,50}$/.test(slug)||!/^\d{2}\.\d{1,2}$/.test(patch))throw Error('英雄或补丁格式不正确');
+ const url=origin+'/champions/'+encodeURIComponent(slug)+'?patch='+encodeURIComponent(patch),response=await fetcher(url,{redirect:'error',credentials:'omit',signal:AbortSignal.timeout(25000)});
  if(!response.ok)throw Error('英雄强化记录来源暂不可用');
- const html=await response.text();if(html.length>4_000_000)throw Error('英雄强化记录响应过大');
+ const html=await readHexPage(response);
  return parseHexPoolPage(html,{champion:champion.id,patch,slug,clock});
 }
 export function parseHexItemStats(html,{champion,patch,slug,clock=Date.now}={}){
@@ -126,9 +130,10 @@ export function parseHexItemStats(html,{champion,patch,slug,clock=Date.now}={}){
  return {champion,patch,source:'Mayhem:Meta',sourceUrl:canonical+'?patch='+patch,fetchedAt:new Date(clock()).toISOString(),firstItems,coreBuilds};
 }
 export async function fetchHexPoolBundle(champion,{patch,slug,fetcher=fetch,clock=Date.now}){
- const url=origin+'/champions/'+encodeURIComponent(slug)+'?patch='+encodeURIComponent(patch),response=await fetcher(url,{redirect:'error',signal:AbortSignal.timeout(25000)});
+ if(!/^[a-z0-9-]{1,50}$/.test(slug)||!/^\d{2}\.\d{1,2}$/.test(patch))throw Error('英雄或补丁格式不正确');
+ const url=origin+'/champions/'+encodeURIComponent(slug)+'?patch='+encodeURIComponent(patch),response=await fetcher(url,{redirect:'error',credentials:'omit',signal:AbortSignal.timeout(25000)});
  if(!response.ok)throw Error('英雄强化记录来源暂不可用');
- const html=await response.text();if(html.length>4_000_000)throw Error('英雄强化记录响应过大');
+ const html=await readHexPage(response);
  const poolEvidence=parseHexPoolPage(html,{champion:champion.id,patch,slug,clock});
  const augmentStats=parseHexAugmentStats(html,{champion:champion.id,patch,slug,clock});
  const itemStats=parseHexItemStats(html,{champion:champion.id,patch,slug,clock});

@@ -96,3 +96,11 @@ test('settings view disables sync button while checkingDataFeed is active', () =
   assert.match(html, /data-action="refresh-statistics"[^>]*disabled/);
   assert.match(html, /同步中…/);
 });
+
+test('settings distinguishes checked and changed dates, active reviews and optional activation reasons',()=>{
+ const props=sampleProps();
+ props.data.optionalFeedStatus={hexStatistics:'pending'};
+ props.data.dataFeed.updatedAt='2026-12-14T01:00:00Z';
+ const html=renderSettingsView(props);
+ for(const text of ['最后检查','最后内容变化','Mayhem:Meta','强化正样本配对','AramHex','待启用','大厅空闲','人工社区路线','生效 0/'])assert.ok(html.includes(text),text);
+});

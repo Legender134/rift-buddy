@@ -51,3 +51,26 @@ test('missing optional /community/v1/latest.json (404) stops immediately without
  await assert.rejects(downloadSignedFeed('/community/v1/latest.json',{limit:16384,fetcher:async()=>{calls++;return new Response('',{status:404});}}),{status:404});
  assert.equal(calls,1);
 });
+
+test('Caddy and signed downloader cover only intended community and CN manifest and hash paths',async()=>{
+ const {readFile}=await import('node:fs/promises');
+ const caddy=await readFile('deploy/data/Caddyfile','utf8');
+ const paths=name=>caddy.split(/\r?\n/).find(line=>line.trimStart().startsWith(name)).trim().split(/\s+/);
+ const {downloadSignedFeed}=await import('../services/signed-feed-download.mjs');
+ for(const channel of ['community','hex-statistics']){
+  const base='/'+channel+'/v1/',latest=base+'latest.json',wild=base+'assets/*.json.gz';
+  assert.ok(paths('@manifest path').includes(latest));assert.ok(paths('@assets path').includes(wild));
+  for(const file of [latest,wild]){
+   assert.ok(paths('path ').includes(file));
+   const relative=file.replace('*','a'.repeat(64));
+   await downloadSignedFeed(relative,{limit:50,fetcher:async(url,opts)=>{
+    assert.equal(new URL(url).pathname,relative);assert.equal(opts.redirect,'error');assert.equal(opts.credentials,'omit');
+    return new Response('ok');
+   }});
+  }
+  for(const invalid of ['latest.json?token=abc','assets/name.json.gz','assets/../latest.json','assets/'+('a'.repeat(63))+'.json.gz']){
+   await assert.rejects(downloadSignedFeed(base+invalid,{limit:50,fetcher:()=>assert.fail()}),/无效/);
+  }
+ }
+ assert.match(caddy,/@public\s*\{\s*method GET HEAD/);assert.match(caddy,/respond 404/);
+});

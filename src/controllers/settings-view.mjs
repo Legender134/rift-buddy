@@ -87,11 +87,13 @@ export function renderSettingsView({
       : []),
   ].join('');
 
+  const waiting = channels.filter(row => row.pending).map(row => row.label);
   const dataStatusText = feedBusy ? '正在同步最新资料…' : feed.message || '使用本地资料';
   const dataMetaParts = [
     `基础 ${dateLabel(data.fetchedAt)}`,
     feed.mode === 'generation' && feed.serverCheckedAt ? `核对 ${dateLabel(feed.serverCheckedAt)}` : '',
     `${syncedChannels}/${channels.length} 频道就绪`,
+    waiting.length ? `待启用 ${waiting.join('、')}` : '',
   ].filter(Boolean);
   const dataPrimaryAction = manualBaseConflict
     ? button('adopt-server-data', '采用服务器资料', 'check', 'primary small', `data-release="${e(feed.release)}"`)

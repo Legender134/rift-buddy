@@ -1,12 +1,12 @@
 import {isCurrentHexData,isReadableHexData} from './hex-data-current.mjs';
 import {communityHexAugmentFingerprint,validCommunityAugmentReview,validCommunityExclusions,validCommunityCoreBrief} from './community-augment-review.mjs';
-import {hexRouteItemFingerprint,communityHexItemFingerprint,validCommunityItemReview,validCommunityRequiredItems,validCommunityEquipmentTextScope,validHexRoutePurchase} from './community-item-review.mjs';
+import {hexRouteItemFingerprint,communityItemCompatibility,validCommunityItemReview,validCommunityRequiredItems,validCommunityEquipmentTextScope,validHexRoutePurchase} from './community-item-review.mjs';
 export {hexRouteItemFingerprint} from './community-item-review.mjs';
 import {currentHexReview,hexChampionReview} from './hex-review.mjs';
 import {reviewedHexMechanic,hexUltimateRequirement} from './hex-mechanics.mjs';
 import {hexCatalogDisabled} from './hex-catalog.mjs';
 import communityRoutes from './hex-community-routes.json' with {type:'json'};
-import {mechanicReview} from './mechanic-review.mjs';
+import {mechanicCarryForward,mechanicReview} from './mechanic-review.mjs';
 import {mechanicSourceInput} from './mechanic-source.mjs';
 import {communitySourceLabel,communitySourceMedium,validCommunitySkillPriority,validCommunitySource} from './community-source.mjs';
 
@@ -63,6 +63,15 @@ const routes=[
  {hero:'Lux',augment:1048,title:'控制接技能暴击',summary:'保持法强与命中率，先控住再找爆发窗口。',play:['Q 命中后衔接 E、R，先判断目标是否仍在技能范围；不要把技能暴击当成必定命中。','E 可先减速再引爆；只在安全距离内考虑普攻触发被动，不为补一次攻击走入危险。'],basicPlay:['Q 命中后衔接 E，引爆后利用基础技能的下一轮冷却继续消耗；不要等待大招爆发。','W 留给自己与需要保护的队友；只在安全距离内普攻触发被动，不为补一次攻击走入危险。'],caution:'W 的护盾不是伤害，不能按暴击伤害计算；强化不要求整套改买 AD 暴击装备。',gear:[['法强爆发',[3089],'帽子保留技能法强路线，并利用珠光随法强增长的暴击率；不是固定第一件。'],['对魔抗目标',[3135],'需要处理魔抗时比较虚空；法术穿透仍按技能原有伤害类型判断。'],['需要自保',[3157],'被物理突进或关键爆发威胁时比较中娅，保住下一轮施法机会。']]},
 ];
 
+export function communityRouteCoverage(data){
+ const community=data.communityHexRoutes||communityRoutes;
+ const byHero=Map.groupBy(community.routes,r=>r.hero);
+ let active=0;
+ for(const [hero,rows] of byHero){
+  active+=playerRoutes({data,hero},rows).filter(r=>r.communityReview).length;
+ }
+ return {total:community.routes.length,active,patch:community.patch,reviewedAt:community.reviewedAt};
+}
 export function hexCommunitySourceURLs(data){
  const community=data.communityHexRoutes||communityRoutes;
  // Group once for this snapshot instead of rescanning the full library for
@@ -80,7 +89,11 @@ function playerRoutes({data,hero,owned=[],options=[]},communityCandidates){
  if(!itemReview&&(data.mechanicSourceRevision!==1||data.itemTooltipRevision!==1||mechanicSourceInput(champion,data.patch)?.version!==data.version))return [];
  const baseReviewed=!!itemReview&&hexChampionReview(champion,data.patch)==='current';
  const community=data.communityHexRoutes||communityRoutes;
- const communityReviewed=community.patch===data.patch&&mechanicReview(champion,data.patch,community.championReview)==='current';
+ const inherited=community.patch!==data.patch;
+ const communityReviewed=inherited
+  ?!itemReview&&typeof community.patch==='string'&&community.championReview?.patch===community.patch&&community.patch.split('.')[0]===data.patch.split('.')[0]&&
+   mechanicCarryForward(champion,data.patch,community.championReview)==='carried-forward'
+  :mechanicReview(champion,data.patch,community.championReview)==='current';
  if(!baseReviewed&&!communityReviewed)return [];
  const globalNoUltimate=owned.includes(1004)&&reviewedHexMechanic(data.augments.find(a=>a.id===1004),data.patch);
  const basic=data.augments.find(a=>a.id===1004);
@@ -91,20 +104,21 @@ function playerRoutes({data,hero,owned=[],options=[]},communityCandidates){
   return row.patch===data.patch&&row.augment===1004&&mechanicReview(hero,data.patch,community.championReview)==='current'&&validCommunitySource(row.communitySource,community.reviewedAt,data.patch)&&validCommunityAugmentReview(review,row,data.patch,community.reviewedAt)&&effect?.fingerprint===communityHexAugmentFingerprint(basic,data,effect.coverage);
  });
  const authored=[...(baseReviewed?routes.filter(r=>r.hero===hero).map(route=>({route,fromCommunity:false})):[]),...(communityReviewed?(communityCandidates||community.routes.filter(r=>r.hero===hero)).map(route=>({route,fromCommunity:true})):[])];
- return authored.filter(({route})=>!route.patch||route.patch===data.patch).flatMap(({route,fromCommunity})=>{
+ return authored.filter(({route,fromCommunity})=>fromCommunity?route.patch===community.patch:!route.patch||route.patch===data.patch).flatMap(({route,fromCommunity})=>{
   if(itemReview?.communityPolicy==='current-source-only'&&route.community&&!route.communitySource)return [];
   if(!validCommunitySkillPriority(route))return [];
   const scopedItems=fromCommunity&&route.itemReview!==undefined;
   if(!itemReview&&(!fromCommunity||!scopedItems||route.augmentReview===undefined))return [];
-  if(!itemReview&&!validCommunitySource(route.communitySource,community.reviewedAt,data.patch))return [];
+  if(!itemReview&&!validCommunitySource(route.communitySource,community.reviewedAt,community.patch))return [];
   if(!itemReview&&route.coreItems!==undefined&&(!Array.isArray(route.coreItems)||!Array.isArray(route.gear)||route.coreItems.some(id=>!Number.isSafeInteger(id)||!route.gear.some(group=>Array.isArray(group)&&Array.isArray(group[1])&&group[1].includes(id)))))return [];
   if(!validCommunityRequiredItems(route)||!validCommunityEquipmentTextScope(route))return [];
-  if(scopedItems&&!validCommunityItemReview(route.itemReview,route,data.patch,community.reviewedAt))return [];
+  if(scopedItems&&!validCommunityItemReview(route.itemReview,route,community.patch,community.reviewedAt))return [];
   const scopedEffects=fromCommunity&&route.augmentReview!==undefined;
   if(!validCommunityExclusions(route)||route.excludedAugments!==undefined&&!scopedEffects)return [];
   if(route.coreBrief!==undefined&&(!scopedEffects||!validCommunityCoreBrief(route)))return [];
-  if(scopedEffects&&!validCommunityAugmentReview(route.augmentReview,route,data.patch,community.reviewedAt))return [];
+  if(scopedEffects&&!validCommunityAugmentReview(route.augmentReview,route,community.patch,community.reviewedAt))return [];
   const effectCurrent=a=>scopedEffects?!!route.augmentReview.effects[a?.id]&&route.augmentReview.effects[a.id].fingerprint===communityHexAugmentFingerprint(a,data,route.augmentReview.effects[a.id].coverage):reviewedHexMechanic(a,data.patch);
+  if(fromCommunity&&inherited&&Object.keys(route.augmentReview.effects).some(id=>!effectCurrent(data.augments.find(a=>a.id===Number(id)))))return [];
   // A new patch may use the disabling rule only when this exact route also
   // reviewed the current 1004 effect and supplies its basic-skill alternative.
   const scopedNoUltimate=!itemReview&&owned.includes(1004)&&scopedEffects&&basic?.key==='ARAM_BacktoBasics'&&/不能使用.*终极/.test(basic.description||'')&&effectCurrent(basic);
@@ -115,7 +129,6 @@ function playerRoutes({data,hero,owned=[],options=[]},communityCandidates){
   // the core, but never display it as a compatible augment or gear requirement.
   if((route.excludedAugments||[]).some(id=>owned.includes(id)||!effectCurrent(data.augments.find(a=>a.id===id))))return [];
   const needsUltimate=a=>hexUltimateRequirement(a,data.patch)||(scopedEffects&&route.augmentReview.effects[a?.id]?.requiresUltimate);
-  const reviewedItems=scopedItems?route.itemReview.items:itemReview.items,itemFingerprint=scopedItems?communityHexItemFingerprint:hexRouteItemFingerprint;
   const augment=data.augments.find(a=>a.id===route.augment);
   if(augment?.descriptionStatus!=='complete'||!effectCurrent(augment)||noUltimate&&needsUltimate(augment)||hexCatalogDisabled(data,augment)&&!owned.includes(augment.id)||options.length&&!owned.includes(augment.id)&&!options.includes(augment.id))return [];
   const optionalAugments=(route.optional||[]).flatMap(id=>{
@@ -125,9 +138,10 @@ function playerRoutes({data,hero,owned=[],options=[]},communityCandidates){
   let pendingItems=0;
   // Required item validity is independent of whether a mixed recommendation
   // group also contains an optional item which has since become unavailable.
-  const validItem=id=>{const item=data.items[id];return !!(validHexRoutePurchase(item,hero)&&(itemReview||item.tooltipParserRevision===2&&item.tooltip?.status==='complete'&&item.modeTooltips?.hex?.status!=='partial')&&reviewedItems[id]===itemFingerprint(item,data.patch));};
+  const validItem=id=>{const item=data.items[id];return !!(validHexRoutePurchase(item,hero)&&(itemReview||item.tooltipParserRevision===2&&item.tooltip?.status==='complete'&&item.modeTooltips?.hex?.status!=='partial')&&(scopedItems?['current','semantic-match'].includes(communityItemCompatibility(item,hero,data.patch,route.itemReview,id).state):itemReview.items[id]===hexRouteItemFingerprint(item)));};
   // The same reviewed augment/ultimate conditions govern both displaying a
   // group and deriving support for an independently valid required item.
+  if(fromCommunity&&inherited&&route.gear.some(group=>group[1].some(id=>!validItem(id))))return [];
   const requirementsCurrent=requires=>requires.every(id=>{const a=data.augments.find(a=>a.id===id);return a?.descriptionStatus==='complete'&&effectCurrent(a)&&!(noUltimate&&needsUltimate(a))&&(!hexCatalogDisabled(data,a)||owned.includes(id));});
   const groupAllowed=group=>!(noUltimate&&group[4]===true)&&requirementsCurrent(group[3]||[]);
   const gear=route.gear.flatMap(([when,ids,why,requires=[],requiresUltimate=false])=>{
@@ -158,7 +172,8 @@ function playerRoutes({data,hero,owned=[],options=[]},communityCandidates){
   const visibleGear=textPending?gear.map(group=>({...group,when:group.requiredFallback?'玩法必需':'装备参考',why:'部分装备组待核对，原条件说明暂不展示。'})):gear;
   const neutral='部分装备组待核对；请查看当前强化原文。';
   const source=textPending&&route.communitySource?{...route.communitySource,adaptation:neutral}:route.communitySource;
-  return [{id:hero+'-'+augment.id,hero,family:route.family,optionalAugments,title:textPending?augment.name+' · 装备待核':route.title,summary:textPending?neutral:route.summary,play:textPending?[neutral]:noUltimate&&route.basicPlay?route.basicPlay:route.play,caution:(noUltimate?'已选回归基本功，终极技能不可使用。':'')+(textPending?neutral:route.caution),gear:visibleGear,pendingItems,ultimateUnavailable:!!noUltimate,catalogDisabled:hexCatalogDisabled(data,augment),augment:{id:augment.id,name:augment.name},state:owned.includes(augment.id)?'owned':options.includes(augment.id)?'offered':'preview',patch:data.patch,
+  const notice=fromCommunity&&inherited?community.patch+' 人工复核，'+data.patch+' 机制指纹一致，未重新人工复核。':'';
+  return [{...(fromCommunity?{communityReview:{state:inherited?'semantic-match':'current',patch:community.patch,reviewedAt:community.reviewedAt,itemReviewedAt:route.itemReview?.reviewedAt,augmentReviewedAt:route.augmentReview?.reviewedAt,notice}}:{}),id:hero+'-'+augment.id,hero,family:route.family,optionalAugments,title:textPending?augment.name+' · 装备待核':route.title,summary:textPending?neutral:route.summary,play:textPending?[neutral]:noUltimate&&route.basicPlay?route.basicPlay:route.play,caution:notice+(noUltimate?'已选回归基本功，终极技能不可使用。':'')+(textPending?neutral:route.caution),gear:visibleGear,pendingItems,ultimateUnavailable:!!noUltimate,catalogDisabled:hexCatalogDisabled(data,augment),augment:{id:augment.id,name:augment.name},state:owned.includes(augment.id)?'owned':options.includes(augment.id)?'offered':'preview',patch:data.patch,
    ...(scopedEffects?{brief:(noUltimate?'终极技能不可使用。':'')+(textPending?augment.tooltip.description:route.coreBrief||augment.tooltip.description)}:{}),...(source?{communitySource:source}:{}),...(!textPending&&route.skillPriority?{skillPriority:route.skillPriority}:{}),...(!textPending&&route.skillPriorityOrigin?{skillPriorityOrigin:route.skillPriorityOrigin}:{}),
    sources:[{name:'英雄技能',url:`https://ddragon.leagueoflegends.com/cdn/${data.version}/data/zh_CN/champion/${hero}.json`},{name:'海克斯强化',url:`https://raw.communitydragon.org/${data.patch}/game/maps/modespecificdata/kiwi.bin.json`},{name:'装备效果',url:`https://ddragon.leagueoflegends.com/cdn/${data.version}/data/zh_CN/item.json`},...(['Jhin','Camille'].includes(hero)?[{name:'技能完整资料',url:champion.mechanicSource.character.url}]:[]),...(route.communitySource?[{name:communitySourceLabel(route.communitySource),url:route.communitySource.url}]:[]),...(route.community?[{name:'社区思路（未标注版本日期）',url:route.community}]:[])],basis:textPending?neutral:route.communitySource?route.communitySource.adaptation:route.community?'社区思路，经项目按16.21机制改编；原组合未标注版本和日期，不是胜率或固定购买顺序。':'按当前技能、强化与装备效果推导，不是胜率或固定购买顺序。'}];
  }).sort((a,b)=>Number(b.state==='owned')-Number(a.state==='owned')||Number(b.state==='offered')-Number(a.state==='offered')).filter((route,index,all)=>!route.family||!all.slice(0,index).some(other=>other.family===route.family));

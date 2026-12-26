@@ -2,6 +2,24 @@ import {RULES_PATCH,RULES_VERSION} from './rules.mjs';
 import {catalogPlanCurrent,catalogPlanGroups} from './catalog-choice.mjs';
 import {comboMembers} from './combo-members.mjs';
 import {reviewedCatalogEntry} from './mechanic-review.mjs';
+import {validHexAugmentStats} from './hex-pool-evidence.mjs';
+
+export function hexAugmentCoverage(data,entries=data.hexBuilds){
+ const known=new Set(data.augments?.map(a=>a.id));
+ let heroesWithStats=0,positivePairs=0,usablePairs=0,latest=0;
+ for(const {id} of data.champions||[]){
+  const stats=validHexAugmentStats(entries?.[id]?.augmentStats,id,data.patch);
+  if(!stats)continue;
+  const positive=stats.rows.filter(r=>r.games>0&&known.has(r.id));
+  const usable=positive.filter(r=>!r.withheld).length;
+  if(!positive.length)continue;
+  positivePairs+=positive.length;usablePairs+=usable;
+  if(usable)heroesWithStats++;
+  latest=Math.max(latest,Date.parse(stats.fetchedAt));
+ }
+ return {totalHeroes:data.champions?.length||0,heroesWithStats,positivePairs,usablePairs,changedAt:latest?new Date(latest).toISOString():null};
+}
+
 export function dataStatus(data,build,{refreshing=false,error=''}={}){
  const catalog=data.catalog;
  const patch=build?.combo?.patch||catalog?.patch||RULES_PATCH,date=build?.combo?.reviewedAt||catalog?.reviewedAt||RULES_VERSION;
