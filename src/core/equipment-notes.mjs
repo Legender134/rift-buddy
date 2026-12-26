@@ -58,9 +58,42 @@ const uses={
  ,'6620':'先伤害英雄积累灵魂充能，再治疗或护盾队友转成回血；别为充能冒险。'
 };
 export const equipmentCondition=kind=>({armor:'护甲目标',resist:'魔抗目标',magic:'魔法爆发',physical:'暴击普攻',healing:'治疗较多',survival:'需要保命',control:'关键控制',teamProtection:'保护队友'}[kind]||'按打法');
-export function equipmentUse(item,patch){
- if(patch==='16.20'&&uses[String(item?.id)])return uses[String(item.id)];
+// Check just the properties used by each decision. An unrelated patch or
+// another changed item cannot invalidate a verified effect.
+const statKeys={Armor:'FlatArmorMod',SpellBlock:'FlatSpellBlockMod',Damage:'FlatPhysicalDamageMod',SpellDamage:'FlatMagicDamageMod'};
+export function hasEquipmentStat(item,tag){
+ if(!item?.tags?.includes(tag))return false;
+ if(statKeys[tag])return item.stats?.[statKeys[tag]]>0;
+ if(tag==='LifeSteal'||tag==='SpellVamp')return /生命偷取|全能吸血|法术吸血/.test(item.description);
+ return true;
+}
+const requirements={
+ 1029:['Armor'],1033:['SpellBlock'],3047:['Armor',/攻击伤害降低/],3111:['SpellBlock',/韧性/],3140:['SpellBlock',/移除.*控制/],
+ 3123:['Damage',/物理伤害.*重伤/],3916:['SpellDamage',/魔法伤害.*重伤/],3076:['Armor',/被.*攻击.*重伤/],
+ 3035:['Damage','ArmorPenetration',/%护甲穿透/],4630:['SpellDamage','MagicPenetration',/%法术穿透/],
+ 3135:['SpellDamage','MagicPenetration',/%法术穿透/],3036:['Damage','ArmorPenetration',/%护甲穿透/],
+ 3071:['Damage','ArmorPenetration',/护甲降低/],6694:['Damage','ArmorPenetration',/%护甲穿透/,/减速/],
+ 3156:['SpellBlock','Damage',/护盾/],3102:['SpellBlock','SpellDamage',/法术护盾/],2504:['SpellBlock',/魔法护盾/],
+ 3143:['Armor',/暴击/,/减速/],3075:['Armor',/被.*攻击.*重伤/],3165:['SpellDamage',/魔法伤害.*重伤/],
+ 3033:['Damage','ArmorPenetration',/%护甲穿透/,/物理伤害.*重伤/],6609:['Damage',/物理伤害.*重伤/],
+ 3157:['Armor','SpellDamage',/凝滞/],3026:['Armor','Damage',/复活/],3190:['Armor','SpellBlock',/友军.*护盾/],
+ 3222:[/移除.*控制/],3107:[/友方.*回复/],3089:['SpellDamage',/总法术强度/],4645:['SpellDamage',/低于.*生命值/],
+ 3020:['MagicPenetration',/法术穿透/],3006:['AttackSpeed',/攻击速度/],3158:[/技能急速/],
+};
+export function verifiedEquipmentEffect(item){
+ const checks=requirements[item?.id];
+ return !!checks&&checks.every(check=>typeof check==='string'?hasEquipmentStat(item,check):check.test(item.description));
+}
+const effects={
+ 3152:/冲刺/,4005:/定身/,6653:/灼烧/,6631:/减速/,6672:/第三次/,3508:/咒刃/,3116:/减速/,
+ 6698:/顺劈/,6696:/终极技能/,6699:/盈能/,3078:/咒刃/,6333:/流血/,2510:/咒刃/,4633:/全能吸血/,
+ 6692:/护盾/,3118:/终极技能.*灼烧/,2523:/射程/,3046:/攻击速度/,3031:/暴击伤害/,3085:/攻击特效/,
+ 6675:/基础技能/,3008:/全能吸血/,3094:/射程/,3074:/顺劈/,3068:/灼烧/,3110:/攻击速度/,
+ 3504:/攻击特效/,6617:/治疗|护盾/,2065:/移动速度/,3109:/友军/,2524:/定身/,6620:/灵魂/,
+};
+export function equipmentUse(item){
+ if(uses[item?.id]&&(verifiedEquipmentEffect(item)||effects[item.id]?.test(item.description)))return uses[item.id];
  // Preserve actual bundled effect text for items without a reviewed short note.
- const text=String(item?.description||'').replace(/<[^>]*>/g,' ').split(/\n+/).map(s=>s.trim()).filter(s=>s.length>12&&!/^\d/.test(s));
+ const text=String(item?.description||'').replace(/<[^>]*>/g,' ').split(/\n+/).map(s=>s.trim()).filter(s=>s.length>12&&!/^\d|(?:^|[^\d.])0(?:额外|点|秒|%|魔法|物理|生命)/.test(s));
  return text.at(-1)?.slice(0,110)||null;
 }

@@ -1,7 +1,9 @@
 import {isCurrentHexData} from './hex-data-current.mjs';
 import {validCurrentHexReference} from './builds.mjs';
 import {configurationChoices} from './configuration-choices.mjs';
-import {preparationEquipment} from './complete-gear.mjs';
+import {resolveEquipmentPlan} from './equipment-plan.mjs';
+import {filterMutuallyExclusiveItems} from './mechanics.mjs';
+import {requiresUltimate} from './augment-equipment-impact.mjs';
 import {itemModeTooltip} from './item-mode-tooltip.mjs';
 import {validHexRoutePurchase,validHexRouteTarget} from './community-item-review.mjs';
 import review from './hex-micro-routes.json' with {type:'json'};
@@ -87,28 +89,29 @@ export function hexMicroFallback({data,hero,items=[],augments=[],reference=null,
   const base=data.items[target.specialRecipe];
   return Number.isSafeInteger(target.specialRecipe)&&target.specialRecipe>0&&String(i.purchaseBase?.id)===String(target.specialRecipe)&&validHexRoutePurchase(base,hero)?{base}:null;
  };
- const gearFor=items=>[...new Map(items.map(i=>[String(i.id),i])).values()].flatMap(i=>{
+ const owned=augments.filter(a=>a.owned).map(a=>a.id),offered=augments.filter(a=>a.offered).map(a=>a.id);
+ const gearFor=items=>filterMutuallyExclusiveItems(items.filter(i=>!owned.includes(1004)||!requiresUltimate(data.items[i.id]))).flatMap(i=>{
   const target=data.items[i.id],resolved=sourceOnly?purchase(i):target?.maps?.['12']&&target.inStore&&target.gold?.purchasable!==false?{direct:true}:null;
   if(!resolved)return [];
   const tip=sourceOnly?itemModeTooltip(target,data.patch,'hex'):null,how=resolved.base?'终态不可直接购买，需先购买'+resolved.base.name+'。':'';
-  return [{id:i.id,name:i.name,core:false,brief:how+(sourceOnly?(tip?.status==='complete'?clean(tip.description):'海克斯效果待核，以局内为准。'):clean(i.description))}];
+  return [{id:i.id,name:i.name,core:false,brief:how+(i.reason||build?.hexEquipmentPlan?.items.find(row=>String(row.id)===String(i.id))?.reason||(sourceOnly?(tip?.status==='complete'?clean(tip.description):'海克斯效果待核，以局内为准。'):clean(i.description)))}];
  }).slice(0,8);
  const base={kind:'reference',...(sourceOnly?{sourceOnly:true,source:reference.sourceUrl}:{}),patch:data.patch,basis:'装备与强化分别参考。'};
  const gear=gearFor(items),gearKey=items=>JSON.stringify(items.map(item=>String(item.id))),seenGear=new Set([gearKey(gear)]);
  if(choices.length||gear.length)rows.push({...base,id:hero+'-references',title:sourceOnly?(choices.length?'强化与出装参考':'当前出装参考'):'当前配置与单项参考',augments:choices,items:gear});
  if(sourceOnly&&build){
-  const selection={id:hero,role:build.role,mode:'hex',coreIndex:build.selectedCoreIndex,coreId:build.selectedCoreId,loadoutId:'default'};
+  const selection={id:hero,ownedAugmentIds:owned,role:build.role,mode:'hex',coreIndex:build.selectedCoreIndex,coreId:build.selectedCoreId,loadoutId:'default'};
   const currentIds=gear.map(item=>String(item.id));
   for(const choice of configurationChoices(data,selection,build)){
    if(choice.id==='current'||choice.build.sourceCoreChanged||choice.build.adapted)continue;
-   const alternative=gearFor(preparationEquipment(data,choice.build,choice.selection)),key=gearKey(alternative);
+   const plan=resolveEquipmentPlan({data,build:choice.build,selection:choice.selection,enabled:false});
+   const alternative=gearFor(plan.route.map(row=>({...choice.build.items.find(i=>String(i.id)===row.id),...row}))),key=gearKey(alternative);
    if(!alternative.length||seenGear.has(key))continue;
    seenGear.add(key);
    const changedItem=alternative.find(item=>!currentIds.includes(String(item.id)))||alternative.find((item,index)=>String(item.id)!==currentIds[index]);
    rows.push({...base,id:hero+'-source-'+choice.id,title:changedItem?changedItem.name+'路线':choice.name.replace(/^OP\.GG · /,''),augments:[],items:alternative});
   }
-  const owned=augments.filter(a=>a.owned).map(a=>a.id),offered=augments.filter(a=>a.offered).map(a=>a.id);
-  const paired=hexBuildPairings({data,hero,referenceIds,equipment:rows,owned,offered,choices:[...new Set([...referenceIds,...owned,...offered])].map(id=>catalog.get(id)).filter(a=>a?.name?.trim()&&a.descriptionStatus==='complete'&&(!hexCatalogDisabled(data,a)||owned.includes(a.id)))});
+  const paired=hexBuildPairings({data,hero,referenceIds,equipment:rows,plan:build.hexEquipmentPlan,owned,offered,choices:[...new Set([...referenceIds,...owned,...offered])].map(id=>catalog.get(id)).filter(a=>a?.name?.trim()&&a.descriptionStatus==='complete'&&(!hexCatalogDisabled(data,a)||owned.includes(a.id)))});
   if(paired.length)return [...paired,...rows];
  }
  return rows;

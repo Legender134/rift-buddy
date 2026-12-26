@@ -1,4 +1,6 @@
 import {getBuild,validCurrentHexReference} from './builds.mjs';
+import {ownedAugmentIds} from './augment-equipment-impact.mjs';
+import {equipmentRoute} from './route-profile.mjs';
 import {configurationKey} from './configuration-key.mjs';
 import {createItemSet} from './item-sets.mjs';
 import {isCurrentHexData} from './hex-data-current.mjs';
@@ -9,6 +11,7 @@ const nameOf=(build,data)=>{
  const named=build.loadoutOptions.find(option=>option.id===build.loadoutId)?.name;if(named)return named;
  if(build.selectedRune?.source==='个人自选')return '自选配置';
  if(!build.reference)return '机制默认';
+ if(build.hexEquipmentPlan?.items.some(i=>i.signature))return '已选强化联动';
  if(build.sourceCoreChanged)return 'OP.GG · 来源路线已调整';
  if(build.sourceOpponent)return 'OP.GG · 对'+(data.champions.find(hero=>hero.id===build.sourceOpponent)?.name||build.sourceOpponent);
  if(build.selectedCoreIndex>0)return 'OP.GG · '+(data.items[build.reference.core[build.selectedCoreIndex]?.items[0]]?.name||'备选')+'路线';
@@ -19,13 +22,14 @@ const nameOf=(build,data)=>{
 // previous row's manual rune, item, spell or skill overrides into the next row.
 export function configurationChoices(data,selection,currentBuild){
  if(currentBuild?.unavailable||selection.mode==='hex'&&!isCurrentHexData(data)&&!validCurrentHexReference(data.hexBuilds?.[selection.id],data.champions.find(hero=>hero.id===selection.id),data))return [];
- const dependencies=[data.items,data.runes,data.builds,data.buildSources,data.catalog,data.catalogInfo,data.hexBuilds,data.patch,data.flashSlot,data.clientFlashSlot],key=JSON.stringify([configurationKey(selection),selection.readOnly===true,selection.localReference===true]);
+ const owned=selection.mode==='hex'?ownedAugmentIds(selection):[];
+ const dependencies=[data.augments,data.hexItemStats,data.items,data.runes,data.builds,data.buildSources,data.catalog,data.catalogInfo,data.hexBuilds,data.patch,data.flashSlot,data.clientFlashSlot],key=JSON.stringify([configurationKey(selection),owned,selection.readOnly===true,selection.localReference===true]);
  let cache=caches.get(data);
  if(!cache||dependencies.some((value,index)=>value!==cache.dependencies[index])){cache={dependencies,values:new Map()};caches.set(data,cache);}
  const token=JSON.stringify([currentBuild?.items?.map(item=>item.id),currentBuild?.runePage,currentBuild?.summoners,currentBuild?.skillOrder,currentBuild?.source,currentBuild?.rulesPatch,currentBuild?.stale,currentBuild?.referenceStale,currentBuild?.selectionWarnings]);
  const previous=cache.values.get(key);if(previous&&previous.token===token)return previous.rows;
  const hero=data.champions.find(value=>value.id===selection.id);if(!hero)return [];
- const base={id:selection.id,role:selection.role,mode:selection.mode,...(selection.comboId?{comboId:selection.comboId,creativePlan:selection.creativePlan}:{})};
+ const base={...(owned.length?{ownedAugmentIds:owned}:{}),id:selection.id,role:selection.role,mode:selection.mode,...(selection.comboId?{comboId:selection.comboId,creativePlan:selection.creativePlan}:{})};
  const standard={...base,loadoutId:'default',...(base.mode==='rift'?{coreAuto:true}:{})},ordinary=getBuild(hero,base.role,data,standard),rows=[],seen=new Set();
  const append=(id,s,build,name)=>{
   const fingerprint=JSON.stringify([build.runePage,build.summoners,createItemSet(hero,build,data),build.skillOrder,build.first,build.priority]);
@@ -34,8 +38,15 @@ export function configurationChoices(data,selection,currentBuild){
  append('current',selection,currentBuild||getBuild(hero,base.role,data,selection),nameOf(currentBuild||ordinary,data));
  append('default',standard,ordinary,nameOf(ordinary,data));
  for(const option of ordinary.loadoutOptions){const s={...base,loadoutId:option.id};append('loadout:'+option.id,s,getBuild(hero,base.role,data,s),(option.id===ordinary.combo?.preferred?'组合配置 · ':'')+option.name);}
- for(const [index,core] of (ordinary.reference?.core||[]).slice(1,4).entries()){
-  const s={...standard,coreIndex:index+1,coreId:'core-'+core.items.join('-')};
+ const represented=new Set([ordinary.routeProfile?.archetype]);
+ const routes=(ordinary.reference?.core||[]).map((core,index)=>{
+  const {archetype}=equipmentRoute({data,champion:hero.id,key:ordinary.key,items:core.items,support:ordinary.support});
+  const distinct=!represented.has(archetype);
+  represented.add(archetype);
+  return {index,core,distinct};
+ }).slice(1).sort((a,b)=>Number(b.distinct)-Number(a.distinct));
+ for(const {index,core} of routes.slice(0,3)){
+  const s={...standard,coreIndex:index,coreId:'core-'+core.items.join('-')};
   const build=getBuild(hero,base.role,data,s);append(s.coreId,s,build,build.sourceCoreChanged?'OP.GG · 来源路线已调整':'OP.GG · '+(data.items[core.items[0]]?.name||'路线')+'路线');
  }
  for(const rune of ordinary.runeOptions.filter(value=>value.source==='OP.GG').slice(0,5)){

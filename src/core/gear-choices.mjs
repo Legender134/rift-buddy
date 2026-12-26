@@ -1,4 +1,32 @@
-import {ITEM_FAMILIES} from './mechanics.mjs';
+import {ITEM_FAMILIES,resolvePurchasableItem} from './mechanics.mjs';
+
+import {validHexPoolRecord,validHexAugmentStats} from './hex-pool-evidence.mjs';
+import {isReadableHexData} from './hex-data-current.mjs';
+
+export function validSourceRows(rows,data,map,older=false){return Array.isArray(rows)&&rows.length<=30&&rows.every(row=>row&&Array.isArray(row.items)&&row.items.length<=12&&row.items.every(id=>Number.isSafeInteger(id)&&id>0&&(older||data.items[id]?.maps?.[map]))&&Number.isFinite(row.samples)&&row.samples>=0);}
+export function validSourceMetadata(ref,data,older=false){return Number.isFinite(Date.parse(ref.fetchedAt))&&typeof ref.sourceUrl==='string'&&ref.sourceUrl.startsWith('https://op.gg/')&&
+ (ref.summoners===null||Array.isArray(ref.summoners)&&ref.summoners.length===2&&ref.summoners.every(id=>typeof id==='string'&&(older||data.spells[id])))&&
+ (ref.priority===null||typeof ref.priority==='string'&&/^[QWER]{3}$/.test(ref.priority)&&new Set(ref.priority).size===3);}
+
+// Mayhem's seasonal rules change the available augments and their builds.
+// An older source must not become a current automatic reference, even if a
+// caller still passes the former allowOlder option. Saved player plans remain
+// independent of this source-validation boundary.
+export function validHexReference(ref,champion,data){
+ return !!(ref&&ref.schema===1&&ref.mode==='hex'&&ref.champion===champion.id&&ref.patch===data.patch&&ref.region==='global'&&ref.tier==='all'&&
+  Array.isArray(ref.core)&&ref.core.length&&ref.core.every(c=>Array.isArray(c.items)&&c.items.length===3&&c.items.every(id=>Number.isSafeInteger(id)&&id>0&&data.items[id]?.maps?.['12']))&&
+  validSourceMetadata(ref,data,false)&&validSourceRows(ref.core,data,'12',false)&&validSourceRows(ref.boots,data,'12',false)&&validSourceRows(ref.start,data,'12',false)&&Array.isArray(ref.later)&&ref.later.every(rows=>validSourceRows(rows,data,'12',false))&&Array.isArray(ref.augmentIds)&&ref.augmentIds.every(Number.isInteger)&&
+  (ref.poolEvidence===undefined||validHexPoolRecord(ref.poolEvidence,champion.id,ref.patch))&&
+  (ref.augmentStats===undefined||validHexAugmentStats(ref.augmentStats,champion.id,ref.patch)));
+}
+// A current statistical reference is distinct from the legacy global rule review.
+export function validCurrentHexReference(ref,champion,data){
+ if(!isReadableHexData(data)||!champion||!validHexReference(ref,champion,data)||ref.parserVersion!==3||ref.source!=='OP.GG')return false;
+ try{
+  const url=new URL(ref.sourceUrl),params=url.searchParams,keys=[...params.keys()];
+  return url.origin==='https://op.gg'&&!url.username&&!url.password&&!url.hash&&url.pathname===`/lol/modes/aram-mayhem/${champion.id.toLowerCase()}/build`&&keys.length===3&&['region','tier','patch'].every(key=>params.getAll(key).length===1)&&params.get('region')==='global'&&params.get('tier')==='all'&&params.get('patch')===data.patch;
+ }catch{return false;}
+}
 
 const pets=new Set([1101,1102,1103]);
 const idFor=(kind,ids)=>`${kind}-${[...ids].sort((a,b)=>a-b).join('-')}`;
@@ -27,12 +55,14 @@ function footwear(ids,data,champion){
  if(!record?.tags?.includes('Boots'))return null;
  // Zero-combine-cost role-quest upgrades are earned. Plan their buyable base.
  if(record.gold?.base===0&&record.from?.length===1&&data.items[record.from[0]]?.tags?.includes('Boots'))record=data.items[record.from[0]];
- const base=record?.specialRecipe?data.items[record.specialRecipe]:null;
+ const purchase=resolvePurchasableItem(record.id,data,'rift',champion);
+ if(!purchase)return null;
+ const base=purchase===record?null:purchase;
  if(!buyable(base||record,champion)||base&&!base.tags?.includes('Boots'))return null;
  const item=base?{...record,purchaseBase:base}:record;
  return {ids:[Number(record.id)],items:[item],cost:(base||record).gold.total};
 }
-export function prepareGear({data,champion,role,start,boots,fallbackStart=start,fallbackBoots=boots,reference,startId,bootsId}){
+export function prepareGear({data,champion,role,start,boots,fallbackStart=start,fallbackBoots=boots,reference,startId,bootsId,routeProfile}){
  const collect=(kind,defaults,fallback,rows,validate)=>{
   const options=new Map(),add=(ids,row=null)=>{
    const checked=validate(ids,data,champion,role);if(!checked)return null;
@@ -46,6 +76,9 @@ export function prepareGear({data,champion,role,start,boots,fallbackStart=start,
   if(!defaultId)defaultId=[...options.keys()][0]||add(fallback);
   return {options:[...options.values()],defaultId,rejected};
  };
+ if(boots===3006&&['ap-burn','ap-burst','lethality'].includes(routeProfile?.archetype)){
+  boots=routeProfile.kind==='magic'?3020:3158;
+ }
  const starts=collect('start',start,fallbackStart,reference?.start,starter),shoes=collect('boots',boots?[boots]:[],fallbackBoots?[fallbackBoots]:[],reference?.boots,footwear);
  const selectedStart=starts.options.find(o=>o.id===startId),selectedBoots=shoes.options.find(o=>o.id===bootsId);
  const activeStart=selectedStart||starts.options.find(o=>o.id===starts.defaultId),activeBoots=selectedBoots||shoes.options.find(o=>o.id===shoes.defaultId);

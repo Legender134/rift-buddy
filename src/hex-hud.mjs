@@ -99,7 +99,7 @@ function recentOfferView(recent){
 
 function detailView(value){
  const recentHtml=recentOfferView(value.recentOffer);
- const itemsHtml=(value.items||[]).map(item=>`<div class="hud-item ${item.signature?'is-sig':''}" title="${e(item.name)}${item.fromAugmentName?' · 适配 '+e(item.fromAugmentName):''}">
+ const itemsHtml=(value.items||[]).map(item=>`<div class="hud-item ${item.signature?'is-sig':''}" title="${e(item.name)}${item.reason?' · '+e(item.reason):item.fromAugmentName?' · 适配 '+e(item.fromAugmentName):''}">
   <img src="${e(imgSrc('item',item.id))}" alt="${e(item.name)}">
  </div>`).join('');
  const next=value.nextItem;
@@ -111,6 +111,7 @@ function detailView(value){
   ${recentHtml}
   ${next||value.cue?`<div class="hud-hints">
    ${next?`<div class="hud-next hud-numbers" title="${e(next.reason)}"><span>${value.inventoryKnown?'下一件推荐':'首件参考'}</span><img src="${e(imgSrc('item',next.id))}" alt=""><b>${e(next.name)}</b>${firstItemStats?`<small>${e(firstItemStats)}</small><small>${e(firstItemSource)}</small>`:''}</div>`:''}
+   ${next?.reason?`<p class="hud-cue">${e(next.reason)}</p>`:''}
    ${value.cue?`<p class="hud-cue" title="${e(value.cue)}">${e(value.cue)}</p>`:''}
   </div>`:''}
   ${itemsHtml?`<div class="hud-gear">

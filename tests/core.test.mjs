@@ -111,10 +111,12 @@ test('stable suggestions favor an established support while preserving both chos
 
 test('Hex later items use the mode map and malformed core selections fall back safely',async()=>{
  const hex=JSON.parse(await fs.readFile(new URL('../data/hex-builds.json',import.meta.url),'utf8')).entries;
- const hexItem=Object.values(data.items).find(i=>i.maps?.['12']&&!i.maps?.['11']&&i.inStore&&i.gold?.purchasable!==false&&!i.tags?.includes('Boots'));
+ // Keep the map test independent of the first Hex-only item (currently a
+ // crit item, which must not be automatically appended to Ahri's AP core).
+ const hexItem={...data.items[3135],maps:{11:false,12:true}};
  assert.ok(hexItem);
  const ref=structuredClone(hex.Ahri);ref.later=[[{items:[Number(hexItem.id)],samples:1}]];
- const fixture={...data,hexBuilds:{Ahri:ref}};
+ const fixture={...data,items:{...data.items,[hexItem.id]:hexItem},hexBuilds:{Ahri:ref}};
  const build=getBuild(hero('Ahri'),'mid',fixture,{mode:'hex',coreIndex:-3});
  assert.ok(build.reference);assert.ok(build.items.some(i=>i.id===hexItem.id));
  assert.equal(getBuild(hero('Ahri'),'mid',fixture,{mode:'hex',coreIndex:NaN}).items[0].id,build.items[0].id);
