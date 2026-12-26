@@ -597,7 +597,7 @@ test('Hex compares eligible historical entries without estimating a reroll or in
   assert.equal(popularity.mode, 'popularity');
   assert.equal(popularity.comparison, null);
   assert.equal(popularity.bestId,null);
-  const conflictOffers = [1349, 1413, 2134];
+  const conflictOffers = [1349, 1413, 3118];
   const conflict = verdictFor([...poolRows, ...conflictOffers.map(id => hexStat(id, 5)), hexStat(1004, 0)], {
     offers: conflictOffers, owned: [1004]
   });

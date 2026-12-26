@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import builds from '../data/hex-builds.json' with {type:'json'};
 import game from '../data/game.json' with {type:'json'};
 import {buildHexOwnedEquipmentPlan,evaluateHexOffers} from '../src/core/hex-augment-tiers.mjs';
 import {hexOverlayState} from '../src/hex-overlay.mjs';
@@ -118,4 +119,17 @@ test('HUD adds the exact first-item sample and passive cue, and clears them when
  assert.deepEqual(host.regions(),[...controls,{x:4,y:30,width:180,height:32}]);
  host.render(null);
  assert.deepEqual(host.regions(),[]);
+});
+
+test('scan distinguishes missing joint records from measured single cards and mechanism links',async t=>{
+ const host=rendererHost(t,'hexScan');
+ await import('../src/hex-scan.mjs?joint-evidence');
+ const offers=[1141,1420,1068],owned=[1118];
+ const verdict=evaluateHexOffers({data:{...game,hexBuilds:builds.entries},hero:'Sona',offers,owned});
+ host.render(hexOverlayState({kind:'cards',slots:offers.map(id=>({id})),owned,verdict}));
+ assert.match(host.root.innerHTML,/机制推演联动/);
+ assert.match(host.root.innerHTML,/暂无双卡联合记录/);
+ assert.match(host.root.innerHTML,/1,172 局/);
+ assert.match(host.root.innerHTML,/6\.25 秒/);
+ assert.doesNotMatch(host.root.innerHTML,/样本不足/);
 });
