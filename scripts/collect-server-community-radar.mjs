@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {parseArgs} from 'node:util';
+import {DATA_FEED_KEYS} from '../services/data-feed.mjs';
 import {loadServerData} from '../services/server-data-store.mjs';
 import {collectCommunityCandidates,LIVE_COMMUNITY_SOURCES,readCommunityIntake} from '../services/community-collectors.mjs';
 import {publishCommunityRadarFeed} from '../services/community-radar-publish.mjs';
@@ -52,9 +53,11 @@ async function readHexItemStats(data,publicRoot){
 
 async function main(){
  const {values}=parseArgs({options:{
-  root:{type:'string'},'public-root':{type:'string'},key:{type:'string'},intake:{type:'string'},sources:{type:'string'},
+  root:{type:'string'},'public-root':{type:'string'},key:{type:'string'},'key-id':{type:'string',default:'data-20261014'},intake:{type:'string'},sources:{type:'string'},
  }});
- if(!values.root||!values['public-root']||!values.key)throw Error('Usage: node scripts/collect-server-community-radar.mjs --root <candidate directory> --public-root <public directory> --key <signing key> [--intake <file>] [--sources bilibili,youtube,expcarry,deeparam]');
+ if(!values.root||!values['public-root']||!values.key)throw Error('Usage: node scripts/collect-server-community-radar.mjs --root <candidate directory> --public-root <public directory> --key <signing key> [--key-id <id>] [--intake <file>] [--sources bilibili,youtube,expcarry,deeparam]');
+ const keyId=values['key-id'];
+ if(!Object.hasOwn(DATA_FEED_KEYS,keyId))throw Error('未知的资料签名密钥标识');
  const root=path.resolve(values.root),publicRoot=path.resolve(values['public-root']);
  const sources=values.sources?.split(',').map(source=>source.trim())??LIVE_COMMUNITY_SOURCES;
  if(sources.some(source=>!LIVE_COMMUNITY_SOURCES.includes(source)))throw Error('Unsupported community radar source');
@@ -71,7 +74,7 @@ async function main(){
   const curated=prepareCuratedCommunityCandidates(posts,data,{now});
   // Put curated builds first so equal evidence for the same video and hero keeps intake order.
   const radar=buildCommunityRadar({data,candidates:[...curated,...candidates],hexItemStats,now,publishedAt});
-  const result=await publishCommunityRadarFeed({radar,data,publicRoot,keyFile:values.key});
+  const result=await publishCommunityRadarFeed({radar,data,publicRoot,keyFile:values.key,keyId});
   console.log(JSON.stringify({
    patch:radar.patch,playsCount:radar.plays.length,sourceCounts:radar.sourceCounts,
    collectStats,release:result.release??null,skipped:result.skipped===true,

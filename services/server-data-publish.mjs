@@ -3,7 +3,7 @@ import {renameSync,unlinkSync} from 'node:fs';
 import path from 'node:path';
 import {createPrivateKey,createPublicKey,sign,randomUUID} from 'node:crypto';
 import {contentEqual,loadServerData} from './server-data-store.mjs';
-import {DATA_FEED_NAMES,feedHash,verifyFeedEnvelope,validateFeedBundle,validateFeedManifest,validFeedPatch,decodeFeedFile} from './data-feed.mjs';
+import {DATA_FEED_KEYS,DATA_FEED_NAMES,feedHash,verifyFeedEnvelope,validateFeedBundle,validateFeedManifest,validFeedPatch,decodeFeedFile} from './data-feed.mjs';
 import {GENERATION_COVERAGE_KEYS,compareGenerationVersions,createGenerationCoverage,projectGenerationBundle,packGenerationBundle,generationRelease,validateGenerationRecipe,validateGenerationManifest,verifyGenerationEnvelope,decodeGenerationAssets} from './data-generation.mjs';
 
 const signManifest=(manifest,key,keyId)=>{const payload=Buffer.from(JSON.stringify(manifest));return {keyId,payload:payload.toString('base64'),signature:sign(null,payload,key).toString('base64')};};
@@ -63,13 +63,16 @@ async function prepareGeneration(candidate,status,publicRoot,privateKey,keyId,ke
  }
  const bundle=projectGenerationBundle(candidate.bundle,recipe,{coverage}),{files,assets}=packGenerationBundle(bundle,recipe,{coverage});
  const channel='v'+schema,folder=path.join(publicRoot,channel,'assets'),destination=path.join(publicRoot,channel,'latest.json');
- let prior=null;
- try{prior=verifyGenerationEnvelope(JSON.parse(await fs.readFile(destination,'utf8')),{keys});if(prior.schema!==schema)throw Error('已发布清单版本不符');}catch(error){if(error.code!=='ENOENT')throw error;}
+ let prior=null,priorKeyId;
+ try{
+  const previous=JSON.parse(await fs.readFile(destination,'utf8'));
+  prior=verifyGenerationEnvelope(previous,{keys});priorKeyId=previous.keyId;
+  if(prior.schema!==schema)throw Error('已发布清单版本不符');}catch(error){if(error.code!=='ENOENT')throw error;}
  if(prior&&(compareGenerationVersions(game.version,prior.version)<0||started<Date.parse(prior.checkedAt)))throw Error('整套资料版本或复查时间倒退');
  const identity={schema,version:game.version,patch:game.patch,files,recipe,...(coverage?{coverage}:{})},release=generationRelease(identity),changed=prior?.release!==release,checkedAt=new Date(started).toISOString(),refreshed=prior?.checkedAt!==checkedAt;
  const manifest=changed||refreshed?validateGenerationManifest({...identity,release,sequence:Math.max(minSequence,clock(),(prior?.sequence||0)+1),publishedAt:changed?new Date(clock()).toISOString():prior.publishedAt,checkedAt}):prior;
  const envelope=signManifest(manifest,privateKey,keyId);verifyGenerationEnvelope(envelope,{keys});
- return {destination,folder,manifest,envelope,assets,changed,refreshed};
+ return {destination,folder,manifest,envelope,assets,changed,refreshed:refreshed||priorKeyId!==keyId&&!!prior};
 }
 async function pruneGeneration(publicRoot,expected,keys){
  const base=await fs.realpath(publicRoot),channel='v'+expected.schema,folder=path.join(base,channel,'assets');
@@ -107,8 +110,11 @@ async function prunePublishedData(publicRoot,manifest,keys){
 async function prepareLegacy(candidate,status,root,publicRoot,privateKey,keyId,keys,clock){
  const {manifest:source,bundle}=candidate;validateFeedBundle(bundle,bundle.game);
  const destination=path.join(publicRoot,'v1','patches',source.patch,'latest.json');
- let prior=null;
- try{prior=verifyFeedEnvelope(JSON.parse(await fs.readFile(destination,'utf8')),{keys});if(prior.patch!==source.patch)throw Error('已发布清单版本不符');}
+ let prior=null,priorKeyId;
+ try{
+  const previous=JSON.parse(await fs.readFile(destination,'utf8'));
+  prior=verifyFeedEnvelope(previous,{keys});priorKeyId=previous.keyId;
+  if(prior.patch!==source.patch)throw Error('已发布清单版本不符');}
  catch(error){if(error.code!=='ENOENT')throw error;}
  const files=Object.fromEntries(DATA_FEED_NAMES.map(name=>{const file=source.files[name];return [name,{...file,file:file.sha256+'.json.gz'}];}));
  const release=feedHash(JSON.stringify({patch:source.patch,files}));
@@ -127,7 +133,7 @@ async function prepareLegacy(candidate,status,root,publicRoot,privateKey,keyId,k
   const file=files[name];assets[file.sha256]=await fs.readFile(path.join(root,'releases',source.release,source.files[name].file));
   await decodeFeedFile(assets[file.sha256],file);
  }
- return {destination,folder:path.join(publicRoot,'v1','assets'),manifest,envelope,assets,changed,refreshed};
+ return {destination,folder:path.join(publicRoot,'v1','assets'),manifest,envelope,assets,changed,refreshed:refreshed||priorKeyId!==keyId&&!!prior};
 }
 async function checkPublishBudget(publicRoot,channels,maxBytes){
  let bytes=await sizeOf(publicRoot);
@@ -151,15 +157,15 @@ export async function readServerDataSigningKey(keyFile,expectedPublicKey){
 }
 // Run under the same flock as collection. A separate immutable public tree
 // exposes only signed references, never operational logs or signing material.
-export async function publishServerData({root,publicRoot,keyFile,keyId='data-20261014',expectedPublicKey,clock=()=>Date.now(),maxBytes=256*1024*1024,generations=false,promote=renameSync}){
+export async function publishServerData({root,publicRoot,keyFile,keyId='data-20261014',keys=DATA_FEED_KEYS,expectedPublicKey,clock=()=>Date.now(),maxBytes=256*1024*1024,generations=false,promote=renameSync}){
  const outputRoot=path.resolve(publicRoot),sourceRoot=path.resolve(root),privateFile=path.resolve(keyFile);
  if(outputRoot===sourceRoot||sourceRoot.startsWith(outputRoot+path.sep)||outputRoot.startsWith(sourceRoot+path.sep)||privateFile===outputRoot||privateFile.startsWith(outputRoot+path.sep))throw Error('公开目录必须与候选和密钥分离');
  const candidate=await loadServerData(root);if(!candidate)throw Error('没有可发布的资料');
  const status=JSON.parse(await fs.readFile(path.join(root,'status.json'),'utf8'));
  const full=status.state==='ok',partial=generations&&status.state==='partial'&&status.publishableV3===true;
  if((!full&&!partial)||status.limited||status.generationError||status.release!==candidate.pointer.release||Object.keys(status.network?.blocked||{}).length||status.interruption||Object.values(status.datasets||{}).some(dataset=>dataset.interruption)||status.datasets?.game&&status.datasets.game.state!=='ok')throw Error('本轮采集未完整完成，保留已发布资料');
- const privateKey=await readServerDataSigningKey(keyFile,expectedPublicKey);
- const keys={[keyId]:createPublicKey(privateKey).export({type:'spki',format:'pem'})};
+ if(!Object.hasOwn(keys,keyId))throw Error('未知的资料签名密钥标识');
+ const privateKey=await readServerDataSigningKey(keyFile,expectedPublicKey??keys[keyId]);
  const legacy=full?await prepareLegacy(candidate,status,root,publicRoot,privateKey,keyId,keys,clock):null;
  const v2=full&&generations?await prepareGeneration(candidate,status,publicRoot,privateKey,keyId,keys,clock,{schema:2}):null;
  const v3=generations?await prepareGeneration(candidate,status,publicRoot,privateKey,keyId,keys,clock,{schema:3,minSequence:v2?v2.manifest.sequence+1:1}):null;

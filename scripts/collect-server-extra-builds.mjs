@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {parseArgs} from 'node:util';
+import {DATA_FEED_KEYS} from '../services/data-feed.mjs';
 import {loadServerData} from '../services/server-data-store.mjs';
 import {collectServerExtraBuilds} from '../services/server-extra-builds-collector.mjs';
 import {publishExtraBuildsFeed} from '../services/extra-builds-publish.mjs';
@@ -8,8 +9,10 @@ import {EXTRA_BUILDS_FEED_PATH,EXTRA_BUILDS_V2_FEED_PATH,EXTRA_BUILDS_MAX_MANIFE
 import {writeServerDataHealth} from '../services/server-data-health.mjs';
 import {sameBuildSource} from '../src/core/build-source.mjs';
 
-const {values}=parseArgs({options:{root:{type:'string'},'public-root':{type:'string'},key:{type:'string'},scope:{type:'string'}}});
-if(!values.root||!values['public-root']||!values.key)throw Error('Usage: node scripts/collect-server-extra-builds.mjs --root <candidate directory> --public-root <public directory> --key <signing key> [--scope kr:emerald_plus|global:diamond_plus|kr:diamond_plus|global:gold_plus|kr:gold_plus]');
+const {values}=parseArgs({options:{root:{type:'string'},'public-root':{type:'string'},key:{type:'string'},'key-id':{type:'string',default:'data-20261014'},scope:{type:'string'}}});
+if(!values.root||!values['public-root']||!values.key)throw Error('Usage: node scripts/collect-server-extra-builds.mjs --root <candidate directory> --public-root <public directory> --key <signing key> [--key-id <id>] [--scope kr:emerald_plus|global:diamond_plus|kr:diamond_plus|global:gold_plus|kr:gold_plus]');
+const keyId=values['key-id'];
+if(!Object.hasOwn(DATA_FEED_KEYS,keyId))throw Error('未知的资料签名密钥标识');
 const explicitScope=EXTRA_BUILDS_V2_SCOPES.find(scope=>scope.region+':'+scope.tier===values.scope);
 if(values.scope!==undefined&&!explicitScope)throw Error('Unsupported extra builds scope');
 const root=path.resolve(values.root),publicRoot=path.resolve(values['public-root']);
@@ -49,12 +52,12 @@ try{
    const collected=Object.values(entries).filter(ref=>sameBuildSource(ref,candidate)).length;
    return collected?[{...previous,collected,missingCount:previous.expected-collected}]:[];
   });
-  releaseV2=(await publishExtraBuildsFeed({entries,scopes:scopesV2,data:game,publicRoot,keyFile:values.key,schema:2})).release;
+  releaseV2=(await publishExtraBuildsFeed({entries,scopes:scopesV2,data:game,publicRoot,keyFile:values.key,keyId,schema:2})).release;
   // Project the 2-scope subset to v1 for backward compatibility with v1.0.5/v1.0.6 clients.
   const scopesV1=scopesV2.filter(s=>EXTRA_BUILDS_SCOPES.some(allowed=>sameBuildSource(s,allowed)));
   if(scopesV1.length){
    const entriesV1=Object.fromEntries(Object.entries(entries).filter(([,ref])=>scopesV1.some(s=>sameBuildSource(ref,s))));
-   release=(await publishExtraBuildsFeed({entries:entriesV1,scopes:scopesV1,data:game,publicRoot,keyFile:values.key,schema:1})).release;
+   release=(await publishExtraBuildsFeed({entries:entriesV1,scopes:scopesV1,data:game,publicRoot,keyFile:values.key,keyId,schema:1})).release;
   }
  }
  console.log(JSON.stringify({...summary,release,releaseV2}));

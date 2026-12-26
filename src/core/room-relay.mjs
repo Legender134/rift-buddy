@@ -17,8 +17,9 @@ export const RELAY_HEALTH=Object.freeze({
 });
 // Suggested input only. It never opens a connection or replaces a saved
 // custom address; joining remains an explicit click in the desktop panel.
-export const DEFAULT_RELAY_URL='wss://rift-buddy-room.3-27-9-233.sslip.io';
-const LEGACY_PUBLIC_RELAY_URL='wss://room.riftbuddy.dpdns.org';
+export const DEFAULT_RELAY_URL='wss://47.98.123.93:3430';
+export const FALLBACK_RELAY_URL='wss://rift-buddy-room.3-27-9-233.sslip.io';
+const LEGACY_PUBLIC_RELAY_URLS=new Set(['wss://room.riftbuddy.dpdns.org',FALLBACK_RELAY_URL]);
 const PIN_HASH=/^[a-f0-9]{64}$/;
 const RELAY_HOST=/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$/;
 // Auto-answered by the Worker without waking the Durable Object, so it must
@@ -81,10 +82,17 @@ export function normalizeRelayUrl(value){
  // already folded into dotted form from the URL parser, so the checks above
  // catch them; matching on digits here would only reject real hostnames.
  if(!RELAY_HOST.test(host))return null;
+ // Preferences are normalized on save. Keep an explicit default port so a
+ // custom address cannot turn into a legacy default on the next launch.
+ if(!url.port&&/:0*443\/*$/.test(text))return `wss://${host}:443`;
  return `${url.protocol}//${url.host}`;
 }
 
-export function initialRelayUrl(saved){const value=normalizeRelayUrl(saved);return !value||value===LEGACY_PUBLIC_RELAY_URL?DEFAULT_RELAY_URL:value;}
+export function initialRelayUrl(saved){
+ const value=normalizeRelayUrl(saved);
+ if(!value)return DEFAULT_RELAY_URL;
+ return LEGACY_PUBLIC_RELAY_URLS.has(value)?DEFAULT_RELAY_URL:value;
+}
 
 // The client configures the host only; the room code is part of the path.
 export function relayEndpoint(base,room){

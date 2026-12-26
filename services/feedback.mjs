@@ -1,7 +1,8 @@
 import https from 'node:https';
+import {hangzhouTlsOptions} from './hangzhou-tls.mjs';
 import fs from 'node:fs/promises';
 import {createHash,randomUUID} from 'node:crypto';
-import {FEEDBACK_LIMITS as L,FEEDBACK_URL,feedbackText} from '../src/core/feedback.mjs';
+import {FEEDBACK_LIMITS as L,FEEDBACK_URL,FALLBACK_FEEDBACK_URL,feedbackText} from '../src/core/feedback.mjs';
 import {validateFeedbackPng} from './feedback-images.mjs';
 
 export function createFeedbackClient({chooseFiles,encodeImage,version,request=https.request,now=Date.now}){
@@ -32,13 +33,15 @@ export function createFeedbackClient({chooseFiles,encodeImage,version,request=ht
   const body=Buffer.from(JSON.stringify({version:1,appVersion:version,text,images:ids.map(id=>({type:'image/png',data:pending.get(id).toString('base64')}))}));
   if(body.length>L.bodyBytes)throw Error('反馈过大');
   const contentHash=createHash('sha256').update(body).digest('hex');
-  if(draft?.contentHash!==contentHash)draft={contentHash,key:randomUUID()};
+  const fresh=draft?.contentHash!==contentHash;
+  if(fresh)draft={contentHash,key:randomUUID(),url:FEEDBACK_URL};
+  const submission=draft;
   const {key}=draft,unconfirmed='提交结果尚未确认，直接重试不会重复提交';
   busy=true;
   try{
-   const result=await new Promise((resolve,reject)=>{
+   const sendOnce=()=>new Promise((resolve,reject)=>{
     let req,timer,settled=false;const finish=(error,value)=>{if(settled)return;settled=true;clearTimeout(timer);if(error)reject(Error(error));else resolve(value);};const fail=message=>{finish(message);req?.destroy();};
-    try{req=request(new URL(FEEDBACK_URL),{method:'POST',headers:{'Content-Type':'application/json','Content-Length':body.length,'X-Feedback-Idempotency-Key':key},agent:false},res=>{
+    try{req=request(new URL(submission.url),{method:'POST',...hangzhouTlsOptions(submission.url),headers:{'Content-Type':'application/json','Content-Length':body.length,'X-Feedback-Idempotency-Key':key},agent:false},res=>{
      if(settled){res.resume?.();return;}
      if([201,429,503].includes(res.statusCode))last=now();
      const chunks=[];let size=0;res.on('data',b=>{size+=b.length;if(size>4096){res.destroy();fail('反馈响应无效');}else chunks.push(b);});res.on('error',()=>fail(unconfirmed));res.on('end',()=>{
@@ -51,8 +54,24 @@ export function createFeedbackClient({chooseFiles,encodeImage,version,request=ht
       if(typeof out?.id!=='string'||!/^[0-9a-f-]{36}$/.test(out.id)){finish('反馈响应无效');return;}
       finish(null,{id:out.id});
      });
-    });req.on('error',()=>finish('发送未完成，请稍后重试'));timer=setTimeout(()=>fail(unconfirmed),20000);timer.unref?.();req.end(body);}catch{finish('发送未完成，请稍后重试');}
-   });clear();return result;
+    });
+    req.on('error',error=>{
+     // Only a failed TCP connect proves no POST could have reached the
+     // server. A retry of an existing draft stays with its original store.
+     if(fresh&&submission.url===FEEDBACK_URL&&error.syscall==='connect'&&
+      ['ECONNREFUSED','EHOSTUNREACH','ENETUNREACH','ETIMEDOUT'].includes(error.code)){
+      finish(null,null);return;
+     }
+     finish('发送未完成，请稍后重试');
+    });
+    timer=setTimeout(()=>fail(unconfirmed),20000);timer.unref?.();req.end(body);}catch{finish('发送未完成，请稍后重试');}
+   });
+   let result=await sendOnce();
+   if(result===null){
+    submission.url=FALLBACK_FEEDBACK_URL;
+    result=await sendOnce();
+   }
+   clear();return result;
   }finally{busy=false;}
  }
  return {choose,send,clear,status};

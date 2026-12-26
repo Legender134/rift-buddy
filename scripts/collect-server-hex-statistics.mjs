@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {parseArgs} from 'node:util';
+import {DATA_FEED_KEYS} from '../services/data-feed.mjs';
 import {loadServerData} from '../services/server-data-store.mjs';
 import {publishHexStatisticsFeed} from '../services/hex-statistics-publish.mjs';
 import {writeServerDataHealth} from '../services/server-data-health.mjs';
@@ -13,9 +14,10 @@ export async function collectServerHexStatistics({root,publicRoot,keyFile,keyId}
 }
 
 if(import.meta.main){
- const {values}=parseArgs({options:{root:{type:'string'},'public-root':{type:'string'},key:{type:'string'},'key-id':{type:'string'}}});
+ const {values}=parseArgs({options:{root:{type:'string'},'public-root':{type:'string'},key:{type:'string'},'key-id':{type:'string',default:'data-20261014'}}});
  const {root,'public-root':publicRoot,key:keyFile,'key-id':keyId}=values;
  if(!root||!publicRoot||!keyFile)throw Error('需要 --root、--public-root 和 --key');
+ if(!Object.hasOwn(DATA_FEED_KEYS,keyId))throw Error('未知的资料签名密钥标识');
  try{
   console.log(JSON.stringify({hexStatistics:await collectServerHexStatistics({root,publicRoot,keyFile,keyId})}));
  }catch{

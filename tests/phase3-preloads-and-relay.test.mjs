@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {EventEmitter, once} from 'node:events';
-import {createRequire, Module, registerHooks} from 'node:module';
+import {createRequire, Module} from 'node:module';
 import {fileURLToPath} from 'node:url';
 import {PACKED_STATES_VERSION, ROOM_PROTOCOL, MAX_FRAME} from '../src/core/room.mjs';
 import {MAX_RELAY_MEMBERS, RELAY_HEALTH, RELAY_PING, RELAY_PONG} from '../src/core/room-relay.mjs';
@@ -123,9 +123,9 @@ test('main preload normalizes boolean flags and optional cancelPreselection argu
 
 async function createMockedRelay(t) {
   const url = new URL('../relay/node-server.mjs', import.meta.url);
-  const mockWs = 'data:text/javascript,' + encodeURIComponent(`
-    export const WebSocket = {OPEN: 1};
-    export class WebSocketServer {
+  const ws = {
+    WebSocket: {OPEN: 1},
+    WebSocketServer: class {
       clients = new Set();
       handleUpgrade(_request, socket, _head, accept) {
         this.clients.add(socket);
@@ -133,19 +133,9 @@ async function createMockedRelay(t) {
         accept(socket);
       }
       close() {}
-    }`);
-  const hook = registerHooks({
-    resolve(name, context, next) {
-      if (name === 'ws' && context.parentURL?.startsWith(url.href)) return {url: mockWs, shortCircuit: true};
-      return next(name, context);
-    },
-  });
-  let relay;
-  try {
-    relay = (await import(url.href + '?phase3=' + Date.now() + Math.random())).createRelayServer();
-  } finally {
-    hook.deregister();
-  }
+    }
+  };
+  const relay = (await import(url.href)).createRelayServer({ws});
   t.after(relay.stop);
   relay.server.listen(0, '127.0.0.1');
   await once(relay.server, 'listening');

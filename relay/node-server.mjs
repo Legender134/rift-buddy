@@ -1,15 +1,21 @@
 // Owned-server adapter. Public room data is rebuilt by the desktop protocol;
 // WebSocket framing and payload limits are handled by ws (MIT), without compression.
 import {createServer} from 'node:http';
+import {createServer as createHttpsServer} from 'node:https';
+import {createRequire} from 'node:module';
 import {pathToFileURL} from 'node:url';
-import {WebSocketServer,WebSocket} from 'ws';
 import {PACKED_STATES_VERSION,MAX_FRAME,validateLeave} from '../src/core/room.mjs';
 import {MAX_RELAY_MEMBERS,RELAY_HEALTH,RELAY_PING,RELAY_PONG,validateRelayHello,relayWelcome,relayJoin,relayLeave,sanitizeRelayStateFrame} from '../src/core/room-relay.mjs';
 import {MAX_SOCKETS,HANDSHAKE_TIMEOUT_MS,takeRelayBudget} from './room-hub.mjs';
 
-export function createRelayServer(){
+export function createRelayServer({tls,feedbackUpstream,ws=createRequire(import.meta.url)('ws')}={}){
+ const {WebSocketServer,WebSocket}=ws;
  const rooms=new Map();
- const server=createServer((req,res)=>{
+ const server=tls?createHttpsServer(tls):createServer();
+ server.on('request',(req,res)=>{
+  if(req.url==='/v1/feedback'&&req.method==='POST'&&feedbackUpstream){
+   feedbackUpstream(req,res);return;
+  }
   if(req.method!=='GET'&&req.method!=='HEAD'){res.writeHead(405,{Allow:'GET, HEAD'});res.end();return;}
   if(req.url==='/healthz'){res.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify(RELAY_HEALTH));return;}
   res.writeHead(req.url==='/'?200:404,{'Content-Type':'text/plain; charset=utf-8'});res.end(req.url==='/'?'rift-buddy room relay\n':'not found');

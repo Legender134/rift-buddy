@@ -1,0 +1,38 @@
+[Unit]
+Description=Rift Buddy Hangzhou WSS room relay and feedback proxy
+After=network.target rift-buddy-feedback.service
+Wants=rift-buddy-feedback.service
+
+[Service]
+Type=simple
+User=riftrelay
+Group=riftrelay
+WorkingDirectory=/opt/rift-buddy-relay/current
+LoadCredential=tls.crt:/etc/rift-buddy/tls/server.crt
+LoadCredential=tls.key:/etc/rift-buddy/tls/server.key
+Environment=NODE_PATH=/opt/rift-buddy-relay/runtime-deps/node_modules
+InaccessiblePaths=-/var/lib/rift-buddy-relay/feedback
+ExecStart=/opt/rift-buddy-runtime/node-v24.14.0-linux-x64/bin/node relay/tls-server.mjs --host 0.0.0.0 --port 3430 --cert %d/tls.crt --key %d/tls.key
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=10
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+LockPersonality=true
+MemoryHigh=256M
+MemoryMax=384M
+TasksMax=32
+LimitNOFILE=1024
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

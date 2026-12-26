@@ -1,0 +1,3 @@
+// Match the raw path before URL decoding or normalization.
+const allowed=/^\/(?:v[23]\/(?:latest\.json|assets\/[a-f0-9]{64}\.json\.gz)|v1\/(?:patches\/[1-9]\d{0,2}\.[1-9]\d{0,2}\/latest\.json|assets\/[a-f0-9]{64}\.json\.gz)|community\/v1\/(?:latest\.json|assets\/[a-f0-9]{64}\.json\.gz)|national\/v1\/latest\.json|hex-rankings\/v1\/latest\.json|(?:hex-items|hex-statistics|pairs|abilities|community-radar)\/v1\/(?:latest\.json|assets\/[a-f0-9]{64}\.json\.gz)|builds-extra\/v[12]\/(?:latest\.json|assets\/[a-f0-9]{64}\.json\.gz))$/;
+export const isSignedFeedPath=path=>typeof path==='string'&&allowed.test(path);

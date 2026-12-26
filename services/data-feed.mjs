@@ -7,10 +7,16 @@ import {BUILD_REGIONS,BUILD_TIERS,DEFAULT_BUILD_SOURCE,sameBuildSource,buildSour
 import {mergeHexPoolEvidence} from '../src/core/hex-pool-evidence.mjs';
 
 export const DATA_FEED_ORIGIN='https://data.riftbuddy.dpdns.org';
-export const DATA_FEED_KEYS=Object.freeze({'data-20261014':`-----BEGIN PUBLIC KEY-----
+export const DATA_FEED_KEYS=Object.freeze({
+ 'data-20261014':`-----BEGIN PUBLIC KEY-----
 MCowBQYDK2VwAyEA01SEpVxVmulRWdIiVvTYKI4qcc9tb3lKgywo/9bpjOE=
 -----END PUBLIC KEY-----
-`});
+`,
+ 'data-20261226-hz':`-----BEGIN PUBLIC KEY-----
+MCowBQYDK2VwAyEA7q+5dKH0//Q64JmTksbV1P7uvHLD2zfjBykv8eTGdX0=
+-----END PUBLIC KEY-----
+`,
+});
 export const DATA_FEED_NAMES=Object.freeze(['rankings','builds','hex-builds']);
 export const DATA_FEED_MAX_PACKED=8*1024*1024,DATA_FEED_MAX_RAW=16*1024*1024;
 const unzip=promisify(gunzip),hashPattern=/^[a-f0-9]{64}$/;
