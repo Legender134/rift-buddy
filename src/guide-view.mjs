@@ -59,5 +59,6 @@ export function renderGuide(snapshot,tab,isPreview,image){
  const wrong=['champion','mode','role','combo'].includes(m.live?.kind)||guideMismatch(m.selection,snapshot.current)||m.live?.champion&&m.live.champion!==m.champion.id;
  // Persisted layouts and former tabs open the compact card. It hosts equipment
  // details inline, while Hex uses its dedicated micro windows.
- return compactGuideView(snapshot,image,{wrong});
+ const decision=m.next?.reason||m.completeGear?.next?.reason;
+ return compactGuideView(snapshot,image,{wrong,decision});
 }

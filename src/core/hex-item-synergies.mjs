@@ -3,6 +3,9 @@ import review from './hex-item-synergies.json' with {type:'json'};
 import {fingerprint} from './content-fingerprint.mjs';
 import {hexRouteItemFingerprint} from './hex-routes.mjs';
 import {hexCatalogDisabled} from './hex-catalog.mjs';
+import {isReadableHexData} from './hex-data-current.mjs';
+import {itemImpact,equipmentContext,requiresUltimate} from './augment-equipment-impact.mjs';
+import {resolveGearTarget,filterMutuallyExclusiveItems} from './mechanics.mjs';
 import {hexItemConversions} from './hex-item-conversions.mjs';
 
 const sheen=[3078,3100,6662],onHit=[...sheen,3115],cooldowns={3157:120,3152:50,3143:90};
@@ -59,18 +62,22 @@ const rules=[
 
 // The guide supplies inventory only after matching the local hero/mode and a
 // complete read. Prepared items stay a separate condition, never ownership.
-export function hexItemSynergies({data,hero,mode='hex',owned=[],options=[],preparedItems=[],inventory=[],inventoryKnown=false}){
- if(mode!=='hex'||data.patch!==review.patch||!String(data.version).startsWith(review.patch+'.')||!data.champions.some(c=>c.id===hero)||data.augmentError||data.augmentVersion&&data.augmentVersion!==data.version||data.sources?.augmentDescriptions!==review.sources.augments)return [];
- const ownedIds=new Set([...new Set(owned)].slice(0,HEX_OWNED_LIMIT)),offered=new Set(options.slice(0,3)),held=new Set(inventoryKnown===true&&Array.isArray(inventory)?inventory.slice(0,12).filter(i=>Number.isInteger(i?.count)&&i.count>0&&i.count<=6).map(i=>Number(i.id)):[]),ids=[...new Set([...preparedItems.map(i=>Number(i?.id??i)),...held])];
- const checkedItem=id=>{const i=data.items[id],f=review.items[id];return f&&Number(i?.id)===id&&i?.maps?.['12']&&i.inStore&&i.gold?.purchasable!==false&&f.summary===hexRouteItemFingerprint(i)&&f.tooltip===fingerprint(i.tooltip)?[{id,name:i.name,description:i.description,core:true}]:[];};
+export function hexItemSynergies({data,hero,mode='hex',owned=[],options=[],preparedItems=[],inventory=[],inventoryKnown=false,routeProfile}){
+ if(mode!=='hex'||!isReadableHexData(data)||!data.champions.some(c=>c.id===hero))return [];
+ const ownedIds=new Set([...new Set(owned)].slice(0,HEX_OWNED_LIMIT)),offered=new Set(options),held=new Set(inventoryKnown===true&&Array.isArray(inventory)?inventory.slice(0,12).filter(i=>Number.isInteger(i?.count)&&i.count>0&&i.count<=6).map(i=>Number(i.id)):[]),ids=[...new Set([...preparedItems.map(i=>Number(i?.id??i)),...held])];
+ const context=equipmentContext(data,hero,routeProfile);
+ const allowed=id=>resolveGearTarget(id,data,mode,hero)&&(!ownedIds.has(1004)||!requiresUltimate(data.items[id]));
+ const checkedItem=id=>{const i=data.items[id],f=review.items[id];return allowed(id)&&f&&Number(i?.id)===id&&i?.maps?.['12']&&i.inStore&&i.gold?.purchasable!==false&&f.summary===hexRouteItemFingerprint(i)&&f.tooltip===fingerprint(i.tooltip)?[{id,name:i.name,description:i.description,core:true}]:[];};
  const items=ids.flatMap(checkedItem);
  const conversions=hexItemConversions({data,hero,mode,owned,options,preparedItems,inventory,inventoryKnown});
- return [...conversions,...rules.flatMap(rule=>{
+ // Exact fingerprints retain the detailed arithmetic of individually verified
+ // effects. Other rows use only what's stated in the current descriptions.
+ const exact=rules.flatMap(rule=>{
   if(!ownedIds.has(rule.id)&&!offered.has(rule.id))return [];
   const a=data.augments.find(a=>a.id===rule.id),disabled=hexCatalogDisabled(data,a);let gear=items.filter(i=>rule.items.includes(i.id)),suggested=false;
   // Only explicitly named single-item upgrades can reveal a purchase option.
   // Keep it local to this rule: it is neither prepared gear nor inventory.
-  if(!gear.length&&rule.upgrade===true&&rule.items.length===1){gear=rule.items.flatMap(checkedItem);suggested=gear.length>0;}
+  if(!gear.length&&rule.upgrade===true&&rule.items.length===1&&itemImpact(context,data.items[rule.items[0]],a)&&filterMutuallyExclusiveItems(rule.items,ids).length){gear=rule.items.flatMap(checkedItem);suggested=gear.length>0;}
   if(!gear.length||a?.descriptionStatus!=='complete'||review.effects[a.id]!==fingerprint({key:a.key,description:a.description})||disabled&&!ownedIds.has(a.id))return [];
   const detail=rule.detail&&review.details[a.id]===fingerprint(a.tooltip)?rule.detail:rule;
   const equipped=gear.filter(i=>held.has(i.id)),planned=gear.filter(i=>!held.has(i.id)),equipmentState=suggested?'suggested':equipped.length?planned.length?'mixed':'held':'prepared';
@@ -78,6 +85,27 @@ export function hexItemSynergies({data,hero,mode='hex',owned=[],options=[],prepa
    augment:{id:a.id,name:a.name},optionalAugments:[],state:ownedIds.has(a.id)?'owned':'offered',catalogDisabled:disabled,patch:data.patch,pendingItems:0,
    equipmentState,gear:[...(equipped.length?[{when:'本人已装备',why:detail.brief,items:equipped}]:[]),...(planned.length?[{when:suggested?'关联装备 · 若购买':'当前方案 · 若购买',why:detail.brief,items:planned}]:[])],
    basis:equipped.length?'按当前强化与已读取本人装备核对；方案候选仍未视作已购，不代表英雄适配、热门构筑或胜率。':suggested?'强化明确关联的装备参考；是否改购需结合英雄与局势，不代表已购买、热门构筑或胜率。':'按当前强化与已准备装备核对的条件联动，不代表已购买、英雄适配、热门构筑或胜率。',
-   sources:[{name:'强化效果',url:review.sources.augments},{name:'装备效果',url:review.sources.items}]}];
- })].sort((a,b)=>Number(a.equipmentState==='suggested')-Number(b.equipmentState==='suggested'));
+   sources:[{name:'强化效果',url:data.sources.augmentDescriptions},{name:'装备效果',url:data.sources.items}]}];
+ });
+ const handled=new Set([...conversions,...exact].map(row=>row.augment.id));
+ const current=[...new Set([...ownedIds,...offered])].flatMap(id=>{
+  if(handled.has(id))return [];
+  const a=data.augments.find(a=>a.id===id),selected=ownedIds.has(id);
+  if(!a||hexCatalogDisabled(data,a)&&!selected)return [];
+  const gear=filterMutuallyExclusiveItems([...held,...ids].filter(allowed)).flatMap(itemId=>{
+   const item=data.items[itemId],impact=itemImpact(context,item,a);
+   if(!impact||impact.score<=0)return [];
+   return [{id:itemId,name:item.name,core:true,brief:impact.reason,description:item.description}];
+  });
+  if(!gear.length)return [];
+  const equipped=gear.filter(i=>held.has(i.id)),planned=gear.filter(i=>!held.has(i.id));
+  const brief=(selected?'已选':'若选择')+' · '+gear[0].brief;
+  return [{id:hero+'-item-'+id,hero,kind:'item-synergy',title:a.name+' · 装备联动',summary:brief,brief,
+   play:[a.description],caution:'按当版说明核对触发条件，未计其他强化的叠加顺序。',augment:{id,name:a.name},
+   optionalAugments:[],state:selected?'owned':'offered',patch:data.patch,pendingItems:0,
+   equipmentState:equipped.length?planned.length?'mixed':'held':'prepared',
+   gear:[...(equipped.length?[{when:'本人已装备',why:brief,items:equipped}]:[]),...(planned.length?[{when:'当前方案 · 若购买',why:brief,items:planned}]:[])],
+   basis:'当版强化与装备机制参考，未验证联合胜率。',sources:[{name:'强化效果',url:data.sources.augmentDescriptions},{name:'装备效果',url:data.sources.items}]}];
+ });
+ return [...conversions,...exact,...current].sort((a,b)=>Number(a.equipmentState==='suggested')-Number(b.equipmentState==='suggested'));
 }

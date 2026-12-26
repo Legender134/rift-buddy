@@ -1,3 +1,6 @@
+import {resolveEquipmentPlan} from './equipment-plan.mjs';
+import {requiresUltimate} from './augment-equipment-impact.mjs';
+import {filterMutuallyExclusiveItems} from './mechanics.mjs';
 import {itemModeTooltip} from './item-mode-tooltip.mjs';
 
 // Match current hero-specific Mayhem picks to gear by effect. The cards are
@@ -33,19 +36,33 @@ const rules=[
 
 const description=(item,patch)=>itemModeTooltip(item,patch,'hex')?.description||item?.tooltip?.description||'';
 const findCompatibleGear=(rule,items,patch)=>items.filter(({item,record,effect})=>record?.tooltip?.patch===patch&&(rule.items?.includes(Number(item.id))||rule.tags?.some(tag=>record.tags?.includes(tag)))&&rule.item.test(effect));
-const ultimateGear=new Set([3118,6696]);
+const ultimateGear=(data,item)=>requiresUltimate(data.items[item.id]);
 
-export function hexBuildPairings({data,hero,choices,referenceIds,equipment,owned,offered}){
+export function hexBuildPairings({data,hero,choices,referenceIds,equipment,owned=[],offered=[],plan}){
  const picked=new Set(owned),options=new Set(offered),candidates=new Set([...referenceIds,...picked,...options]),hasUltimate=!picked.has(1004);
  const augments=new Map(choices.map(a=>[a.id,a]));
- const builds=equipment.map(route=>({route,items:route.items.map(item=>({item,record:data.items[item.id],effect:description(data.items[item.id],data.patch)}))}));
+ const unified=plan||(owned.length?resolveEquipmentPlan({data,hero,owned}):null);
+ const routes=equipment.map(route=>({...route,items:filterMutuallyExclusiveItems(route.items)}));
+ if(unified?.items.length&&routes.length){
+  const {items}=unified;
+  routes.unshift({...routes[0],items:items.map(i=>({...i,brief:i.reason}))});
+ }
+ const builds=routes.map(route=>({route,items:route.items.map(item=>({item,record:data.items[item.id],effect:description(data.items[item.id],data.patch)}))}));
  const matches=[];
+ for(const a of unified?.ownedAugments||[]){
+  const impact=unified.items.find(item=>item.impact?.ids.includes(a.id));
+  if(!impact)continue;
+  const row={...routes[0],id:hero+'-pairing-'+a.id,title:a.name+' · 装备联动',kind:'build-pairing',basis:unified.reason,patch:data.patch,
+   augments:[{id:a.id,name:a.name,owned:true,core:true,brief:impact.trigger}],
+   items:unified.items.map(i=>({...i,core:!!i.impact?.ids.includes(a.id),brief:i.reason}))};
+  matches.push({row,picked:true,offered:false,required:true,index:-1,popularity:0});
+ }
  for(const rule of rules){
   if(rule.needsUltimate&&!hasUltimate)continue;
   const cores=rule.cores.filter(id=>candidates.has(id)&&(!options.size||picked.has(id)||options.has(id))&&rule.augment.test(augments.get(id)?.description||''));
   cores.sort((a,b)=>Number(picked.has(b))-Number(picked.has(a))||Number(options.has(b))-Number(options.has(a))||referenceIds.indexOf(a)-referenceIds.indexOf(b));
   if(!cores.length)continue;
-  const compatible=items=>findCompatibleGear(rule,items,data.patch).filter(({item})=>hasUltimate||!ultimateGear.has(Number(item.id)));
+  const compatible=items=>findCompatibleGear(rule,items,data.patch).filter(({item})=>hasUltimate||!ultimateGear(data,item));
   const index=builds.findIndex(build=>compatible(build.items).length);
   if(index<0)continue;
   const {route,items}=builds[index],required=rule.required===true,coreIds=new Set(compatible(items).slice(0,2).map(({item})=>item.id));
@@ -56,7 +73,7 @@ export function hexBuildPairings({data,hero,choices,referenceIds,equipment,owned
     if(!a||id!==core&&dependency&&!findCompatibleGear(dependency,items,data.patch).length)return [];
     return [{id,name:a.name,owned:picked.has(id),offered:options.has(id),core:id===core,brief:a.description.replace(/\s+/g,' ').trim().slice(0,86)}];
    }).slice(0,7),
-   items:route.items.filter(item=>hasUltimate||!ultimateGear.has(Number(item.id))).map(item=>coreIds.has(item.id)?{...item,core:true,...(required?{required:true}:{})}:item)};
+   items:route.items.filter(item=>hasUltimate||!ultimateGear(data,item)).map(item=>coreIds.has(item.id)?{...item,core:true,...(required?{required:true}:{})}:item)};
   matches.push({row,picked:picked.has(core),offered:options.has(core),required,index,popularity:referenceIds.indexOf(core)});
  }
  return matches.sort((a,b)=>Number(b.picked)-Number(a.picked)||Number(b.offered)-Number(a.offered)||Number(b.required)-Number(a.required)||a.index-b.index||a.popularity-b.popularity)

@@ -39,13 +39,16 @@ test('archived reviews, saved recipe fields and room strategy never renew curren
  const changed={...data,communityHexRoutes:archivedRoutes},before=JSON.stringify(changed);assert.notEqual(archivedRoutes.patch,data.patch);
  for(const champion of data.champions){
   assert.deepEqual(hexPlayerRoutes({data:changed,hero:champion.id,owned:[1004,1048],options:[1058]}),[]);
-  assert.deepEqual(hexItemSynergies({data:changed,hero:champion.id,owned:[1318],preparedItems:[3157],inventoryKnown:true,inventory:[{id:3157,count:1}]}),[]);
-  assert.deepEqual(hexItemConversions({data:changed,hero:champion.id,owned:[1205],preparedItems:[1036]}),[]);
+  // Individually verified current descriptions stay independent of archived routes.
+  const active={hero:champion.id,owned:[1318],preparedItems:[3157],inventoryKnown:true,inventory:[{id:3157,count:1}]};
+  assert.deepEqual(hexItemSynergies({data:changed,...active}),hexItemSynergies({data,...active}));
+  const conversion={hero:champion.id,owned:[1205],preparedItems:[1036]};
+  assert.deepEqual(hexItemConversions({data:changed,...conversion}),hexItemConversions({data,...conversion}));
  }
  const selection={id:hero.id,role:'top',mode:'hex',comboId:'archived-recipe',loadoutId:'archived-loadout',coreIndex:0,augmentIds:[1058],ownedAugmentIds:[1205]},saved=structuredClone(selection);
  const model=createGuideModel(changed,selectGuide(null,selection));
  assert.equal(model.hexMicroRoutes.filter(route=>route.kind==='reference').length,3);
- assert(model.hexMicroRoutes.every(route=>route.sourceOnly&&['reference','build-pairing'].includes(route.kind)&&!route.communitySource));assert.deepEqual(selection,saved);
+ assert(model.hexMicroRoutes.every(route=>!route.communitySource&&(route.kind==='item-synergy'?route.patch===data.patch&&route.conversion&&route.augments[0].id===1205:route.sourceOnly&&['reference','build-pairing'].includes(route.kind))));assert.deepEqual(selection,saved);
  assert.equal(captureRoomStrategy([{role:'top',champion:hero.id}],changed,null,'hex'),null);assert.equal(JSON.stringify(changed),before);
 });
 
