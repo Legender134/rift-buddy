@@ -268,6 +268,7 @@ async function boot(){
   prepare:(value,current,{historicalRift=false}={})=>{const staged=catalogStore.prepareCommunity(value?.catalog||null,value?.patch,current,{signedReceipt:true,historicalRift});return ()=>{staged.commit();current.catalog=staged.catalog;current.catalogInfo=staged.info;current.communityHexRoutes=value?.hexRoutes||null;communityChanged=true;};},onChange:publishCommunity});
  publishCommunity(communityFeed.summary());
  const {createHexRankingsCache}=await import('../services/hex-rankings-feed.mjs');
+ const {createHexStatisticsFeedSync}=await import('../services/hex-statistics-feed.mjs');
  const {createHexItemsFeedSync}=await import('../services/hex-items-feed.mjs');
  const {createCommunityRadarFeedSync}=await import('../services/community-radar-feed.mjs');
  const {createPairsFeedSync}=await import('../services/pairs-feed.mjs');
@@ -275,7 +276,7 @@ async function boot(){
  const {createExtraBuildsFeedSync}=await import('../services/extra-builds-feed.mjs');
  const optionalFeeds=createOptionalFeedCoordinator({
   dataRoot:path.join(storeRoot,'data'),getData:()=>data,canActivate:canActivateOptionalFeed,publishData,onCommit:()=>{optionalFeedRevision++;},onExtraBuildsUpdate:refreshCatalogAvailability,
-  factories:{createHexRankingsCache,createHexItemsFeedSync,createCommunityRadarFeedSync,createPairsFeedSync,createAbilitiesFeedSync,createExtraBuildsFeedSync},
+  factories:{createHexRankingsCache,createHexItemsFeedSync,createHexStatisticsFeedSync,createCommunityRadarFeedSync,createPairsFeedSync,createAbilitiesFeedSync,createExtraBuildsFeedSync},
   generation,legacyFeed,communityFeed,
  });
  const {dataFeed}=optionalFeeds;
@@ -1621,7 +1622,7 @@ async function boot(){
  statusTimer=setInterval(()=>{if(state.preferences.autoSync!==false)status().catch(()=>{});else lcuEvents.disconnect();},1000);
  liveTimer=setInterval(()=>{if(state.preferences.autoLive===false&&latestLive){latestLive=null;guide.publish();}else pollLive().catch(()=>{});},3000);
  if(state.preferences.autoSync!==false)status().catch(()=>{});
- const checkStatistics=()=>{if(state.preferences.autoCheck!==false&&!quitting)dataFeed.check().then(info=>{if(state.preferences.autoSync===false&&!feedObservation.signed()&&(info?.phase==='pending'||communityFeed.summary().phase==='pending'))return feedObservation.recheckSigned().then(ok=>ok?dataFeed.activate():false);}).catch(()=>{});};
+ const checkStatistics=()=>{if(state.preferences.autoCheck!==false&&!quitting)dataFeed.check().then(info=>{if(state.preferences.autoSync===false&&!feedObservation.signed()&&(info?.phase==='pending'||communityFeed.summary().phase==='pending'||optionalFeeds.hasPending()))return feedObservation.recheckSigned().then(ok=>ok?dataFeed.activate():false);}).catch(()=>{});};
  dataFeedStartup=setTimeout(checkStatistics,10000);dataFeedTimer=setInterval(checkStatistics,60000);
  diagnostic(`guide-hotkey-registered ${guideHotkeyAvailable}`);
  try{const {observeWindows}=await import('../services/window-observer.mjs');const observer=await observeWindows({root,onSnapshot:value=>{

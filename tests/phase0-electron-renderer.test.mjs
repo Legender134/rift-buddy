@@ -232,9 +232,9 @@ test('fresh Hex scanner context reaches OCR while guide projection is waiting on
   await Promise.all([projection, liveUpdate]);
 });
 
-test('all six optional main feeds share the idle gate and flush after primary activation', async () => {
+test('all seven optional main feeds share the idle gate and flush after primary activation', async () => {
   const {createOptionalFeedCoordinator} = require('../electron/kernel/optional-feeds.cjs');
-  const factoryNames = ['createHexRankingsCache', 'createHexItemsFeedSync', 'createCommunityRadarFeedSync',
+  const factoryNames = ['createHexRankingsCache', 'createHexItemsFeedSync', 'createHexStatisticsFeedSync', 'createCommunityRadarFeedSync',
     'createPairsFeedSync', 'createAbilitiesFeedSync', 'createExtraBuildsFeedSync'];
   const gates = [], events = [];
   const primary = Promise.withResolvers();
@@ -254,13 +254,13 @@ test('all six optional main feeds share the idle gate and flush after primary ac
     legacyFeed: {activate: () => events.push('legacy')},
     communityFeed: {activate: () => events.push('community')},
   });
-  assert.equal(gates.length, 6);
-  assert.ok(gates.every(gate => gate === canActivateOptionalFeed));
+  assert.equal(gates.length, 7);
+  assert.ok(gates.every(gate => !gate()));
   assert.equal(canActivateOptionalFeed(), false);
   state.feedIdle = true;
   for (const busy of ['updating', 'applyingRunes', 'importingItemSet', 'mutating']) {
     state[busy] = true;
-    assert.equal(canActivateOptionalFeed(), false, busy);
+    assert.ok(gates.every(gate => !gate()), busy);
     state[busy] = false;
   }
   const activation = dataFeed.activate();

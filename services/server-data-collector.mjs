@@ -11,8 +11,8 @@ import {BUILD_REGIONS,BUILD_TIERS,DEFAULT_BUILD_SOURCE,buildSourceKey,sameBuildS
 import {validReference,validHexReference,compareBuildPatches} from '../src/core/builds.mjs';
 import {rankingKey,validRankingReference} from '../src/core/rankings.mjs';
 import {defaultBuildJobs} from '../src/core/default-build-jobs.mjs';
-import {createGenerationRecipe,createGenerationCoverage,validateGenerationCoverage,GENERATION_COVERAGE_KEYS} from './data-generation.mjs';
-import {fetchHexPoolIndex,fetchHexPoolEvidence,fetchHexPoolBundle} from './hex-pool-sources.mjs';
+import {generationHexCoverage,hexObservations,createGenerationRecipe,createGenerationCoverage,validateGenerationCoverage,GENERATION_COVERAGE_KEYS} from './data-generation.mjs';
+import {fetchHexPoolIndex,fetchHexPoolBundle} from './hex-pool-sources.mjs';
 import {validHexPoolRecord,validHexAugmentStats,mergeHexPoolEvidence} from '../src/core/hex-pool-evidence.mjs';
 import {fetchPatchNotes,loadPatchNotes} from './patch-notes.mjs';
 import {preferredPatchNotes,validPatchNotes} from '../src/core/patch-notes.mjs';
@@ -139,6 +139,8 @@ export async function collectServerData({root,seedRoot,clock=()=>new Date().toIS
  if(maxChampions!==null)builds.skipped+=Math.max(0,totalJobs-jobs.length);
  bundle.builds.entries=pruneServerBuilds(bundle.builds.entries,game,{currentOnly:builds.failed===0&&builds.skipped===0&&maxChampions===null});
  finish(builds);await checkpoint();
+ const hexFile=bundle['hex-builds'];
+ const observations=previous.game.patch===game.patch?{...hexObservations(previous['hex-builds'],previous.game)}:{};
  const hex=begin('hex-builds',game.champions.length);await checkpoint();
  for(const champion of champions){
   hex.checked++;
@@ -147,8 +149,12 @@ export async function collectServerData({root,seedRoot,clock=()=>new Date().toIS
    if(ref.patch!==game.patch||!validHexReference(ref,champion,game))throw Error('海克斯资料版本或英雄不匹配');
    const old=bundle['hex-builds'].entries[champion.id];
    if(old&&compareBuildPatches(ref.patch,old.patch)<0)throw Error('拒绝海克斯资料版本回退');
-   const next=mergeHexPoolEvidence(ref,old);if(!contentEqual(next,old)){bundle['hex-builds'].entries[champion.id]=next;hex.changed++;}
-  }catch(error){if(fail(hex,champion.id,error,{dataset:'hex-builds'})){hex.skipped=champions.length-hex.checked;break;}}
+   const next=mergeHexPoolEvidence(ref,old||observations[champion.id]);
+   delete observations[champion.id];
+   if(!contentEqual(next,old)){bundle['hex-builds'].entries[champion.id]=next;hex.changed++;}
+  }catch(error){
+   if(error.code==='HEX_NO_CORE')hex.noCore=(hex.noCore||0)+1;
+   if(fail(hex,champion.id,error,{dataset:'hex-builds'})){hex.skipped=champions.length-hex.checked;break;}}
   if(hex.checked%25===0)await checkpoint();
  }
  if(maxChampions!==null)hex.skipped+=Math.max(0,game.champions.length-champions.length);
@@ -169,19 +175,25 @@ export async function collectServerData({root,seedRoot,clock=()=>new Date().toIS
    for(const champion of champions){
     pools.checked++;try{
      const ref=bundle['hex-builds'].entries[champion.id],slug=index.get(champion.key);
-     if(ref?.patch!==game.patch||!slug)throw Error('缺少同版本英雄来源，保留已有记录');
+     if(!slug)throw Error('缺少同版本英雄来源，保留已有记录');
      let other;
      if(providers.hexPool){
       const evidence=await providers.hexPool(champion,{patch:game.patch,slug,fetcher:network.fetcher});
       if(!validHexPoolRecord(evidence,champion.id,game.patch))throw Error('英雄选取记录不匹配');
       other={poolEvidence:evidence};
      }else{
-      const fetched=await fetchHexPoolBundle(champion,{patch:game.patch,slug,fetcher:network.fetcher});
+      const fetched=await (providers.hexPoolBundle||fetchHexPoolBundle)(champion,{patch:game.patch,slug,fetcher:network.fetcher});
       if(!validHexPoolRecord(fetched.poolEvidence,champion.id,game.patch))throw Error('英雄选取记录不匹配');
       other={poolEvidence:fetched.poolEvidence,...(validHexAugmentStats(fetched.augmentStats,champion.id,game.patch)?{augmentStats:fetched.augmentStats}:{})};
       if(fetched.itemStats&&!contentEqual(fetched.itemStats,hexItems[champion.id])){hexItems[champion.id]=fetched.itemStats;hexItemsChanged=true;}
      }
-     const next=mergeHexPoolEvidence(ref,other);if(!contentEqual(next,ref)){bundle['hex-builds'].entries[champion.id]=next;pools.changed++;}
+     const old=ref||observations[champion.id];
+     const next=mergeHexPoolEvidence(ref||{champion:champion.id,patch:game.patch,...old},other);
+     const record=ref?next:{poolEvidence:next.poolEvidence,...(next.augmentStats?{augmentStats:next.augmentStats}:{})};
+     if(!contentEqual(record,old)){
+      (ref?hexFile.entries:observations)[champion.id]=record;
+      pools.changed++;
+     }
     }catch(error){if(fail(pools,champion.id,error)){pools.skipped=champions.length-pools.checked;break;}}
     if(pools.checked%25===0)await checkpoint();
    }
@@ -191,6 +203,9 @@ export async function collectServerData({root,seedRoot,clock=()=>new Date().toIS
   }
   if(maxChampions!==null)pools.skipped+=Math.max(0,game.champions.length-champions.length);finish(pools);await checkpoint();
  }
+ if(Object.keys(observations).length)hexFile.observations=observations;
+ const augmentStats=generationHexCoverage(game,hexFile);
+ hex.augmentStats=augmentStats;
  status.network=network.stats();
  status.version=game.version;status.patch=game.patch;
  const blocked=Object.keys(status.network.blocked||{}).length>0||!!status.interruption;
@@ -207,7 +222,7 @@ export async function collectServerData({root,seedRoot,clock=()=>new Date().toIS
   if(state==='partial'&&!publishableV3&&game.patch!==previous.game.patch)throw Error('新补丁未达到采集覆盖率');
   const generation=publishableV3&&state==='partial'?{recipe:status.generationRecipe,coverage:status.generationCoverage}:undefined;
   const result=await stageServerData(root,bundle,{expectedRelease:current?.pointer.release||null,clock,generation});
-  status.release=result.pointer.release;status.changed=result.changed;status.coverage=counts(result.bundle);
+  status.release=result.pointer.release;status.changed=result.changed;status.coverage={...counts(result.bundle),augmentStats};
   status.state=state;status.publishableV3=publishableV3;
  }catch(error){status.state='failed';status.error=errorText(error);}
  status.checkedAt=clock();await checkpoint();return status;

@@ -133,3 +133,70 @@ test('collector prunes superseded and multi-patch historical builds while retain
  assert.equal(Object.hasOwn(saved,fallbackPrevKey),false);
  assert.equal(Object.values(saved).every(ref=>ref.patch===seed.game.patch),true);
 });
+
+test('missing OP.GG builds retain independent current Mayhem observations through v3 without counting a build',async t=>{
+ const {projectGenerationBundle,generationHexCoverage,attachHexObservations,validateGenerationBundle}=await import('../services/data-generation.mjs');
+ const root=await temporary(t),providers=sources(),{game}=seed;
+ const missing=['Evelynn','Kled','Yorick'];
+ const real=await loadServerSeed(seedRoot);await stageServerData(root,real);
+ const [orphan,withPrior]=[missing[0],game.champions[0].id];
+ const hex=providers.hex;
+ providers.hex=async champion=>{
+  if(missing.includes(champion.id)||champion.id===withPrior)throw Error('no verified build');
+  return hex(champion);
+ };
+ providers.hexPoolIndex=async()=>new Map(game.champions.map(c=>[c.key,c.id.toLowerCase()]));
+ providers.hexPoolBundle=async({id:champion},{patch,slug})=>{
+  const common={champion,patch,source:'Mayhem:Meta',sourceUrl:'https://mayhemmeta.com/champions/'+slug+'?patch='+patch,fetchedAt:'2026-12-25T05:00:00Z'};
+  const row={id:1002,games:42,withheld:false};
+  return {poolEvidence:{...common,kind:'selected-game-counts',rows:[row]},augmentStats:{...common,schema:1,rows:[{...row,rarity:'Gold',winRate:51,pickRate:1,baselineWinRate:49}]}};
+ };
+ const status=await collectServerData({root,seedRoot,network,providers,collectHexPools:true});
+ assert.equal(status.publishableV3,true,status.error);
+ const {bundle}=await loadServerData(root),coverage=status.generationCoverage;
+ assert.equal(bundle['hex-builds'].entries[orphan],undefined);
+ assert.equal(bundle['hex-builds'].observations[orphan].augmentStats.rows[0].games,42);
+ assert.ok(bundle['hex-builds'].entries[withPrior].core.length);
+ assert.equal(coverage.hex.collected,game.champions.length-4);
+ const projected=projectGenerationBundle(bundle,status.generationRecipe,{coverage});
+ validateGenerationBundle(projected,status.generationRecipe,{coverage});
+ const file=projected['hex-builds'],attached=attachHexObservations({...file.entries},file,game);
+ for(const name of [orphan,withPrior]){
+  assert.equal(attached[name].core,undefined);assert.equal(attached[name].observationsOnly,true);
+  assert.equal(attached[name].poolEvidence.rows[0].games,42);
+ }
+ const counts=generationHexCoverage(game,file);
+ assert.equal(counts.heroesWithStats,game.champions.length);assert.equal(counts.positivePairs,game.champions.length);
+ assert.deepEqual(status.coverage.augmentStats,counts);
+ const {createGameDataPreparer}=await import('../services/game-data-prepare.mjs');
+ const {BUNDLED_CATALOG}=await import('../src/core/catalog.mjs');
+ const prepare=await createGameDataPreparer({bundleRoot:seedRoot,localRoot:root,catalogSummary:()=>({catalog:BUNDLED_CATALOG}),
+  images:{imageEntries:()=>[],loadImageOverrides:async()=>({})}});
+ const restored=await prepare(game,{current:{patch:game.patch,hexBuilds:attached},bundle:seed,restore:true});
+ assert.ok(restored.data.hexBuilds[orphan].core.length);
+ assert.equal(restored.data.hexBuilds[orphan].augmentStats.rows[0].games,42);
+ file.observations[orphan].poolEvidence.rows[0].player='forbidden';
+ assert.throws(()=>validateGenerationBundle(projected,status.generationRecipe,{coverage}),/独立统计/);
+});
+
+test('OP.GG accepts alternate row keys and missing optional widgets, never fabricates a core',async()=>{
+ const {parseHexBuildPage,fetchHexBuild}=await import('../services/hex-sources.mjs');
+ const data=seed.game;
+ for(const id of ['Evelynn','Kled','Yorick']){
+  const champion=data.champions.find(c=>c.id===id);
+  const base='https://op.gg/lol/modes/aram-mayhem/'+id.toLowerCase()+'/build';
+  const url=base+'?region=global&tier=all&patch='+data.patch;
+  const page=rows=>{
+   const node={championName:id.toLowerCase(),type:'aram',patch:data.patch,tier:'all',region:'global',rows};
+   return "<link href='"+base+"' rel='canonical'><script>self.__next_f.push([1,"+JSON.stringify('1:'+JSON.stringify(node)+'\n')+'])</script>';
+  };
+  const items=ids=>ids.map(metaId=>({metaType:'item',metaId}));
+  const fixture=page([['$','tr','core-item-1',{children:items([3078,3053,6333])}],['$','tr','boots_1',{children:items([999999])}]]);
+  const result=await fetchHexBuild(champion,data,{fetcher:async(input,options)=>{
+   assert.equal(input,url);assert.equal(options.credentials,'omit');assert.equal(options.redirect,'error');return new Response(fixture);
+  }});
+  assert.deepEqual(result.core[0].items,[3078,3053,6333]);assert.deepEqual(result.boots,[]);assert.deepEqual(result.augmentIds,[]);
+  assert.throws(()=>parseHexBuildPage(page([{metaType:'aram-augment',metaId:1002}]),{champion,data,url}),{code:'HEX_NO_CORE'});
+  assert.throws(()=>parseHexBuildPage(fixture.replace(data.patch,'16.1'),{champion,data,url}),/不匹配/);
+ }
+});

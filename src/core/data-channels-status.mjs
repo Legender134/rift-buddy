@@ -1,3 +1,5 @@
+import {hexAugmentCoverage} from './data-status.mjs';
+import {communityRouteCoverage} from './hex-routes.mjs';
 import {BUILD_REGIONS,BUILD_TIERS} from './build-source.mjs';
 
 const regionLabel=id=>BUILD_REGIONS.find(r=>r.id===id)?.name||id;
@@ -14,6 +16,10 @@ export function formatCommunityRadarSourceCounts(counts){
   .map(([source,label])=>`${label} ${counts[source]}`).join(' · ');
 }
 
+const when=value=>Number.isFinite(Date.parse(value))?new Date(value).toLocaleString('zh-CN',{hour12:false}):'未知';
+const timing=(checked,changed)=>' · 最后检查 '+when(checked)+' · 最后内容变化 '+when(changed);
+const optionalKeys={'hex-rankings':'hexRankings','hex-items':'hexItems','hex-statistics':'hexStatistics','community-radar':'communityRadar',pairs:'pairs',abilities:'abilities','builds-scopes':'extraBuilds'};
+
 export function buildDataChannelsSummary(data){
  if(!data)return [];
  const patch=data.patch||'',version=data.version||'';
@@ -24,14 +30,30 @@ export function buildDataChannelsSummary(data){
  const coreStatus=cov
   ?`v${data.dataFeed.protocol||3} · 榜单 ${cov.rankings.collected}/${cov.rankings.expected} · 出装 ${cov.builds.collected}/${cov.builds.expected} · 海克斯 ${cov.hex.collected}/${cov.hex.expected}`
   :`补丁 ${patch||'—'} · 本地或完整同步`;
- rows.push({id:'core',label:'核心统计包',state:cov?'ok':'ready',detail:coreStatus});
+ const feed=data.dataFeed||{},pending=feed.phase==='pending';
+ const reason=pending?(feed.reason==='manual-base'?' · 待启用，需确认采用服务器资料':' · 待启用，等待回到大厅空闲'):'';
+ rows.push({id:'core',label:'核心统计包',pending,state:pending?'pending':feed.phase==='offline'?'stale':cov?'ok':'ready',
+  detail:coreStatus+timing(feed.serverCheckedAt,feed.updatedAt||data.fetchedAt)+reason});
+
+ const stats=hexAugmentCoverage(data);
+ rows.push({id:'hex-mayhem',label:'海克斯英雄统计',state:stats.usablePairs?stats.heroesWithStats/stats.totalHeroes>=0.97?'ok':'stale':'pending',
+  detail:'Mayhem:Meta · '+stats.heroesWithStats+'/'+stats.totalHeroes+' 位英雄 · 强化正样本配对 '+stats.positivePairs+' · 可用 '+stats.usablePairs+
+   ' · 最后内容变化 '+when(stats.changedAt)});
+ const cn=data.hexStatistics?.patch===patch&&data.hexStatistics.rules==='normal'?data.hexStatistics:null;
+ rows.push({id:'hex-statistics',label:'国服海克斯统计',state:cn?.coverage?.positivePairs?Date.now()-Date.parse(cn.checkedAt)>36*3600000?'stale':'ok':'pending',
+  detail:cn?.coverage?'AramHex · '+patch+' 第 '+cn.sequence+' 期 · '+cn.coverage.heroesWithStats+'/'+cn.coverage.totalHeroes+' 位英雄 · 强化正样本配对 '+cn.coverage.positivePairs+
+   ' · 样本窗口 '+when(cn.windowStart)+' 至 '+when(cn.windowEnd)+'（不含） · '+cn.measure+' · '+cn.attribution+' · '+cn.sourceUrl+' · '+cn.licenseUrl+timing(cn.checkedAt,cn.publishedAt):'AramHex · 等待当版常规规则结算持有统计'});
+ const routes=communityRouteCoverage(data);
+ rows.push({id:'hex-community',label:'人工社区路线',state:routes.active?'ready':'stale',
+  detail:'生效 '+routes.active+'/'+routes.total+' · '+routes.patch+' 人工复核 '+routes.reviewedAt+
+   (routes.patch!==patch?' · '+patch+(routes.active?' 仅继承机制指纹一致的路线':' 等待复核'):'')});
 
  // 2. Hex Global Rankings
  const hr=data.hexRankings?.patch===patch?data.hexRankings:null;
  rows.push({
   id:'hex-rankings',label:'海克斯全局榜',
   state:hr?'ok':'pending',
-  detail:hr?`${data.hexRankingsSource==='signed'?'签名同步':'本地汇总'} · ${hr.patch} · ${hr.coverage.heroesWithStats}/${hr.coverage.totalHeroes} 位英雄`:'待当前补丁统计同步',
+  detail:hr?`${data.hexRankingsSource==='signed'?'签名同步':'本地汇总'} · ${hr.patch} · ${hr.coverage.heroesWithStats}/${hr.coverage.totalHeroes} 位英雄 · ${data.hexRankingsSource==='signed'?'发布':'统计内容变化'} ${when(hr.publishedAt)}`:'待当前补丁统计同步',
  });
 
  // 3. Hex Mayhem:Meta Item Build Stats
@@ -88,5 +110,10 @@ export function buildDataChannelsSummary(data){
   detail:synced?[radar.patch,`${radar.plays.length} 条套路`,sourceCounts].filter(Boolean).join(' · '):'等待服务端同步（本地可看数据组合）',
  });
 
+ for(const row of rows){
+  const phase=data.optionalFeedStatus?.[optionalKeys[row.id]];
+  if(phase==='pending'){row.pending=true;row.state='pending';row.detail+=' · 已校验待启用，等待大厅空闲及写入结束';}
+  if(phase==='offline'){row.state='stale';row.detail+=' · 检查失败，保留本地资料';}
+ }
  return rows;
 }

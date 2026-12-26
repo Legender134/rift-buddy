@@ -1,6 +1,7 @@
 const OPTIONAL_FEED_SPECS = Object.freeze([
   {key: 'hexRankings', factory: 'createHexRankingsCache', publishKeys: ['hexRankings', 'hexRankingsSource']},
   {key: 'hexItems', factory: 'createHexItemsFeedSync', publishKeys: ['hexItemStats']},
+  {key: 'hexStatistics', factory: 'createHexStatisticsFeedSync', publishKeys: ['hexStatistics']},
   {key: 'communityRadar', factory: 'createCommunityRadarFeedSync', publishKeys: ['communityRadar']},
   {key: 'pairs', factory: 'createPairsFeedSync', publishKeys: ['pairStatistics']},
   {key: 'abilities', factory: 'createAbilitiesFeedSync', publishKeys: ['abilityReference']},
@@ -22,11 +23,26 @@ function createOptionalFeedCoordinator({
   const feeds = {};
   for (const spec of OPTIONAL_FEED_SPECS) {
     const create = factories[spec.factory];
-    feeds[spec.key] = create({
+    // Older syncs keep their candidate private. They consult the gate only
+    // for a verified candidate, including the final pre-promotion refresh.
+    let deferredFor = null;
+    const observe = allowed => {
+      deferredFor = allowed ? null : getData();
+      return allowed;
+    };
+    const gate = () => observe(canActivate());
+    if (canActivate.capture) gate.capture = () => {
+      const permit = canActivate.capture();
+      const wrapped = () => observe(permit());
+      if (permit.refresh) wrapped.refresh = async () => observe(await permit.refresh());
+      return wrapped;
+    };
+    const feed = create({
       root: dataRoot,
       getData,
-      canActivate,
+      canActivate: gate,
       onUpdate: () => {
+        deferredFor = null;
         onCommit();
         if (spec.key === 'extraBuilds' && typeof onExtraBuildsUpdate === 'function') {
           onExtraBuildsUpdate();
@@ -36,6 +52,23 @@ function createOptionalFeedCoordinator({
         publishData(spec.publishKeys);
       },
     });
+    const hasPending = () => feed.hasPending?.() ?? (feed.summary?.().phase === 'pending' || deferredFor === getData());
+    const run = async (method, options) => {
+      const data = getData();
+      deferredFor = null;
+      try {
+        return await feed[method]?.(options);
+      } finally {
+        if (data === getData()) {
+          const phase = hasPending() ? 'pending' : feed.summary?.().phase === 'offline' ? 'offline' : null;
+          if ((data.optionalFeedStatus?.[spec.key] ?? null) !== phase) {
+            data.optionalFeedStatus = {...data.optionalFeedStatus, [spec.key]: phase};
+            publishData(['optionalFeedStatus']);
+          }
+        }
+      }
+    };
+    feeds[spec.key] = {...feed, hasPending, check: options => run('check', options), flushPending: () => run('flushPending')};
   }
   const optionalList = OPTIONAL_FEED_SPECS.map(spec => feeds[spec.key]);
 
@@ -46,7 +79,9 @@ function createOptionalFeedCoordinator({
       : info;
   };
 
+  const hasPending = () => optionalList.some(feed => feed.hasPending());
   const dataFeed = {
+    hasPending,
     summary: () => (!generation.hasAccepted() && ['idle', 'offline'].includes(generation.summary().phase)
       ? legacyFeed?.summary() || generation.summary()
       : generation.summary()),
@@ -70,7 +105,7 @@ function createOptionalFeedCoordinator({
     for (const feed of optionalList) feed.check({force: true}).catch(() => null);
   };
 
-  return {feeds, dataFeed, forceCheckOptional, canActivateOptionalFeed: canActivate};
+  return {feeds, dataFeed, hasPending, forceCheckOptional, canActivateOptionalFeed: canActivate};
 }
 
 module.exports = {OPTIONAL_FEED_SPECS, createOptionalFeedCoordinator};

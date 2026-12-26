@@ -147,9 +147,9 @@ test('adds the community radar as the fourth Hex tab',()=>{
  assert.match(html,/data-tab="radar" aria-pressed="true">社区套路/u);
 });
 
-test('shows radar sync status as the seventh data channel',()=>{
+test('shows radar sync status alongside hex health channels',()=>{
  const current=buildDataChannelsSummary(syncedData);
- assert.equal(current.length,7);
+ assert.equal(current.length,10);
  assert.deepEqual(current.at(-1),{
   id:'community-radar',label:'社区套路雷达',state:'ok',
   detail:'16.23 · 4 条套路 · B站 1 · YouTube 1 · 数据组合 1 · 抖音 1',

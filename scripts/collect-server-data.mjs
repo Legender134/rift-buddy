@@ -8,13 +8,15 @@ import {loadServerData} from '../services/server-data-store.mjs';
 import {publishNationalFeed} from '../services/national-feed-publish.mjs';
 import {publishHexRankingsFeed} from '../services/hex-rankings-publish.mjs';
 import {publishHexItemsFeed} from '../services/hex-items-publish.mjs';
+import {collectServerHexStatistics} from './collect-server-hex-statistics.mjs';
 import {writeServerDataHealth} from '../services/server-data-health.mjs';
 
-const {values}=parseArgs({options:{root:{type:'string'},seed:{type:'string'},'max-champions':{type:'string'},'public-root':{type:'string'},key:{type:'string'},'key-id':{type:'string',default:'data-20261014'},'legacy-only':{type:'boolean'},'national-rankings':{type:'boolean'}}});
+const {values}=parseArgs({options:{root:{type:'string'},seed:{type:'string'},'max-champions':{type:'string'},'public-root':{type:'string'},key:{type:'string'},'key-id':{type:'string',default:'data-20261014'},'legacy-only':{type:'boolean'},'national-rankings':{type:'boolean'},'hex-statistics':{type:'boolean'}}});
 if(!values.root||!values.seed)throw Error('用法：node scripts/collect-server-data.mjs --root <候选保存目录> --seed <基线资料目录>');
 const root=path.resolve(values.root),seedRoot=path.resolve(values.seed),maxChampions=values['max-champions']===undefined?null:Number(values['max-champions']);
 if(root===seedRoot||root.startsWith(seedRoot+path.sep)||seedRoot.startsWith(root+path.sep))throw Error('候选目录与基线目录不能重叠');
 if(!!values['public-root']!==!!values.key)throw Error('签名发布需同时指定 --public-root 与 --key');
+if(values['hex-statistics']&&(!values.key||maxChampions!==null))throw Error('国服海克斯统计需启用签名发布且不能限制英雄数');
 const keyId=values['key-id'];
 if(!Object.hasOwn(DATA_FEED_KEYS,keyId))throw Error('未知的资料签名密钥标识');
 if(values.key)await readServerDataSigningKey(values.key,DATA_FEED_KEYS[keyId]);
@@ -36,7 +38,7 @@ try{
   try{
    const current=await loadServerData(root);
    if(current){
-    const hexRankings=await publishHexRankingsFeed({data:current.bundle.game,hexBuilds:current.bundle['hex-builds'].entries,publicRoot:values['public-root'],keyFile:values.key,keyId});
+    const hexRankings=await publishHexRankingsFeed({data:current.bundle.game,hexBuilds:{...current.bundle['hex-builds'].entries,...current.bundle['hex-builds'].observations},publicRoot:values['public-root'],keyFile:values.key,keyId});
     console.log(JSON.stringify({hexRankings}));
     try{
      const hexItemsFile=JSON.parse(await fs.readFile(path.join(root,'hex-items.json'),'utf8'));
@@ -47,6 +49,10 @@ try{
     }catch(error){if(error?.code!=='ENOENT')(console.error||console.log)(JSON.stringify({hexItemsError:String(error?.message||error).slice(0,240)}));}
    }
   }catch(error){(console.error||console.log)(JSON.stringify({hexRankingsError:String(error?.message||error).slice(0,240)}));}
+ }
+ if(values['hex-statistics']){
+  try{console.log(JSON.stringify({hexStatistics:await collectServerHexStatistics({root,publicRoot:values['public-root'],keyFile:values.key,keyId})}));}
+  catch{console.error('国服海克斯统计更新未完成');if(!process.exitCode)process.exitCode=2;}
  }
  if(values['national-rankings']&&values['public-root']&&maxChampions===null){
  try{const current=await loadServerData(root);if(!current)throw Error('缺少已验证基础资料');const national=await publishNationalFeed({data:current.bundle.game,publicRoot:values['public-root'],keyFile:values.key,keyId});console.log(JSON.stringify({nationalRankings:national}));}
