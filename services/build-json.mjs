@@ -65,8 +65,8 @@ export function parseBuildJSON(raw,{champion,role,data,url,buildSource=DEFAULT_B
   rankedStatistics:adaptRankedStatistics(source,BUILD_POSITIONS[role]),
   matchups:adaptMatchups(source.counters??source.summary.positions.find(p=>p.name?.toLowerCase()===BUILD_POSITIONS[role])?.counters,data.champions,champion.id)};
 }
-export async function readPublicJSON(url,{fetcher=fetch,timeout=20000,limit=3_000_000}={}){
- const response=await fetcher(url,{signal:AbortSignal.timeout(timeout),redirect:'error',headers:{Accept:'application/json'}});
+export async function readPublicJSON(url,{fetcher=fetch,timeout=20000,limit=3_000_000,signal}={}){
+ const response=await fetcher(url,{signal:signal??AbortSignal.timeout(timeout),redirect:'error',headers:{Accept:'application/json'}});
  if(!response.ok)throw Object.assign(Error('版本出装来源暂时不可用'),{status:response.status});
  if(Number(response.headers.get('content-length'))>limit)throw Error('出装来源响应过大');
  let bytes=0;const chunks=[];

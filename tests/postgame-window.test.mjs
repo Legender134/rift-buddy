@@ -147,7 +147,11 @@ test('postgame-window manages window lifecycle and registers guarded IPC handler
     return originalSend.call(createdWindow.webContents, channel, payload);
   };
   const closeHandler = ipcHandlers.get('postgame-close');
-  closeHandler(mockSenderEvent);
+  const {owner} = bootstrapHandler(mockSenderEvent, true);
+  assert.equal(closeHandler(mockSenderEvent), false);
+  assert.equal(ipcHandlers.get('postgame-reset')(mockSenderEvent), false);
+  assert.equal(manager.isVisible(), true);
+  assert.equal(closeHandler(mockSenderEvent, owner), true);
   assert.equal(manager.isVisible(), false);
   assert.ok(sentChannels.includes('postgame-reset'));
 

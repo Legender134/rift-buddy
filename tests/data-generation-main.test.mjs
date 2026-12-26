@@ -99,6 +99,8 @@ async function mainFixture(t,{old=seed.game,accepted=null,guide=null,manual=null
   createCommunityRadarFeedSync:options=>createCommunityRadarFeedSync({...options,keys,clock:()=>new Date(now).toISOString(),fetcher:radarFetch}),
   sharedDataFields:new Map(),dataRevision:0,publishData:(fields,replace=false)=>{context.dataRevision++;publications.push({fields:[...fields],replace});},publishWindows(){},guard:(name,fn)=>handlers.set(name,fn),saveCurrentState:async()=>dataService.atomicJSON(stateFile,context.state)});
  context.createFeedObservation=options=>createFeedObservation({...options,clock:observationClock});
+ context.helper.statusWithTransport=async()=>({client:context.latestClient,transport:{}});
+ context.helper.transportCurrent=()=>true;
  const main=await vm.runInContext('(async()=>{'+bootSource+'\n'+adoptionSource+'\n'+catalogSource+'\n'+automaticSource+'\n'+manualSource+'\nreturn {generation,dataFeed,communityFeed,catalogStore,automatic:checkStatistics,feedObservation,heroWriterTasks,observe:client=>{latestClient=client;feedObservation.observe(client,feedObservationEpoch);return dataFeed.activate();}};})()',context);
  return {root,cacheRoot,bundleRoot,stateFile,stateBytes,main,context,publications,handlers,traffic,serve:value=>{served=value;online=true;},community:value=>{communitySource=value;},radar:value=>{radarSource=value;},manual:value=>{manualSnapshot=value;},offline:()=>online=false,images:hook=>imageHook=hook,legacy:hook=>legacyHook=hook};
 }

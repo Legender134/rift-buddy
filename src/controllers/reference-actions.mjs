@@ -168,8 +168,9 @@ export function createReferenceActionHandler(ctx) {
       const input = nationalRequest({kind: 'build', tier: s.nationalTier, champion: id, role}, s.data);
       s.nationalDetail = {input, generation: ctx.dataState.baseGeneration()};
       overlay.innerHTML = '<div data-national-detail></div>';
-      ctx.repaintNationalDetail();
-      await ctx.nationalState().refresh(input);
+      const request = ctx.nationalState().refresh(input);
+      ctx.queueNationalPaint(input);
+      await request;
       return true;
     }
     if (action === 'ranking-hero') {
@@ -189,6 +190,12 @@ export function createReferenceActionHandler(ctx) {
     return false;
   }
 
+  function requestNationalBoard() {
+    const input = ctx.nationalRankInput();
+    ctx.nationalState().refresh(input).catch(error => ctx.toast(error.message, true));
+    ctx.queueNationalPaint(input);
+  }
+
   function handleRankingChange(event) {
     const s = ctx.state;
     if (event.target.id === 'patch-version') {
@@ -204,16 +211,15 @@ export function createReferenceActionHandler(ctx) {
       s.rankingProvider = event.target.value === 'tencent101' ? 'tencent101' : 'opgg';
       if (s.rankingProvider === 'tencent101' && s.rankingSort === 'samples') s.rankingSort = 'rank';
       ctx.resetCompanionRankingScroll();
-      ctx.render();
-      if (s.rankingProvider === 'tencent101') ctx.nationalState().refresh(ctx.nationalRankInput());
+      if (s.rankingProvider === 'tencent101') requestNationalBoard();
+      else ctx.render();
       return true;
     }
     if (field === 'national-tier') {
       if (!NATIONAL_TIERS.some(t => t.id === event.target.value)) return true;
       s.nationalTier = event.target.value;
       ctx.resetCompanionRankingScroll();
-      ctx.render();
-      ctx.nationalState().refresh(ctx.nationalRankInput());
+      requestNationalBoard();
       return true;
     }
     if (field === 'sort') {
@@ -264,14 +270,7 @@ export function createReferenceActionHandler(ctx) {
     }
     if (event.target.id === 'ranking-search') {
       s.rankingQuery = event.target.value;
-      const start = event.target.selectionStart;
-      const end = event.target.selectionEnd;
-      ctx.render();
-      const input = doc().getElementById('ranking-search');
-      input?.focus({preventScroll: true});
-      try {
-        input?.setSelectionRange(start, end);
-      } catch {}
+      if (!event.isComposing) ctx.scheduleRankingSearch(event.target);
       return true;
     }
     return false;

@@ -1,14 +1,42 @@
+// The record revision changes as other cards are added. It is deliberately
+// absent from the key so an update within the same round keeps the draft.
+export function hexInputKey(input){
+ const round=input.closest('[data-hex-context]')?.dataset.hexContext;
+ return JSON.stringify([round,input.dataset.hexHero,input.dataset.hexSurface]);
+}
+const replacingInputs=new WeakSet();
+export const replacingHexInput=input=>replacingInputs.has(input);
+export function preserveHexInput(root){
+ const input=root.querySelector('[data-hex-option-input]');
+ if(!input)return ()=>{};
+ const key=hexInputKey(input),value=input.value,focused=root.ownerDocument.activeElement===input;
+ const start=input.selectionStart,end=input.selectionEnd,direction=input.selectionDirection;
+ replacingInputs.add(input);
+ return ()=>{
+  replacingInputs.delete(input);
+  const next=root.querySelector('[data-hex-option-input]');
+  if(!next||next.disabled||key!==hexInputKey(next))return;
+  next.value=value;
+  if(focused){
+   next.focus({preventScroll:true});
+   next.setSelectionRange(start,end,direction);
+  }
+ };
+}
+
 // Keep the reading position and keyboard target when a configuration changes.
 export function preserveOverlay(root){
- const scroll=(root.querySelector('.plan-drawer .drawer-content')||root.querySelector('.drawer'))?.scrollTop||0,active=document.activeElement;
+ const restoreHex=preserveHexInput(root);
+ const scroll=(root.querySelector('.national-reference')||root.querySelector('.plan-drawer .drawer-content')||root.querySelector('.drawer'))?.scrollTop||0,active=document.activeElement;
  const expanded=[...root.querySelectorAll('details')].map((d,i)=>({i,label:d.querySelector(':scope > summary')?.textContent,open:d.open}));
  const focused=root.contains(active)?{id:active.id,tag:active.tagName,data:{...active.dataset}}:null;
  return ()=>{
   for(const [i,d] of [...root.querySelectorAll('details')].entries())if(expanded[i]?.label===d.querySelector(':scope > summary')?.textContent)d.open=expanded[i].open;
-  const drawer=root.querySelector('.plan-drawer .drawer-content')||root.querySelector('.drawer');if(drawer)drawer.scrollTop=scroll;
+  const drawer=root.querySelector('.national-reference')||root.querySelector('.plan-drawer .drawer-content')||root.querySelector('.drawer');if(drawer)drawer.scrollTop=scroll;
   const controls=[...root.querySelectorAll('button,input,select,a')];
   const target=focused?.id?controls.find(el=>el.id===focused.id):focused?.data.action?controls.find(el=>el.tagName===focused.tag&&Object.entries(focused.data).every(([key,value])=>el.dataset[key]===value)):null;
   (target||controls[0])?.focus({preventScroll:true});
+  restoreHex();
  };
 }
 

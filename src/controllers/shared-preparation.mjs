@@ -13,15 +13,17 @@ import {
 } from '../preparation-receipts.mjs';
 
 export function createSharedPreparationController(deps) {
+  let initialized = false;
   async function restorePreparationSnapshot(snapshot) {
-    if (!snapshot || snapshot.revision < deps.getRevision()) return;
+    if (!snapshot || snapshot.revision < deps.getRevision() ||
+      (initialized && snapshot.revision === deps.getRevision())) return false;
     deps.clientPreparationStatuses.clear();
     deps.itemSetStatuses.clear();
     deps.runeAppliedKeys.clear(true);
     deps.setRevision(0);
     deps.setPositionClaim(null);
     for (const event of snapshot.events || []) {
-      await acceptSharedPreparation(event, false);
+      await acceptSharedPreparation(event, false, true);
     }
     deps.setRevision(Math.max(deps.getRevision(), snapshot.revision || 0));
     if (!deps.getPositionClaim()) {
@@ -30,10 +32,13 @@ export function createSharedPreparationController(deps) {
     if (deps.getPositionClaim()) {
       deps.enterRecommendationComparison();
     }
+    initialized = true;
     deps.render();
+    if (deps.getBuildView()) deps.renderBuild();
+    return true;
   }
 
-  async function acceptSharedPreparation(event, fresh = true) {
+  async function acceptSharedPreparation(event, fresh = true, replaying = false) {
     if (!event || (event.revision && event.revision <= deps.getRevision())) return;
     deps.setRevision(Math.max(deps.getRevision(), event.revision || 0));
     if (event.kind === 'invalidate') {
@@ -51,7 +56,7 @@ export function createSharedPreparationController(deps) {
       if (event.reset || event.affects?.includes('runes')) {
         deps.runeAppliedKeys.clear(!!event.reset);
       }
-      deps.render();
+      if (!replaying) deps.render();
       return;
     }
     if (event.current === false) return;
@@ -85,8 +90,10 @@ export function createSharedPreparationController(deps) {
       if (claimOnly && activeRoleClaim(deps.getPositionClaim(), client)) {
         deps.resetTaskSelectionForClaim();
       }
-      deps.render();
-      deps.queueCompanionRecommendation();
+      if (!replaying) {
+        deps.render();
+        deps.queueCompanionRecommendation();
+      }
       return;
     }
     const page = event.kind === 'selection' ? event.value?.page : event.page;
@@ -151,8 +158,10 @@ export function createSharedPreparationController(deps) {
         deps.runeAppliedKeys.confirm(deps.runeAppliedKeys.begin(runeApplicationKey(id, event.value.role, page)));
       }
     }
-    deps.render();
-    if (deps.getBuildView()) deps.renderBuild();
+    if (!replaying) {
+      deps.render();
+      if (deps.getBuildView()) deps.renderBuild();
+    }
   }
 
   return {restorePreparationSnapshot, acceptSharedPreparation};

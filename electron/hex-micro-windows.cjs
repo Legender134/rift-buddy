@@ -18,14 +18,14 @@ function fullRouteScrollRegion(rect,bounds,scale,expandable){
 
 module.exports=function createHexMicroWindows({root,getState,setState,getPayload,getArea,getGameBounds,getScale,isActive,isQuitting,onHide,onChange,diagnostic,getPreferences=()=>({}),tooltipIdleReleaseMs=15000}){
  const {BrowserWindow,ipcMain,screen}=require('electron'),entries=Object.fromEntries(HEX_WINDOWS.map(kind=>[kind,{win:null,requested:false,ready:false,adjusting:false,expectedBounds:null,last:'',timer:null,payload:null,layout:'full',view:0,regions:[],lastIgnore:true,lastPointer:null}]));
- let everShown=false,suspended=true,placementWrites=Promise.resolve(),placementEpoch=0,resetting=0,tooltip=null,tooltipLoaded=null,tooltipReleaseTimer=null,hoverSerial=0,tipKey='',tipKind=null,pointerTimer=null;
+ let flushing=false,everShown=false,suspended=true,placementWrites=Promise.resolve(),placementEpoch=0,resetting=0,tooltip=null,tooltipLoaded=null,tooltipReleaseTimer=null,hoverSerial=0,tipKey='',tipKind=null,pointerTimer=null;
  let routeSession=null,expanded=false,pinned=[],tipContent=null;
  const active=()=>isActive();
  const enabled=kind=>kind==='economy'?getPreferences().guideEconomy!==false:getPreferences().guideHexRoutes!==false&&getState()?.selection?.mode==='hex';
  const windowVisible=e=>e.win&&!e.win.isDestroyed()&&e.win.isVisible();
  const visible=()=>Object.values(entries).some(e=>e.peek.visible()||windowVisible(e));
  const requested=()=>Object.values(entries).some(e=>e.requested);
- for(const kind of HEX_WINDOWS){const e=entries[kind];e.peek=require('./window-peek.cjs')({root,getWindow:()=>e.win,getArea,getPresentation:()=>getPreferences().presentation||e.payload?.presentation,title:kind==='economy'?'双方经济':'海克斯配置',level:'screen-saver',onRestore:()=>{if(!suspended&&active()&&enabled(kind)&&e.requested&&e.payload?.active&&e.ready){publish();e.win.showInactive();}syncPointerTimer();}});}
+ for(const kind of HEX_WINDOWS){const e=entries[kind];e.peek=require('./window-peek.cjs')({root,getWindow:()=>e.win,getArea,getPresentation:()=>getPreferences().presentation||e.payload?.presentation,title:kind==='economy'?'双方经济':'海克斯配置',level:'screen-saver',onRestore:()=>{publish();}});}
  const cancelTooltipRelease=()=>{clearTimeout(tooltipReleaseTimer);tooltipReleaseTimer=null;};
  function scheduleTooltipRelease(){
   if(!(tooltipIdleReleaseMs>0)||tooltipReleaseTimer||!tooltip||tooltip.isDestroyed()||tipKind!==null)return;
@@ -132,7 +132,11 @@ module.exports=function createHexMicroWindows({root,getState,setState,getPayload
    if((changed||presentationChanged)&&e.win&&!e.win.isDestroyed())e.win.webContents.send('hex-micro-update',next);
    if(presentationChanged)e.peek.refreshPresentation?.();
    const show=!suspended&&active()&&enabled(kind)&&e.requested&&next.active;
-   if(e.win&&!e.win.isDestroyed()){fit(kind,keepTooltip);if(!show||e.peek.active()){if(tipKind===kind)hideTooltip();hideWindow(e);}}
+   if(show&&!e.peek.active()&&(!e.win||e.win.isDestroyed()))create(kind);
+   if(e.win&&!e.win.isDestroyed()){
+    if(!show||e.peek.active()){if(tipKind===kind)hideTooltip();hideWindow(e);}
+    else {fit(kind,keepTooltip);if(e.ready&&!windowVisible(e))e.win.showInactive();}
+   }
    e.peek.sync(show);
    if(keepTooltip&&tipKind===kind&&tipContent)paintTooltip(tooltip,tipContent);
   }
@@ -142,16 +146,21 @@ module.exports=function createHexMicroWindows({root,getState,setState,getPayload
   e.expectedBounds=bounds;const win=new BrowserWindow({...bounds,frame:false,show:false,alwaysOnTop:true,skipTaskbar:true,focusable:false,resizable:false,transparent:true,backgroundColor:'#00000000',title:'开黑搭子 · '+(kind==='economy'?'公开装备价值':'海克斯路线'),icon:path.join(root,'assets/icon.png'),webPreferences:{preload:path.join(root,'electron/hex-micro-preload.cjs'),additionalArguments:['--rift-hex-window='+kind],contextIsolation:true,nodeIntegration:false,sandbox:true}});e.win=win;e.ready=false;
   win.setAlwaysOnTop(true,'screen-saver');win.setIgnoreMouseEvents(true,{forward:true});e.lastIgnore=true;e.lastPointer=null;win.webContents.setWindowOpenHandler(()=>({action:'deny'}));
   const url=pathToFileURL(path.join(root,'src/hex-micro.html')).href;win.webContents.on('will-navigate',(event,next)=>{if(next!==url)event.preventDefault();});
-  win.once('ready-to-show',()=>{if(e.win!==win||win.isDestroyed())return;e.ready=true;if(!suspended&&active()&&enabled(kind)&&e.payload?.active&&e.requested&&!e.peek.active())win.showInactive();publish();win.webContents.send('hex-micro-measure');});
+  win.once('ready-to-show',()=>{if(e.win!==win||win.isDestroyed())return;e.ready=true;publish();win.webContents.send('hex-micro-measure');});
   win.on('show',syncPointerTimer);
   win.on('hide',()=>{if(e.win===win){resetPointer(e);syncPointerTimer();}});
-  win.on('move',()=>{if(e.adjusting||resetting||!e.ready)return;const bounds=win.getBounds();if(e.expectedBounds&&['x','y'].every(key=>Math.abs(bounds[key]-e.expectedBounds[key])<=2))return;if(tipKind===kind)hideTooltip();clearTimeout(e.timer);e.timer=setTimeout(()=>remember(kind),350);});
+  win.on('move',()=>{if(e.adjusting||resetting||!e.ready||flushing)return;const bounds=win.getBounds();if(e.expectedBounds&&['x','y'].every(key=>Math.abs(bounds[key]-e.expectedBounds[key])<=2))return;if(tipKind===kind)hideTooltip();clearTimeout(e.timer);e.timer=setTimeout(()=>remember(kind),350);});
   win.on('close',event=>{if(!isQuitting()){event.preventDefault();close(kind);}});
   win.on('closed',()=>{clearTimeout(e.timer);e.timer=null;e.peek.unfold();e.win=null;e.ready=false;e.last='';e.regions=[];resetPointer(e);hideTooltip();syncPointerTimer();});win.loadFile(path.join(root,'src/hex-micro.html'));
  }
  function close(kind){const e=entries[kind];e.requested=false;e.peek.unfold();hideWindow(e);hideTooltip();syncPointerTimer();onHide();}
  function show(value=getPayload()){everShown=true;for(const e of Object.values(entries))e.requested=true;resume(value);}
- function resume(value=getPayload()){if(!everShown){show(value);return;}suspended=false;publish(value);if(!active())return;for(const kind of HEX_WINDOWS){const e=entries[kind];if(!e.requested||!enabled(kind)||!e.payload?.active)continue;if(!e.win)create(kind);else if(e.ready&&!e.peek.active()){fit(kind);e.win.showInactive();}}syncPointerTimer();}
+ function resume(value=getPayload()){if(!everShown){show(value);return;}suspended=false;publish(value);}
+ function flushPendingPlacement(){
+  flushing=true;
+  for(const kind of HEX_WINDOWS)if(entries[kind].timer)remember(kind);
+  return placementWrites;
+ }
  function suspend(){suspended=true;hideTooltip();for(const e of Object.values(entries)){hideWindow(e);e.peek.sync(false);}syncPointerTimer();}
  function hide(){for(const e of Object.values(entries))e.requested=false;suspend();}
  function guard(name,fn){ipcMain.handle(name,(event,kind,...args)=>{const e=entries[kind];if(!e?.win||event.sender!==e.win.webContents||event.senderFrame!==e.win.webContents.mainFrame)throw Error('不允许此操作');return fn(kind,...args);});}
@@ -226,7 +235,9 @@ module.exports=function createHexMicroWindows({root,getState,setState,getPayload
  // drag strip, explicit controls and an overflowing list accept mouse input.
  const shouldPollEntry=kind=>{
   const e=entries[kind];
-  return !!(e.win&&!e.win.isDestroyed()&&(e.win.isVisible()||(!suspended&&e.requested&&enabled(kind)&&e.payload?.active&&!e.peek.active())));
+  // Suspension suppresses automatic shows. An explicit native show can restore
+  // an eligible window before the next resume, including its click-through map.
+  return e.ready&&e.requested&&enabled(kind)&&e.payload?.active&&!e.peek.active()&&windowVisible(e);
  };
  function syncPointerTimer(){
   const polling=active()&&HEX_WINDOWS.some(shouldPollEntry);
@@ -238,7 +249,8 @@ module.exports=function createHexMicroWindows({root,getState,setState,getPayload
   if(!syncPointerTimer())return;
   const p=screen.getCursorScreenPoint();
   for(const kind of HEX_WINDOWS){
-   const e=entries[kind],win=e.win;if(!windowVisible(e))continue;
+   if(!shouldPollEntry(kind))continue;
+   const e=entries[kind],win=e.win;
    const b=win.getBounds(),x=p.x-b.x,y=p.y-b.y,inside=x>=0&&y>=0&&x<b.width&&y<b.height,s=e.payload?.scale||1;
    const {lineGripWidth,lineGripHeight,headerHeight}=HEX_MICRO_GEOMETRY;
    const header=e.layout==='line'?x>=b.width-lineGripWidth*s&&y<lineGripHeight*s:y<headerHeight*s;
@@ -253,5 +265,5 @@ module.exports=function createHexMicroWindows({root,getState,setState,getPayload
   const surface=peek.active()?peek.info?.():win&&!win.isDestroyed()?{visible:win.isVisible(),layout,bounds:win.getBounds()}:null;
   return [kind,{...surface,requested}];
  }));}
- return {show,resume,suspend,hide,publish,visible,requested,reset,info,fit:()=>{for(const k of HEX_WINDOWS){fit(k);entries[k].peek.sync(!suspended&&active()&&enabled(k)&&entries[k].requested&&entries[k].payload?.active);}syncPointerTimer();},destroy:()=>{placementEpoch++;suspended=true;syncPointerTimer();cancelTooltipRelease();hideTooltip();cancelTooltipRelease();if(tooltip&&!tooltip.isDestroyed())tooltip.destroy();tooltip=null;tooltipLoaded=null;for(const e of Object.values(entries)){clearTimeout(e.timer);e.peek.destroy();e.win?.destroy();}for(const name of ['hex-micro-bootstrap','hex-micro-control','hex-micro-regions','hex-micro-hover'])ipcMain.removeHandler?.(name);}};
+ return {show,resume,suspend,hide,flushPendingPlacement,publish,visible,requested,reset,info,fit:()=>{for(const k of HEX_WINDOWS){fit(k);entries[k].peek.sync(!suspended&&active()&&enabled(k)&&entries[k].requested&&entries[k].payload?.active);}syncPointerTimer();},destroy:()=>{placementEpoch++;hide();cancelTooltipRelease();if(tooltip&&!tooltip.isDestroyed())tooltip.destroy();tooltip=null;tooltipLoaded=null;for(const e of Object.values(entries)){clearTimeout(e.timer);e.peek.destroy();e.win?.destroy();}for(const name of ['hex-micro-bootstrap','hex-micro-control','hex-micro-regions','hex-micro-hover'])ipcMain.removeHandler?.(name);}};
 };

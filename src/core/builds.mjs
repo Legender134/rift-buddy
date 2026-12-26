@@ -62,7 +62,22 @@ const skillOrders={
 };
 const firstLevels={Aatrox:'QEW',Akshan:'EQQ',Ambessa:'QWE',Anivia:'QEE',AurelionSol:'EQW',Aurora:'QEW',Azir:'WQE',Belveth:'QEW',Briar:'WEQ',Evelynn:'QEW',Gnar:'QWE',Illaoi:'QWE',Irelia:'QEW',Jayce:'QWE',Kayn:'QEW',Kled:'QEW',KSante:'QEW',Leblanc:'WQE',Locke:'QEW',Mel:'QEW',Naafiri:'QEW',Qiyana:'WQE',Quinn:'EQW',RekSai:'QWE',Skarner:'QWE',Yunara:'QWE',Zaahen:'QEW',Yasuo:'QEW',Yone:'QWE',Jinx:'QWE',Jhin:'QWE',Ashe:'WQE',Caitlyn:'QWE',Corki:'EQW',Lux:'EQW',MissFortune:'QWE',Alistar:'QWE',Malphite:'QEW',Amumu:'QEW',Nautilus:'QWE',Leona:'EQW',Rell:'WQE',Ezreal:'QEW',Lucian:'QEW',Nami:'WEQ',Lulu:'EQW',KogMaw:'WQE',Twitch:'EQW',Samira:'QEW',Nilah:'QEW',Taric:'EQW',Seraphine:'QEW',Sona:'QWE',Zyra:'EQW',Veigar:'QEW',Chogath:'EQW',TahmKench:'QWE',Senna:'QWE',Heimerdinger:'QWE',Ziggs:'QEW',Swain:'EQW',Kalista:'EQW',Pyke:'QEW',Xayah:'WQE',Rakan:'WQE'};
 
-function validSourceRows(rows,data,map,older=false){return Array.isArray(rows)&&rows.length<=30&&rows.every(row=>row&&Array.isArray(row.items)&&row.items.length<=12&&row.items.every(id=>Number.isSafeInteger(id)&&id>0&&(older||data.items[id]?.maps?.[map]))&&Number.isFinite(row.samples)&&row.samples>=0);}
+const validItemId=id=>Number.isSafeInteger(id)&&id>0;
+const optionalPercent=value=>value==null||Number.isFinite(value)&&value>=0&&value<=100;
+function validEquipmentRow(row){
+ if(!row||typeof row!=='object'||Array.isArray(row))return false;
+ const {items,early,samples,wins,winRate,pickRate}=row;
+ if(!Array.isArray(items)||items.length>12||!items.every(validItemId))return false;
+ if(early!==undefined&&(!Array.isArray(early)||early.length>12||!early.every(validItemId)))return false;
+ if(!Number.isSafeInteger(samples)||samples<0||!optionalPercent(winRate)||!optionalPercent(pickRate))return false;
+ if(wins!=null&&(!Number.isSafeInteger(wins)||wins<0||wins>samples))return false;
+ // Legacy rows can omit wins. Zero-sample references have no measured rate.
+ if(!samples)return winRate==null||winRate===0;
+ return wins==null||winRate==null||Math.abs(winRate-100*wins/samples)<=0.005001;
+}
+function validSourceRows(rows,data,map,older=false){
+ return Array.isArray(rows)&&rows.length<=30&&rows.every(row=>validEquipmentRow(row)&&(older||row.items.every(id=>data.items[id]?.maps?.[map])));
+}
 function validSourceMetadata(ref,data,older=false){return Number.isFinite(Date.parse(ref.fetchedAt))&&typeof ref.sourceUrl==='string'&&ref.sourceUrl.startsWith('https://op.gg/')&&
  (ref.summoners===null||Array.isArray(ref.summoners)&&ref.summoners.length===2&&ref.summoners.every(id=>typeof id==='string'&&(older||data.spells[id])))&&
  (ref.priority===null||typeof ref.priority==='string'&&/^[QWER]{3}$/.test(ref.priority)&&new Set(ref.priority).size===3);}
@@ -96,8 +111,6 @@ export function validReferenceForUse(ref,champion,role,data,{allowOlder=false,op
  if(!champion||!['top','jungle','mid','bottom','support'].includes(role))return false;
  if(validReference(ref,champion,role,data,{allowOlder,opponent}))return true;
  if(ref?.patch!==data.patch||ref.source!=='OP.GG'||!Array.isArray(ref.core)||!Array.isArray(ref.boots)||!Array.isArray(ref.start)||!Array.isArray(ref.later)||!ref.later.every(Array.isArray))return false;
- const rows=[...(ref.core||[]),...(ref.boots||[]),...(ref.start||[]),...(Array.isArray(ref.later)?ref.later.flat():[])];
- if(rows.some(row=>!row||!Number.isSafeInteger(row.samples)||row.samples<0||row.wins!=null&&(!Number.isSafeInteger(row.wins)||row.wins<0||row.wins>row.samples)||row.wins!=null&&row.winRate!=null&&(row.samples===0||!Number.isFinite(row.winRate)||Math.abs(row.winRate-100*row.wins/row.samples)>0.005001)||['winRate','pickRate'].some(key=>row[key]!=null&&(!Number.isFinite(row[key])||row[key]<0||row[key]>100))||row.early!==undefined&&(!Array.isArray(row.early)||row.early.length>12||!row.early.every(id=>Number.isSafeInteger(id)&&id>0))))return false;
  const position=role==='bottom'?'adc':role;
  try{
   const url=new URL(ref.sourceUrl);
@@ -112,9 +125,9 @@ export function validReferenceForUse(ref,champion,role,data,{allowOlder=false,op
 // caller still passes the former allowOlder option. Saved player plans remain
 // independent of this source-validation boundary.
 export function validHexReference(ref,champion,data){
- return !!(ref&&ref.schema===1&&ref.mode==='hex'&&ref.champion===champion.id&&ref.patch===data.patch&&ref.region==='global'&&ref.tier==='all'&&
-  Array.isArray(ref.core)&&ref.core.length&&ref.core.every(c=>Array.isArray(c.items)&&c.items.length===3&&c.items.every(id=>Number.isSafeInteger(id)&&id>0&&data.items[id]?.maps?.['12']))&&
-  validSourceMetadata(ref,data,false)&&validSourceRows(ref.core,data,'12',false)&&validSourceRows(ref.boots,data,'12',false)&&validSourceRows(ref.start,data,'12',false)&&Array.isArray(ref.later)&&ref.later.every(rows=>validSourceRows(rows,data,'12',false))&&Array.isArray(ref.augmentIds)&&ref.augmentIds.every(Number.isInteger)&&
+ return !!(ref&&champion&&ref.schema===1&&ref.mode==='hex'&&ref.champion===champion.id&&ref.patch===data.patch&&ref.region==='global'&&ref.tier==='all'&&
+  Array.isArray(ref.core)&&ref.core.length&&validSourceRows(ref.core,data,'12')&&ref.core.every(c=>c.items.length===3)&&
+  validSourceMetadata(ref,data,false)&&validSourceRows(ref.boots,data,'12',false)&&validSourceRows(ref.start,data,'12',false)&&Array.isArray(ref.later)&&ref.later.every(rows=>validSourceRows(rows,data,'12',false))&&Array.isArray(ref.augmentIds)&&ref.augmentIds.every(Number.isInteger)&&
   (ref.poolEvidence===undefined||validHexPoolRecord(ref.poolEvidence,champion.id,ref.patch))&&
   (ref.augmentStats===undefined||validHexAugmentStats(ref.augmentStats,champion.id,ref.patch)));
 }
@@ -204,7 +217,7 @@ export function getBuild(champion,role,data,{mode='rift',variant='default',condi
   const optional=[...l.late,...(l.early||[])],missing=optional.filter(id=>!availableLoadoutItem(id)),required=missing.length?requiredLoadoutItems(l,data):null;
   return [...l.items,l.boots].every(availableLoadoutItem)&&l.runes.every(k=>validateRunePage(runePlans[k]?.page,data.runes))&&(!missing.length||reviewedOptional&&l.id===preferred&&(loadoutId===l.id||automaticOptional)&&missing.every(id=>!required.has(String(id))));
  });
- const generic=selectedBuildReference(data,champion.id,role),scoped=mode==='rift'&&sourceOpponent?selectedOpponentBuild(data,champion.id,role,sourceOpponent):null;
+ const generic=hexSourceOnly?null:selectedBuildReference(data,champion.id,role),scoped=mode==='rift'&&sourceOpponent?selectedOpponentBuild(data,champion.id,role,sourceOpponent):null;
  // Current structurally sound sources may retain unavailable equipment rows;
  // preserve their original samples and validate each row at display time.
  const scopedRef=scoped&&validReferenceForUse(scoped,champion,role,data,{allowOlder:true,opponent:sourceOpponent})?scoped:null;

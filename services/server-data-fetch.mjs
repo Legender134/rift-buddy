@@ -9,6 +9,14 @@ const origins=new Map([
  ['https://www.leagueoflegends.com',4_000_000],
 ]);
 const sourceFor=url=>url.hostname==='op.gg'||url.hostname.endsWith('.op.gg')?'OP.GG':url.origin;
+// Only these dedicated origins supply optional datasets. Unknown and shared
+// origins, as well as the round-wide budgets, must still block publication.
+const optionalOrigins=new Map([['https://www.leagueoflegends.com','patch-notes'],['https://mayhemmeta.com','hex-pools']]);
+export function requiredDataInterrupted(status){
+ const optional=name=>['patch-notes','hex-pools'].includes(name)&&status.datasets?.[name]?.optional===true;
+ return !!status.interruption||Object.keys(status.network?.blocked||{}).some(source=>!optional(optionalOrigins.get(source)))||
+  Object.entries(status.datasets||{}).some(([name,d])=>d.interruption&&!(optional(name)&&d.interruption==='SOURCE_PAUSED'));
+}
 const failure=(message,code)=>Object.assign(Error(message),{code});
 
 // One bounded request at a time, including consumption of the response body.

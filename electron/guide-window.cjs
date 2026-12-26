@@ -23,7 +23,7 @@ function cursorInBounds(cursor,bounds,margin=2){
 
 module.exports=function createGuideWindow({root,getState,setState,getModel,getGameId=()=>getState()?.match?.gameId||null,isQuitting,showMain,showHexSource=()=>{},getReference=()=>null,referenceRevision=()=>0,diagnostic,resetHexRound=()=>undefined,resetHexHudPlacement=restore=>restore(),currentSelection=()=>null,prepareCurrent=async()=>false,getPreferences=()=>({}),setPresentation=async()=>{throw Error('界面设置暂不可用');},adjustPlan=()=>{throw Error('方案调整暂不可用');}}){
  const {BrowserWindow,ipcMain,screen,clipboard}=require('electron');
- let win=null,phase='Offline',lastConnectedPhase='Offline',lastGameId=null,connected=false,hotkeyAvailable=false,interactionHotkeyAvailable=false,lastPublished='',boundsTimer,hoverPoll=null,adjusting=false,visibilityRequested=false,hoverHeader=false;
+ let flushing=false,win=null,phase='Offline',lastConnectedPhase='Offline',lastGameId=null,connected=false,hotkeyAvailable=false,interactionHotkeyAvailable=false,lastPublished='',boundsTimer,hoverPoll=null,adjusting=false,visibilityRequested=false,hoverHeader=false;
  let pointerPending=null,pointerSerial=0,pointerPass=false;
  let gameBounds=null,displayEpoch=0,activeFamily=null,passiveDisplay=false,autoShowGame=null,autoShowPending=false,equipmentRequested=false,hexWasInGame=false,publishedModel=null;
  const isHex=()=>getState()?.selection?.mode==='hex';
@@ -35,7 +35,7 @@ module.exports=function createGuideWindow({root,getState,setState,getModel,getGa
  const workArea=()=>screen.getDisplayMatching(gameBounds||win?.getBounds()||getState()?.compactBounds||getState()?.bounds||screen.getPrimaryDisplay().bounds).workArea;
  const getPresentation=()=>getPreferences().presentation;
  const peek=require('./window-peek.cjs')({root,getWindow:()=>win,getArea:workArea,getPresentation,title:'本局指引',onRestore:()=>{if(usesHexMicro()||getPreferences().guideEquipment===false)return;displayEpoch++;visibilityRequested=true;equipmentRequested=true;win?.showInactive();inputMode();publish();}});
- const resize=require('./window-resize.cjs')({getWindow:()=>win,getArea:workArea,getLimits:area=>guideWindowLimits('compact',area,stripScale()),onStart:()=>{clearTimeout(boundsTimer);boundsTimer=null;hoverHeader=true;inputMode();stopHoverPoll();},onEnd:()=>{rememberBounds();syncHoverPoll();}});
+ const resize=require('./window-resize.cjs')({getWindow:()=>win,getArea:workArea,getLimits:area=>guideWindowLimits('compact',area,stripScale()),onStart:()=>{clearTimeout(boundsTimer);boundsTimer=null;hoverHeader=true;inputMode();stopHoverPoll();},onEnd:async()=>{try{await rememberBounds();}finally{syncHoverPoll();}}});
  async function rememberBounds(){clearTimeout(boundsTimer);boundsTimer=null;if(!win||win.isDestroyed()||!getState())return;await save({...getState(),compactBounds:win.getBounds()});}
  function fit(recover=false){if(!win||win.isDestroyed()||resize.active()||boundsTimer)return;const area=workArea(),current=win.getBounds();
   const b=compactGuidePlacement(recover?null:getState()?.compactBounds||current,area,gameBounds,stripScale()),l=guideWindowLimits('compact',area,stripScale());adjusting=true;win.setMinimumSize(l.minWidth,l.minHeight);if(['x','y','width','height'].some(k=>Math.abs(current[k]-b[k])>2))win.setBounds(b);adjusting=false;}
@@ -114,14 +114,14 @@ const micro=createHexMicroWindows({root,getState,setState,getPayload:payload,get
   win.webContents.on('will-navigate',(event,url)=>{if(url!==pathToFileURL(path.join(root,'src/guide.html')).href)event.preventDefault();});
   win.webContents.on('render-process-gone',(_e,detail)=>diagnostic(`guide renderer gone ${detail.reason}`));
   win.webContents.on('did-fail-load',(_e,code)=>diagnostic(`guide load failed ${code}`));
-  const created=win;win.once('ready-to-show',()=>{if(created!==win||created.isDestroyed())return;if(visibilityRequested&&equipmentRequested&&!usesHexMicro()&&getPreferences().guideEquipment!==false){created.showInactive();syncHoverPoll();}diagnostic(`guide-ready visible=${created.isVisible()}`);});
+  const created=win;win.once('ready-to-show',()=>{if(created!==win||created.isDestroyed())return;if(visibilityRequested&&equipmentRequested&&!peek.active()&&!usesHexMicro()&&getPreferences().guideEquipment!==false){created.showInactive();syncHoverPoll();}diagnostic(`guide-ready visible=${created.isVisible()}`);});
   win.webContents.on('did-finish-load',()=>{
    pointerPending=null;pointerSerial++;hoverHeader=false;inputMode();
    diagnostic('guide loaded');
    if(process.env.RIFT_BUDDY_GUIDE_SCREENSHOT)setTimeout(async()=>{try{await fs.writeFile(process.env.RIFT_BUDDY_GUIDE_SCREENSHOT,(await win.webContents.capturePage()).toPNG());diagnostic('guide screenshot saved');}catch(e){diagnostic(`guide capture failed ${e.message}`);}},1500);
   });
   win.on('close',event=>{if(!isQuitting()){event.preventDefault();hide();}});
-  const remember=()=>{if(adjusting||isBall()||resize.active())return;clearTimeout(boundsTimer);boundsTimer=setTimeout(()=>rememberBounds().catch(error=>diagnostic('guide placement not saved '+error.message)),350);};
+  const remember=()=>{if(adjusting||isBall()||resize.active()||flushing)return;clearTimeout(boundsTimer);boundsTimer=setTimeout(()=>rememberBounds().catch(error=>diagnostic('guide placement not saved '+error.message)),350);};
   win.on('move',remember);win.on('resize',remember);
   win.on('show',syncHoverPoll);
   win.on('hide',syncHoverPoll);
@@ -257,7 +257,13 @@ const micro=createHexMicroWindows({root,getState,setState,getPayload:payload,get
   }
   if(getState()&&['WaitingForStats','PreEndOfGame','EndOfGame'].includes(next)&&!['WaitingForStats','PreEndOfGame','EndOfGame'].includes(previous)){
    const behavior=preferences.guideAfterGame||'hide';if(behavior==='hide')hide();
-   else if(behavior==='collapse'&&!isHex()&&!isStrip()){await save({...getState(),compact:true,collapsed:false});applyMode();}
+   else if(behavior==='collapse'&&!isHex()){
+    displayEpoch++;autoShowPending=false;resize.cancel();
+    skill.hide();jungle.hide();micro.hide();
+    if(visibilityRequested&&equipmentRequested&&preferences.guideEquipment!==false&&win){
+     peek.fold();syncHoverPoll();
+    }else hideGear();
+   }
   }
  }
  function windowInfo(){
@@ -267,7 +273,16 @@ const micro=createHexMicroWindows({root,getState,setState,getPayload:payload,get
   const equipment=peek.active()?peek.info?.():win&&!win.isDestroyed()?{bounds:win.getBounds(),visible:win.isVisible(),minimized:win.isMinimized(),collapsed:getState()?.collapsed===true,ball:isBall(),strip:isStrip(),clickThrough:!isBall()&&!isStrip()&&shouldIgnore()}:null;
   return {...equipment,...common,skill:skill.info(),jungle:jungle.info()};
  }
- return {show,hide,recover,setGameBounds,getGameBounds:()=>gameBounds,toggle,publish,interact,phase:changePhase,needsAutoShow,windowInfo,setHotkey:value=>{hotkeyAvailable=!!value;},setInteractionHotkey:value=>{interactionHotkeyAvailable=!!value;inputMode();publish();},destroy:()=>{for(const event of ['display-added','display-removed','display-metrics-changed'])screen.removeListener(event,displayChanged);clearTimeout(boundsTimer);boundsTimer=null;stopHoverPoll();peek.destroy();skill.destroy();jungle.destroy();micro.destroy();if(win&&!win.isDestroyed())win.destroy();win=null;for(const name of ['guide-bootstrap','guide-reference','guide-hover','guide-control'])ipcMain.removeHandler?.(name);},isVisible:()=>micro.visible()||peek.visible()||!!win?.isVisible()||skill.visible()||jungle.visible(),window:()=>win};
+ async function flushPendingPlacement(){
+  flushing=true;
+  const results=await Promise.allSettled([
+   boundsTimer||resize.active()?rememberBounds():undefined,
+   micro.flushPendingPlacement(),skill.flushPendingPlacement(),jungle.flushPendingPlacement()
+  ]);
+  const failed=results.find(result=>result.status==='rejected');
+  if(failed)throw failed.reason;
+ }
+ return {show,hide,recover,flushPendingPlacement,setGameBounds,getGameBounds:()=>gameBounds,toggle,publish,interact,phase:changePhase,needsAutoShow,windowInfo,setHotkey:value=>{hotkeyAvailable=!!value;},setInteractionHotkey:value=>{interactionHotkeyAvailable=!!value;inputMode();publish();},destroy:()=>{for(const event of ['display-added','display-removed','display-metrics-changed'])screen.removeListener(event,displayChanged);clearTimeout(boundsTimer);boundsTimer=null;stopHoverPoll();peek.destroy();skill.destroy();jungle.destroy();micro.destroy();if(win&&!win.isDestroyed())win.destroy();win=null;for(const name of ['guide-bootstrap','guide-reference','guide-hover','guide-control'])ipcMain.removeHandler?.(name);},isVisible:()=>micro.visible()||peek.visible()||!!win?.isVisible()||skill.visible()||jungle.visible(),window:()=>win};
 };
 module.exports.resolveGuideIgnoreMouse=resolveGuideIgnoreMouse;
 module.exports.cursorInBounds=cursorInBounds;

@@ -10,15 +10,15 @@ export function createNationalReferenceController({request,getData,getGeneration
   const data=getData(),generation=getGeneration(),selected=nationalRequest(input,data),key=keyFor(selected);
   if(pending.has(key))return pending.get(key);if(pending.size>=4)throw Error('国服资料正在读取，请稍后再试');
   if(entries.size>=32&&!entries.has(key))for(const old of entries.keys())if(!pending.has(old)){entries.delete(old);break;}
-  entries.set(key,{...snapshot(selected),pending:true,error:''});onChange();
-  const task=(async()=>{
+  entries.set(key,{...snapshot(selected),pending:true,error:''});
+  const task=Promise.resolve().then(async()=>{
    try{
     const result=await request({...selected,force});if(generation!==getGeneration()||data.patch!==getData().patch)return;
     if(result.reference&&(!validNationalReference(result.reference,getData())||result.reference.key!==nationalKey(selected,getData())))throw Error('国服响应与当前筛选不一致');
     entries.set(key,{reference:result.reference||null,pending:false,error:result.refreshError||'',bundled:result.bundled===true});
    }catch(error){if(generation===getGeneration())entries.set(key,{...snapshot(selected),pending:false,error:String(error.message||'国服资料暂不可用')});}
-   finally{pending.delete(key);if(generation===getGeneration())onChange();}
-  })();pending.set(key,task);return task;
+   finally{pending.delete(key);if(generation===getGeneration())onChange({key,transition:'settled'});}
+  });pending.set(key,task);onChange({key,transition:'pending'});return task;
  }
- return {snapshot,refresh};
+ return {snapshot,refresh,keyFor};
 }

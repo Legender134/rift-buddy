@@ -16,14 +16,14 @@ function createWindowSourceTracker({requireBuildSource}) {
       entry = {source: selected, epoch: epoch ?? 0, destroyed: false};
       windowSources.set(sender, entry);
       const invalidate = () => {
+        if (entry.destroyed) return;
         entry.destroyed = true;
+        sender.removeListener('did-start-navigation', onNavigation);
+        sender.removeListener('destroyed', invalidate);
         windowSources.delete(sender);
       };
       const onNavigation = (_event, _url, inPlace, mainFrame) => {
-        if (mainFrame && !inPlace) {
-          invalidate();
-          sender.removeListener('did-start-navigation', onNavigation);
-        }
+        if (mainFrame && !inPlace) invalidate();
       };
       sender.on('did-start-navigation', onNavigation);
       sender.once('destroyed', invalidate);

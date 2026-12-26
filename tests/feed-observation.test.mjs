@@ -79,6 +79,32 @@ test('a transient Live observation retires old permits even when the UI clears i
  assert.ok(!expired());
 });
 
+test('an expired Lobby can be probed before collection, a revoked Lobby cannot be replayed',async()=>{
+ let now=0,reads=0;
+ const gate=createFeedObservation({clock:()=>now,readStatus:async()=>{reads++;return lobby;}});
+ gate.observe(lobby,gate.epoch());
+ now+=15001;
+ assert.equal(gate.captureManualSession(),null);
+ await gate.recheckManual();
+ const session=gate.captureManualSession();
+ assert.ok((await session.confirmActivation())());
+ gate.revoke();
+ await gate.recheckManual();
+ assert.equal(gate.captureManualSession(),null);
+ assert.equal(reads,2);
+});
+
+test('manual sessions cannot start revoked or reuse initial absence after observing a client',async()=>{
+ const absent={connected:false,clientAbsent:true,gameProcessPresent:false};
+ const gate=createFeedObservation({readStatus:async()=>absent});
+ const session=gate.captureManualSession();
+ gate.observe(lobby,gate.epoch());
+ assert.equal(await session.confirmActivation(),null);
+ assert.equal(gate.captureManualSession(),null);
+ gate.observe(lobby,gate.epoch());
+ assert.ok(gate.captureManualSession().valid());
+});
+
 test('without an event stream the last check requires live client evidence or actual first-start absence',async()=>{
  const {clientSnapshot}=await import('../services/lcu.mjs');
  const absent=await clientSnapshot('',{phaseOnly:true,discover:async(_,options)=>{options.onAbsent({gameProcessPresent:false});return null;}});

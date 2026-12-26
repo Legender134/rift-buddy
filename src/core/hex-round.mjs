@@ -121,6 +121,7 @@ export function hexRoundForHero(snapshot,hero){
 }
 export function hexRoundSelection(selection,record){
  if(selection?.mode!=='hex')return selection;
- const matching=record?.hero===selection.id;
- return {...selection,compareIds:matching?[...record.options]:[],ownedAugmentIds:matching?[...record.owned]:[]};
+ const matching=record?.hero===selection.id,options=matching?record.options:[];
+ const {liveOfferIds,...base}=selection;
+ return {...base,compareIds:options.slice(0,3),...(options.length===4?{liveOfferIds:options.slice(0,4)}:{}),ownedAugmentIds:matching?[...record.owned]:[]};
 }

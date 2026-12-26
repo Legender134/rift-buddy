@@ -58,7 +58,7 @@ function favorite(f){
  const hexAug=v=>Array.isArray(v)?[...new Set(v.filter(Number.isInteger))]:[];
  return {...base,champion:f.champion,role:f.role,mode:f.mode,...validateLoadoutSelection({...f,id:f.champion}),coreIndex:Number.isInteger(f.coreIndex)&&f.coreIndex>=0&&f.coreIndex<15?f.coreIndex:0,conditions:Array.isArray(f.conditions)?[...new Set(f.conditions.filter(c=>conditions.includes(c)))]:[],...(f.mode==='hex'?{augmentIds:hexAug(f.augmentIds).slice(0,5),compareIds:hexAug(f.compareIds).slice(0,3),ownedAugmentIds:hexAug(f.ownedAugmentIds).slice(0,HEX_OWNED_LIMIT)}:{})};
 }
-export function validateState(value) {
+export function validateState(value,{forMerge=false}={}) {
  if(!value||typeof value!=='object'||value.schema!==1)throw new Error('保存内容格式不正确');
  checkSize(value);
  if(!Array.isArray(value.favorites)||value.favorites.length>500||!Array.isArray(value.excluded)||value.excluded.length>300)throw new Error('收藏或排除列表格式不正确');
@@ -79,7 +79,10 @@ export function validateState(value) {
   draft:value.draft?{slots:slots(value.draft.slots,true),...(validateEnemyRoles(value.draft.enemyRoles).length?{enemyRoles:validateEnemyRoles(value.draft.enemyRoles)}:{}),...(Number.isInteger(value.draft.referenceQueue)&&value.draft.referenceQueue>=0&&value.draft.referenceQueue<=10000?{referenceQueue:value.draft.referenceQueue}:{}),...(['party','context'].includes(value.draft.scopeSelection)?{scopeSelection:value.draft.scopeSelection}:{}),...(value.draft.preselection?{preselection:validatePregameIntent(value.draft.preselection)}:{}),...(validPartyCount(value.draft.partyCount)?{partyCount:value.draft.partyCount}:{}),...(value.draft.partyRangeMode!==undefined?{partyRangeMode:value.draft.partyRangeMode==='manual'?'manual':'auto'}:{}),...(validPartyCount(value.draft.partyAutoCount)?{partyAutoCount:value.draft.partyAutoCount}:{}),...(roles.includes(value.draft.playerPosition?.role)&&Number.isInteger(value.draft.playerPosition?.cellId)&&value.draft.playerPosition.cellId>=0&&value.draft.playerPosition.cellId<30?{playerPosition:{role:value.draft.playerPosition.role,cellId:value.draft.playerPosition.cellId}}:{}),...(value.draft.creativePlan?{creativePlan:validateCreativePlan(value.draft.creativePlan,slots(value.draft.slots,true),{allowUnknown:true})}:{}),...(typeof value.draft.clientGameId==='string'&&/^\d{1,20}$/.test(value.draft.clientGameId)&&Number(value.draft.clientGameId)>0?{clientGameId:value.draft.clientGameId}:{}),style:styles.includes(value.draft.style)?value.draft.style:'fun',scope:['party','context'].includes(value.draft.scopeSelection)?value.draft.scopeSelection:validPartyCount(value.draft.partyCount)?(value.draft.scope==='context'?'context':'party'):['solo','context','party','bot'].includes(value.draft.scope)?value.draft.scope:'context',...(value.draft.scope==='solo'||Object.hasOwn(value.draft,'soloRole')?{soloRole:roles.includes(value.draft.soloRole)?value.draft.soloRole:''}:{})}:null,
   ownedPageId:Number.isInteger(value.ownedPageId)&&value.ownedPageId>0?value.ownedPageId:null,guide:validateGuideState(value.guide)};
  if(normalized.draft&&value.draft.catalogChoice)normalized.draft.catalogChoice=validateCatalogChoice(value.draft.catalogChoice);
- checkSize(normalized);return normalized;
+ // Renderer snapshots are size-checked above. In a three-way merge the
+ // normalized output budget applies to the actual combined snapshot.
+ if(!forMerge)checkSize(normalized);
+ return normalized;
 }
 const recoveryBlocked=new Set();
 // Startup recovery is deliberately separate from strict writes and imports.
@@ -119,9 +122,18 @@ export async function readState(root,{readonly=false}={}) {
   return {...recovered.state,recovery:{issues:recovered.issues,backedUp:backupFile!==null,backupFile}};
  }
 }
-export async function saveState(root,state) {
+// Only the main-process mutation queue can supply canonical collections.
+// Revalidate the small mutable sections and omit recovery/runtime metadata.
+function canonicalSettings(state){
+ const {favorites,excluded,preparations}=state;
+ const small=validateState({...state,favorites:[],excluded:[],preparations:[]},{forMerge:true});
+ const snapshot={...small,favorites,excluded,preparations};
+ checkSize(snapshot);
+ return snapshot;
+}
+export async function saveState(root,state,{canonical=false}={}) {
  if(recoveryBlocked.has(path.resolve(root)))throw Error('原设置的恢复副本尚未保存，已停止覆盖原文件；请检查保存目录与磁盘后重新打开助手');
- await atomicJSON(path.join(root,'settings.json'),validateState(state));
+ await atomicJSON(path.join(root,'settings.json'),canonical?canonicalSettings(state):validateState(state));
 }
 export function createBackup(state){
  const valid=validateState(state);

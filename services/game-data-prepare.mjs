@@ -8,9 +8,9 @@ import {loadPatchNotes} from './patch-notes.mjs';
 import {loadAbilities} from './abilities.mjs';
 import {loadCachedAbilitiesFeed} from './abilities-feed.mjs';
 import * as imageCache from './image-cache.mjs';
-import {applyFeedBundle,feedHash} from './data-feed.mjs';
-import {prepareGameSnapshot,generationBaseIdentity} from './data-generation.mjs';
-import {readValidatedSnapshot,validSnapshot} from './data.mjs';
+import {applyFeedBundle,feedHash,refreshFeedMetadata} from './data-feed.mjs';
+import {prepareGameSnapshot,generationBaseIdentity,copyGeneration} from './data-generation.mjs';
+import {readStartupSnapshot,readValidatedSnapshot,validSnapshot} from './data.mjs';
 import {validReferenceForUse,validHexReference,compareBuildPatches} from '../src/core/builds.mjs';
 import {validRankingReference,newerRanking} from '../src/core/rankings.mjs';
 import {buildSourceKey,preferBuildReference,selectBuildSource} from '../src/core/build-source.mjs';
@@ -35,20 +35,30 @@ export async function readOptionalStatistics(localRoot,next,options){
 
 export async function readManualBase(root,{includeData=false}={}){
  try{
-  const snapshot=await readValidatedSnapshot(root);
+  // The helper owns its refresh cache. Retry both candidates after an incomplete
+  // read, even if their timestamps did not change. Startup shares immutable roots.
+  const snapshot=await (includeData?readValidatedSnapshot(root):readStartupSnapshot(root));
   if(!snapshot)return null;
-  const {bytes,data:game}=snapshot;
-  return {token:feedHash(bytes),version:game.version,baseHash:generationBaseIdentity(game),...(includeData?{data:game}:{})};
+  const {token=feedHash(snapshot.bytes),data:game}=snapshot;
+  return {token,version:game.version,baseHash:generationBaseIdentity(game),...(includeData?{data:game}:{})};
  }catch{return null;}
+}
+
+// Reuse immutable base roots and the already installed image/catalog state.
+// Only the three reference maps and their selected projection need new dates.
+export function refreshGameData(current,bundle,manifest){
+ const next=copyGeneration(current);
+ return refreshFeedMetadata(next,bundle,manifest)?next:null;
 }
 
 // All derived data and catalog issues are prepared without changing global
 // rules or current references. The owner performs the final phase/context gate.
-export async function createGameDataPreparer({bundleRoot,localRoot,catalogSummary,buildSource=()=>undefined,progress=()=>{},images=imageCache}){
+export async function createGameDataPreparer({bundleRoot,localRoot,catalogSummary,buildSource=()=>undefined,progress=()=>{},images=imageCache,readBundle=readValidatedSnapshot}){
  const [bundled,spells]=await Promise.all([
-  fs.readFile(path.join(bundleRoot,'game.json'),'utf8').then(JSON.parse),
+  readBundle(bundleRoot).then(snapshot=>snapshot?.data),
   fs.readFile(path.join(bundleRoot,'spells.json'),'utf8').then(JSON.parse).catch(()=>null),
  ]);
+ if(!bundled)throw Error('内置游戏资料不完整');
  const bundledIdentity=generationBaseIdentity(bundled);
  const bundledAbilities=await loadAbilities(bundleRoot,bundled),bundledImages=new Map(images.imageEntries({...bundled,abilityReference:bundledAbilities}));
  const spellbook=spells&&spells.version===bundled.version?spells.champions||{}:{};

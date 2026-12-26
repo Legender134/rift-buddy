@@ -496,6 +496,8 @@ function createIconProbe(image,templates,slot){
  return {
   finiteGridScores,
   centerFirst:Boolean(projectedComponents),
+  // A nominal-size shortlist can discard the winning crop at another scale.
+  coarseGrid:false,
   scoreRect(x,y,w,h,cutoff){
    if(!isRepeatedCrop(x,y,w,h))return scoreRect(x,y,w,h,cutoff);
    const key=x+image.width*w;
@@ -586,25 +588,56 @@ export function matchSingleHexCardSlot(image,templates,slot,{searchGrid=true}={}
   if(score!==undefined)bestHit={x,y,w,h,score};
  }else{
   const seeds=[];
+  // Search the nominal size on a staggered grid, then revisit the strongest
+  // neighborhoods at all three scales. Every retained score (including ties)
+  // uses the full descriptor. Keep exhaustive semantics for custom catalogs.
+  let neighborhoods=null,refine=true;
+  if(probe.coarseGrid){
+   const {width:w,height:h}=slot.iconRect;
+   const hits=[];
+   for(let ix=0;ix<GRID_STEPS.length;ix++)for(let iy=ix%2;iy<GRID_STEPS.length;iy+=2){
+    const x=Math.max(0,Math.min(image.width-w,Math.round(baseCx+GRID_STEPS[ix]*unit-w/2)));
+    const y=Math.max(0,Math.min(image.height-h,Math.round(baseCy+GRID_STEPS[iy]*unit-h/2)));
+    const score=probe.scoreRect(x,y,w,h);
+    if(score!==undefined)hits.push({x,y,w,h,score,ix,iy});
+   }
+   hits.sort((a,b)=>b.score-a.score);
+   refine=hits[0]?.score>=0.42;
+   if(!refine){
+    if(hits.length)seeds.push(hits[0]);
+   }else{
+    neighborhoods=new Map();
+    const side=GRID_STEPS.length;
+    for(const hit of hits.slice(0,3)){
+     neighborhoods.set(hit.ix*side+hit.iy,hit.score);
+     for(const [dx,dy] of [[-1,0],[1,0],[0,-1],[0,1]]){
+      const x=hit.ix+dx,y=hit.iy+dy;
+      if(x>=0&&x<side&&y>=0&&y<side)neighborhoods.set(x*side+y,null);
+     }
+    }
+   }
+  }
   const order=probe.centerFirst?CENTER_FIRST_GRID_ORDER:GRID_ORDER;
-  for(const scale of [0.86,1.0,1.14]){
+  if(refine)for(const scale of [0.86,1.0,1.14]){
    const w=Math.max(12,Math.round(slot.iconRect.width*scale));
    const h=Math.max(12,Math.round(slot.iconRect.height*scale));
    let first,second;
    const perScale=probe.finiteGridScores?null:[];
    for(const ix of order){
     for(const iy of order){
+     const rank=ix*GRID_STEPS.length+iy;
+     if(neighborhoods&&!neighborhoods.has(rank))continue;
      const dx=GRID_STEPS[ix],dy=GRID_STEPS[iy];
      const x=Math.max(0,Math.min(image.width-w,Math.round(baseCx+dx*unit-w/2)));
      const y=Math.max(0,Math.min(image.height-h,Math.round(baseCy+dy*unit-h/2)));
-     const score=probe.scoreRect(x,y,w,h,second?.score);
+     const prior=scale===1?neighborhoods?.get(rank):null;
+     const score=prior??probe.scoreRect(x,y,w,h,second?.score);
      if(score===undefined)continue;
      if(perScale){
       perScale.push({x,y,w,h,score});
       continue;
      }
      // Equal scores retain their original x-major, then y-major, grid order.
-     const rank=ix*GRID_STEPS.length+iy;
      if(!first||score>first.score||score===first.score&&rank<first.rank){
       second=first;
       first={x,y,w,h,score,rank};
@@ -624,7 +657,10 @@ export function matchSingleHexCardSlot(image,templates,slot,{searchGrid=true}={}
   seeds.sort((a,b)=>b.score-a.score);
   bestHit=seeds[0]||null;
   const fineStep=Math.max(2,Math.round(unit*0.004));
-  for(const seed of seeds){
+  // A strong coarse hit at the wrong size can outrank both seeds at the
+  // right size. Retain all scales until a fine crop gives strong evidence.
+  if(refine)for(const [index,seed] of seeds.entries()){
+   if(neighborhoods&&index>=2&&bestHit.score>=0.9)break;
    const seedCx=seed.x+seed.w/2,seedCy=seed.y+seed.h/2;
    for(const scale of [0.94,1.0,1.06]){
     const w=Math.max(12,Math.round(seed.w*scale)),h=Math.max(12,Math.round(seed.h*scale));
@@ -694,18 +730,30 @@ function diceSimilarity(a,b){
  return minLen>=3&&maxLen-minLen<=2?Math.max(dice,levenshteinSimilarity(a,b)*0.94):dice;
 }
 
+// Preserve the 48-byte public summary for legacy callers. The scanner retains
+// the returned object, so its comparisons can use every native thumbnail pixel.
+const bandPixels=new WeakMap();
 export function computeBandSignature(bgraBuffer,width,height){
  const pixels=width*height;
  const signature=new Uint8Array(Math.min(48,pixels));
- for(let i=0;i<signature.length;i++){
-  const offset=Math.floor((i+0.5)*pixels/signature.length)*4;
-  signature[i]=Math.round(0.114*bgraBuffer[offset]+0.587*bgraBuffer[offset+1]+0.299*bgraBuffer[offset+2]);
- }
+ const full=width===24&&height===8?new Uint8Array(192):null;
+ const luminance=offset=>Math.round(0.114*bgraBuffer[offset]+0.587*bgraBuffer[offset+1]+0.299*bgraBuffer[offset+2]);
+ if(full){
+  for(let i=0;i<full.length;i++)full[i]=luminance(i*4);
+  for(let i=0;i<full.length;i+=4)signature[i/4]=Math.round((full[i]+full[i+1]+full[i+2]+full[i+3])/4);
+  bandPixels.set(signature,full);
+ }else for(let i=0;i<signature.length;i++)signature[i]=luminance(Math.floor((i+0.5)*pixels/signature.length)*4);
  return signature;
 }
 
 export function bandSignatureChanged(prev,next,threshold=2.5){
  if(!prev||!next||prev.length!==next.length)return true;
+ const a=bandPixels.get(prev),b=bandPixels.get(next);
+ if(a&&b){
+  const deltas=[0,0,0];
+  for(let i=0;i<192;i++)deltas[(i%24)>>3]+=Math.abs(a[i]-b[i]);
+  return deltas.some(delta=>delta>threshold*64);
+ }
  let diff=0;
  for(let i=0;i<next.length;i++)diff+=Math.abs(prev[i]-next[i]);
  return diff>threshold*next.length;
@@ -715,12 +763,13 @@ export function matchAugmentByText(text,augments,topK=3){
  const clean=normalizeName(text);
  const cleanLen=clean.length;
  if(cleanLen<2)return [];
- const scored=[];
+ const scored=[],exact=[];
  for(const aug of augments||[]){
   if(!aug?.name)continue;
   const target=normalizeName(aug.name);
   const targetLen=target.length;
   if(targetLen<2)continue;
+  if(clean===target){exact.push({id:aug.id,name:aug.name,score:1});continue;}
   const minLen=cleanLen<targetLen?cleanLen:targetLen;
   const maxLen=cleanLen<targetLen?targetLen:cleanLen;
   if(maxLen>=7*minLen-6)continue;
@@ -728,14 +777,14 @@ export function matchAugmentByText(text,augments,topK=3){
   if(score>0.25)scored.push({id:aug.id,name:aug.name,score:Math.round(score*10000)/10000});
  }
  scored.sort((a,b)=>b.score-a.score);
- return scored.slice(0,topK);
+ return exact.concat(scored).slice(0,topK);
 }
 
 export function fuseCardRecognition(iconResult,ocrText,augments,{preferIds=null}={}){
  const iconCandidates=iconResult?.candidates||[];
  const iconBest=iconResult?.best||iconCandidates[0]||null;
  const iconScore=iconBest?.score??-1;
- const tiedIcon=iconBest?iconCandidates.filter(c=>iconBest.score-c.score<=0.005):[];
+ const tiedIcon=iconBest?(iconCandidates.length?iconCandidates:[iconBest]).filter(c=>iconBest.score-c.score<=0.005):[];
  const distinctSecond=iconCandidates.find(c=>iconBest&&iconBest.score-c.score>0.005);
  const distinctMargin=iconBest?(distinctSecond?iconBest.score-distinctSecond.score:iconBest.score):0;
  const ocrCandidates=matchAugmentByText(ocrText,augments,4);
@@ -743,8 +792,15 @@ export function fuseCardRecognition(iconResult,ocrText,augments,{preferIds=null}
  const ocrScore=ocrBest?.score??0;
 
  let id=null,confidence='low',method='none';
- const tiedOcrHit=tiedIcon.length?ocrCandidates.find(o=>o.score>=0.45&&tiedIcon.some(t=>t.id===o.id)):null;
- if(tiedOcrHit&&iconScore>=0.48){
+ const normalized=normalizeName(ocrText);
+ const exact=ocrScore===1&&normalizeName(ocrBest.name)===normalized&&normalizeName(ocrCandidates[1]?.name)!==normalized;
+ const tiedOcrHit=ocrCandidates.find(o=>o.score>=0.45&&ocrScore-o.score<=0.03&&tiedIcon.some(t=>t.id===o.id));
+ const conflict=ocrScore>=0.82&&iconScore>=0.8&&!tiedIcon.some(t=>t.id===ocrBest.id);
+ if(conflict){
+  method='conflict';
+ }else if(exact&&!tiedIcon.some(t=>t.id===ocrBest.id)){
+  id=ocrBest.id;confidence='high';method='ocr';
+ }else if(tiedOcrHit&&iconScore>=0.48){
   id=tiedOcrHit.id;confidence='high';method='icon+ocr';
  }else if(ocrScore>=0.82&&(!iconBest||iconScore<0.8||tiedIcon.length>1)){
   id=ocrBest.id;confidence='high';method='ocr';
@@ -764,6 +820,9 @@ export function fuseCardRecognition(iconResult,ocrText,augments,{preferIds=null}
   id=ocrBest.id;confidence='medium';method='ocr';
  }
 
+ const selectedName=id&&normalizeName(augments.find(aug=>aug.id===id)?.name);
+ const selectedScore=selectedName&&normalized.length>=2
+  ?Math.round(diceSimilarity(normalized,selectedName)*10000)/10000:null;
  const mergedCandidates=[];
  const seen=new Set();
  for(const c of [...(id?[{id,name:augments.find(a=>a.id===id)?.name||'',score:iconScore}]:[]),...tiedIcon,...iconCandidates,...ocrCandidates]){
@@ -778,7 +837,7 @@ export function fuseCardRecognition(iconResult,ocrText,augments,{preferIds=null}
   id,confidence,method,
   iconScore:iconBest?iconScore:null,
   ocrText:String(ocrText||'').trim(),
-  ocrScore:ocrBest?ocrScore:null,
+  ocrScore:selectedScore,
   candidates:mergedCandidates,
  };
 }

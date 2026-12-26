@@ -70,7 +70,7 @@ export function reconcileClientDraft(draft,gameId,previousId=null,{phase='',prev
 export const manualPlayerSlot=(slots,cellId)=>Number.isInteger(cellId)?slots.find(s=>s.manualPosition&&s.clientCellId===cellId):null;
 export function draftRoleOwnedByOther(slots,session,role,cellId){
  const team=publicDraftTeam(session),target=slots.find(slot=>slot.role===role);
- if(Number.isInteger(target?.clientCellId)&&target.clientCellId!==cellId&&team.some(player=>player.cellId===target.clientCellId))return true;
+ if(Number.isInteger(target?.clientCellId)&&target.clientCellId!==cellId&&(target.manualPosition||team.some(player=>player.cellId===target.clientCellId)))return true;
  return team.some(player=>{
   if(!Number.isInteger(player.cellId)||player.cellId===cellId||!Number(player.championId))return false;
   const bound=slots.find(slot=>slot.clientCellId===player.cellId&&slot.manualPosition);
@@ -108,14 +108,16 @@ export function restorePlayerPosition(slots,session,champions,position){
  const own=publicDraftPicks(session,champions).find(p=>p.cellId===position.cellId);
  if(!own)return slots;
  if(draftRoleOwnedByOther(slots,session,position.role,position.cellId))return slots;
- const from=slots.find(s=>s.champion===own.champion),next=from&&from.role!==position.role?moveChampion(slots,from.role,position.role):slots;
+ const from=slots.find(s=>s.champion===own.champion);
+ if(Number.isInteger(from?.clientCellId)&&from.clientCellId!==own.cellId)return slots;
+ const next=from&&from.role!==position.role?moveChampion(slots,from.role,position.role):slots;
  return next.map(s=>s.role===position.role?{...s,champion:own.champion,locked:own.locked,clientCellId:position.cellId,manualPosition:true}:s);
 }
 // Only the local player's explicit override is released. Other bindings and
 // position ownership stay intact; the next sync can import the declared lane.
 export function clearManualPlayerPosition(slots,cellId){
  const manual=manualPlayerSlot(slots,cellId);
- return slots.map(s=>s===manual?{role:s.role,party:s.party,champion:null,locked:false}:{...s});
+ return slots.map(s=>s===manual?{role:s.role,party:s.party,...(s.partyManual?{partyManual:true}:{}),champion:null,locked:false}:{...s});
 }
 export function publicDraftPicks(session,champions){
  const byKey=new Map(champions.map(c=>[c.key,c.id]));

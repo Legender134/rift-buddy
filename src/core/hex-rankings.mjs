@@ -1,4 +1,4 @@
-import {validHexAugmentStats} from './hex-pool-evidence.mjs';
+import {validHexAugmentStats,eligibleMayhemRow} from './hex-pool-evidence.mjs';
 
 export const HEX_RANKINGS_RARITIES = Object.freeze(['Prismatic', 'Gold', 'Silver']);
 
@@ -51,8 +51,9 @@ export function buildHexRankings({game, hexBuilds, publishedAt, sequence = 1}) {
 
     let sampleGames = 0, weightedBaseline = 0;
     const topAugments = [];
-    for (const {id, rarity, withheld, games, winRate, baselineWinRate, pickRate} of stats.rows) {
-      if (withheld || games <= 0 || winRate === null || baselineWinRate === null) continue;
+    for (const row of stats.rows) {
+      if (!eligibleMayhemRow(row)) continue;
+      const {id, rarity, games, winRate, baselineWinRate, pickRate} = row;
       sampleGames += games;
       weightedBaseline += baselineWinRate * games;
       if (!catalog.has(id)) continue;

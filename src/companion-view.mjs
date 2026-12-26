@@ -1,4 +1,5 @@
 import {hexFavoriteIsCurrent} from './core/hex-acquisition.mjs';
+import {hexOptionLimit} from './hex-view.mjs';
 import {hexConfigurationView} from './hex-configuration-view.mjs';
 import {hexDraftView} from './hex-draft-view.mjs';
 import {itemSetControls} from './item-sets-view.mjs';
@@ -235,7 +236,7 @@ function hexCompanionView({data,client,reconnectDraft,slots,round,tab,plan,favor
   const canSelect=client.connected&&client.phase==='ChampSelect'&&client.mode?.id==='hex'&&
    client.session?.myTeam?.find(p=>p.cellId===client.session.localPlayerCellId)?.championId===hero?.key;
   const sourceReference=hexSourceReferenceView(data,hero,boundPlan,configurationStatus.pending,canSelect);
-  workbench=hexConfigurationView({data,hero,round,plan:boundPlan,sourceReference});
+  workbench=hexConfigurationView({data,hero,round,plan:boundPlan,sourceReference,surface:'companion',optionLimit:hexOptionLimit(round)});
  }
  const draft=tab==='recommend'?hexDraftView({data,client:reconnectDraft||client,slots,clickPrepare:!reconnectDraft&&preferences.clickPrepare!==false,readOnly:!!reconnectDraft}):'';
  const menu=`<details class="companion-header-menu companion-navigation-more" data-companion-disclosure="navigation">

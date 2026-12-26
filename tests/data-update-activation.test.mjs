@@ -30,7 +30,7 @@ async function fixture(t,{write=dataService.atomicJSON,promote=renameSync}={}){
  assert.ok(dataService.validSnapshot(next));await dataService.atomicJSON(path.join(cache,'game.json'),old);await dataService.atomicJSON(path.join(bundle,'game.json'),old);
  const imageEntered=deferred(),images=deferred(),handlers=new Map(),published=[],manualTokens=[],itemEntered=deferred(),itemRelease=deferred();let itemData=null;
  const context=vm.createContext({path,fs,renameSync:promote,process:{pid:process.pid},structuredClone,updating:false,root:path.dirname(bundle),storeRoot:path.join(root,'user'),data:old,
-  latestClient:{connected:true,phase:'Lobby'},feedObservation:createFeedObservation(),optionalFeedRevision:0,feedWriterBusy:()=>context.applyingRunes||context.importingItemSet,applyingRunes:false,importingItemSet:false,
+  latestClient:{connected:true,phase:'Lobby'},feedObservation:createFeedObservation({readStatus:async()=>context.latestClient}),optionalFeedRevision:0,feedWriterBusy:()=>context.applyingRunes||context.importingItemSet,applyingRunes:false,importingItemSet:false,
   dataService:{...dataService,collectSnapshot:async()=>structuredClone(next),atomicJSON:(...args)=>write(...args)},
   guard:(name,fn)=>handlers.set(name,fn),publishWindows(){},diagnostic(){},state:{preferences:{}},selectBuildSource(){},pairFiles:[],
   loadBuildSources:async()=>({}),loadOpponentBuildSources:async()=>({}),loadPairStatisticsCache:async()=>({}),loadRankings:async()=>({}),loadPatchNotes:async()=>({}),loadAbilities:async()=>({}),loadHexBuilds:async()=>({}),

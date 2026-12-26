@@ -5,7 +5,7 @@ import {applyPresentation} from './presentation-view.mjs';
 const api=window.hexMicro,root=document.getElementById('hex-micro-root');let state=null,painted=null,context=null,hoverKey='';
 let lastMarkup='',lastReportedView=null,regionsScheduled=false,pointer=null;
 const interaction=holdRenderDuringPointer({document,root,render:()=>render(state),selector:'button[data-action]'});
-function image(kind,id,name){return `<img src="${e(state.images?.[kind+'/'+id]||'../data/images/'+kind+'/'+id+'.png')}" alt="${e(name)}">`;}
+function image(kind,id,name,lazy=false){return `<img${lazy?' loading="lazy" decoding="async"':''} src="${e(state.images?.[kind+'/'+id]||'../data/images/'+kind+'/'+id+'.png')}" alt="${e(name)}">`;}
 function render(value){state=value;if(value?.presentation)applyPresentation(value.presentation);
  const nextContext=JSON.stringify([value?.context,value?.interactionContext,value?.session,value?.active,value?.kind,value?.layout,value?.scale,value?.expanded,value?.hero?.id,value?.routes?.map(route=>route.id)]);
  const sameContext=context===nextContext;
@@ -17,8 +17,12 @@ function render(value){state=value;if(value?.presentation)applyPresentation(valu
  if(!keepHover&&!resizedHover&&(!sameContext||painted?.view!==value?.view||painted?.equipment?.available!==value?.equipment?.available)){
   hoverKey='';api.hover(null).catch(()=>{});
  }
+ // Route revisions include all rows and image overrides. A presentation-only
+ // update can reuse the markup. Economy prices can change within the same view.
+ const sameRoutes=sameContext&&value?.kind==='routes'&&Number.isSafeInteger(value.view)&&painted?.view===value.view;
  painted=value;
  if(!value?.active){if(!sameContext)root.innerHTML='';return;}
+ if(sameRoutes){if(value.view!==lastReportedView)scheduleRegions();return;}
  const collapsed=value.layout==='line';
  if(!sameContext){
   document.documentElement.style.setProperty('--hex-scale',String(value.scale||1));
@@ -76,8 +80,10 @@ function updateHover(point,allowRetry=true){
  if(target&&state?.active){
   if(state.kind==='economy'){
    const row=target.closest('.ally,.enemy'),side=row?.classList.contains('ally')?'ally':'enemy';
-   const index=[...target.parentElement.children].indexOf(target),player=painted?.equipment?.[side]?.players?.[index];
-   if(player){input={side,index,id:player.id};price=player.known?player.value:null;}
+   const players=painted?.equipment?.[side]?.players;
+   const index=target.dataset?Number(target.dataset.economyIndex):players?.length===1?0:-1;
+   const player=players?.[index];
+   if(row&&player&&(!target.dataset||player.id===target.dataset.economyId)){input={side,index,id:player.id};price=player.known?player.value:null;}
   }else{
    const route=target.closest('[data-micro-route]')?.dataset.microRoute;
    if(target.classList.contains('hex-route-caption'))input={kind:'caption',route};

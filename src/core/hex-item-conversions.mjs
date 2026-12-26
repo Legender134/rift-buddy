@@ -6,12 +6,12 @@ import {HEX_OWNED_LIMIT} from './hex-note-limits.mjs';
 const number=n=>String(Math.round(n*100)/100);
 // This is the conversion layer of an item's explicit base stat, never a live
 // panel total, hero fit score or a ranking of which item the player should buy.
-export function hexItemConversions({data,hero,mode='hex',owned=[],options=[],preparedItems=[],inventory=[],inventoryKnown=false}){
+export function hexItemConversions({data,hero,mode='hex',owned=[],options=[],liveOfferIds=options,preparedItems=[],inventory=[],inventoryKnown=false}){
  if(mode!=='hex'||data.patch!==review.patch||data.version?.split('.').slice(0,2).join('.')!==review.patch||!data.champions.some(c=>c.id===hero)||data.augmentError||data.augmentVersion&&data.augmentVersion!==data.version||data.sources?.augmentDescriptions!==review.source.binUrl||data.sources?.items!==`https://ddragon.leagueoflegends.com/cdn/${data.version}/data/zh_CN/item.json`)return [];
  const marks=[...new Set(owned)].slice(0,HEX_OWNED_LIMIT),held=new Set(inventoryKnown===true&&Array.isArray(inventory)?inventory.slice(0,12).filter(i=>Number.isInteger(i?.count)&&i.count>0&&i.count<=6).map(i=>Number(i.id)):[]),ids=[...new Set([...preparedItems.map(i=>Number(i?.id??i)),...held])].slice(0,30);
  const others=id=>marks.some(other=>other!==id&&/转化为|转为|转换为/.test((data.augments.find(a=>a.id===other)?.description||'').replace(/\s+/g,'')));
  return review.rules.flatMap(rule=>{
-  const selected=marks.includes(rule.id);if(!selected&&!options.slice(0,3).includes(rule.id))return [];
+  const selected=marks.includes(rule.id);if(!selected&&!liveOfferIds.slice(0,4).includes(rule.id))return [];
   const a=data.augments.find(a=>a.id===rule.id),disabled=hexCatalogDisabled(data,a);
   // The raw source hash catches coefficient drift hidden by display rounding.
   if(!a||a.key!==rule.key||a.descriptionStatus!=='complete'||a.effectSourceHash!==rule.effectSourceHash||fingerprint(a.description)!==rule.descriptionHash||fingerprint(a.tooltip)!==rule.tooltipHash||disabled&&!selected)return [];

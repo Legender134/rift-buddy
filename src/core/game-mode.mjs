@@ -3,8 +3,15 @@ const riftQueues=[400,420,430,440,490];
 const modeFamily=mode=>['CLASSIC','PRACTICETOOL'].includes(mode)?'rift':['ARAM','KIWI'].includes(mode)?'aram':mode;
 export function identifyMode(value={}){
  const queueId=Number(value.queueId),mode=String(value.gameMode||'').trim().toUpperCase(),map=Number(value.mapId??value.mapNumber);
- if(value.modeConflict===true||riftQueues.includes(queueId)&&(mode&&modeFamily(mode)!=='rift'||Number.isInteger(map)&&map>0&&map!==11))return {id:null,label:'模式信息不一致，请刷新客户端',supported:false};
- if(queueId===2400||mode==='KIWI')return {id:'hex',label:'海克斯大乱斗',supported:true};
+ const hex=queueId===2400||mode==='KIWI',knownMap=Number.isInteger(map)&&map>0;
+ const riftConflict=riftQueues.includes(queueId)&&(mode&&modeFamily(mode)!=='rift'||knownMap&&map!==11);
+ // Live Client can still report the previous map during a queue switch.
+ // Only an explicit matching queue and KIWI mode can outrank that reading.
+ // The live guide independently checks mapId before using inventory.
+ const liveHex=queueId===2400&&mode==='KIWI'&&Number.isFinite(value.gameTime)&&Number(value.mapNumber)===map;
+ const hexConflict=hex&&(mode&&modeFamily(mode)!=='aram'||knownMap&&map!==12&&!liveHex||queueId>0&&queueId!==2400);
+ if(value.modeConflict===true||riftConflict||hexConflict)return {id:null,label:'模式信息不一致，请刷新客户端',supported:false};
+ if(hex)return {id:'hex',label:'海克斯大乱斗',supported:true};
  if([450,720].includes(queueId))return {id:'aram',label:'普通大乱斗',supported:false};
  if(queueId===480)return {id:'swiftplay',label:'快速模式 · 独立出门与阶段规则尚未支持',supported:false};
  if(mode==='PRACTICETOOL'&&map===11)return {id:'rift',label:'训练模式 · 峡谷参考',supported:true};

@@ -1,13 +1,6 @@
-/* The route host replaces the shell, so the width transition lives on #app. */
-@property --sidebar-width {
-  syntax: '<length>';
-  inherits: true;
-  initial-value: 232px;
-}
-
+/* Commit workspace geometry once. Keep motion on the sidebar controls. */
 #app:has(> .sidebar-shell) {
   --sidebar-width: 232px;
-  transition: --sidebar-width 220ms ease;
 }
 
 #app:has(> .sidebar-shell[data-sidebar-collapsed='true']) {

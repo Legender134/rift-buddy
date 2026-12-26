@@ -33,19 +33,26 @@ internal static class WindowObserver {
         }
         return result;
     }
-    private static WindowInfo Find(HashSet<uint> pids, IntPtr active) {
-        WindowInfo best = null;
+    private static void Find(HashSet<uint> clients, HashSet<uint> games, IntPtr active, out WindowInfo client, out WindowInfo game) {
+        client = game = null;
+        if (clients.Count == 0 && games.Count == 0) return;
+        WindowInfo bestClient = null, bestGame = null;
         EnumWindows((window, unused) => {
             uint pid; GetWindowThreadProcessId(window, out pid);
-            if (!pids.Contains(pid) || !IsWindowVisible(window)) return true;
+            bool isGame = games.Contains(pid);
+            if ((!isGame && !clients.Contains(pid)) || !IsWindowVisible(window)) return true;
             Rect r;
             if ((DwmGetWindowAttribute(window, 9, out r, Marshal.SizeOf(typeof(Rect))) != 0 || !Usable(r)) && !GetWindowRect(window, out r)) return true;
             if (!Usable(r)) return true;
             var current = new WindowInfo { x = r.Left, y = r.Top, width = r.Right - r.Left, height = r.Bottom - r.Top, minimized = IsIconic(window), foreground = window == active };
-            if (best == null || current.foreground || !best.foreground && (long)current.width * current.height > (long)best.width * best.height) best = current;
+            var best = isGame ? bestGame : bestClient;
+            if (best == null || current.foreground || !best.foreground && (long)current.width * current.height > (long)best.width * best.height) {
+                if (isGame) bestGame = current; else bestClient = current;
+            }
             return true;
         }, IntPtr.Zero);
-        return best;
+        client = bestClient;
+        game = bestGame;
     }
     private static bool Usable(Rect r) { return r.Right - r.Left >= 200 && r.Bottom - r.Top >= 100; }
     private static bool ExclusiveFullscreen() {
@@ -62,9 +69,9 @@ internal static class WindowObserver {
         do {
             try {
                 var active = GetForegroundWindow();
-                var client = Find(Pids("LeagueClientUx"), active);
+                WindowInfo client, game;
                 var gamePids = Pids("League of Legends");
-                var game = Find(gamePids, active);
+                Find(Pids("LeagueClientUx"), gamePids, active, out client, out game);
                 uint foregroundPid = 0;
                 if (active != IntPtr.Zero) GetWindowThreadProcessId(active, out foregroundPid);
                 bool gameForeground = gamePids.Contains(foregroundPid);

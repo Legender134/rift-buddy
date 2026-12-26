@@ -10,7 +10,14 @@ let state=null;
 
 const imgSrc=(kind,id)=>state?.images?.[kind+'/'+id]||'../data/images/'+kind+'/'+id+'.png';
 
+let frame=null,lastRegions='',lastMarkup='',lastOffer='';
 function reportRegions(){
+ if(frame!==null)return;
+ if(typeof requestAnimationFrame!=='function')return measureRegions();
+ frame=requestAnimationFrame(measureRegions);
+}
+function measureRegions(){
+ frame=null;
  if(!Number.isSafeInteger(state?.layoutVersion))return;
  const rows=[...root.querySelectorAll('[data-pick-id]')].map(button=>{
   const {x,y,width,height}=button.getBoundingClientRect();
@@ -18,7 +25,11 @@ function reportRegions(){
  });
  const {width,height}=root.getBoundingClientRect?.()||{};
  const scale=normalizePresentation(state?.presentation).textScale;
- api.regions(rows,{width,height,scale,offerRevision:state.offerRevision,layoutVersion:state.layoutVersion}).catch(()=>{});
+ const meta={width,height,scale,offerRevision:state.offerRevision,layoutVersion:state.layoutVersion};
+ const signature=JSON.stringify([rows,meta]);
+ if(signature===lastRegions)return;
+ lastRegions=signature;
+ api.regions(rows,meta).catch(()=>{if(lastRegions===signature)lastRegions='';});
 }
 
 function statRow(label,rate,delta,missing='—',baseline=''){
@@ -80,14 +91,33 @@ function comparisonView(verdict,complete){
  </div>`;
 }
 
+function paint(markup){
+ const offer=JSON.stringify([state?.offerRevision,state?.layoutVersion,state?.kind]);
+ if(offer===lastOffer&&markup===lastMarkup)return;
+ const grid=offer===lastOffer&&root.querySelector?.('.scan-grid');
+ if(grid){
+  const template=document.createElement('template');
+  template.innerHTML=markup;
+  const next=template.content.querySelector('.scan-grid');
+  if(next&&grid.dataset.cols===next.dataset.cols){
+   for(const [index,card] of [...next.children].entries()){
+    const old=grid.children[index];
+    if(!old.isEqualNode(card))old.replaceWith(card);
+   }
+   while(grid.previousElementSibling)grid.previousElementSibling.remove();
+   grid.before(...[...next.parentElement.children].filter(node=>node!==next));
+  }else root.innerHTML=markup;
+ }else root.innerHTML=markup;
+ lastOffer=offer;lastMarkup=markup;
+}
 function render(value){
  state=value;
  if(value?.presentation)applyPresentation(value.presentation);
- if(!value){root.innerHTML='';reportRegions();return;}
+ if(!value){lastRegions='';paint('');return;}
  if(value.kind==='recording'||value.kind==='recorded'||value.kind==='picked'){
   const recorded=value.kind==='recorded';
   const undo=recorded?`<button type="button" class="scan-pick" data-pick-id="${e(value.id)}" data-layout-version="${e(value.layoutVersion)}" aria-label="撤销本轮记录 ${e(value.name)}">撤销</button>`:'';
-  root.innerHTML=`<div class="scan-toast hud-surface"><img src="${e(imgSrc('augment',value.id))}" alt=""><span role="status">${value.kind==='recording'?'正在记录':recorded?'本轮已记录':'已同步'} <b>${e(value.name)}</b></span>${undo}</div>`;
+  paint(`<div class="scan-toast hud-surface"><img src="${e(imgSrc('augment',value.id))}" alt=""><span role="status">${value.kind==='recording'?'正在记录':recorded?'本轮已记录':'已同步'} <b>${e(value.name)}</b></span>${undo}</div>`);
   reportRegions();
   return;
  }
@@ -121,13 +151,13 @@ function render(value){
  const alert=value.error?'':comparisonView(verdict,complete);
  const notice=value.notice||(complete&&verdict?.bestId===null&&!verdict.rerollSuggested?verdict.summary:'');
  const body=value.error?`<div class="scan-empty hud-surface" role="status">${e(value.error)}${value.diagnosticOnly?' · 截图诊断':''}</div>`:`<div class="scan-grid" data-cols="${slotCount}">${cardsHtml}</div>`;
- root.innerHTML=`<div class="scan-wrap">${notice?`<div class="scan-empty hud-surface" role="status">${e(notice)}</div>`:''}${alert}${body}</div>`;
+ paint(`<div class="scan-wrap">${notice?`<div class="scan-empty hud-surface" role="status">${e(notice)}</div>`:''}${alert}${body}</div>`);
  reportRegions();
 }
 
 root.addEventListener('click',event=>{
  const button=event.target.closest('[data-pick-id]');
- if(button)api.pick(Number(button.dataset.pickId),Number(button.dataset.layoutVersion)).catch(()=>{});
+ if(button&&button.isConnected!==false&&Number(button.dataset.layoutVersion)===state?.layoutVersion&&!state.diagnosticOnly)api.pick(Number(button.dataset.pickId),Number(button.dataset.layoutVersion)).catch(()=>{});
 });
 window.addEventListener('resize',reportRegions);
 if(typeof ResizeObserver==='function')new ResizeObserver(reportRegions).observe(root);

@@ -21,9 +21,11 @@ export function createAcceptedGameReader({root,fallbackRoot,keys,clock}={}){
   }));
   const fingerprint=stats.includes(null)?null:stats.join('|');
   if(fingerprint===null||cached?.fingerprint!==fingerprint||(expected&&expected!==cached.identity)){
-   const manual=await readManualBase(root,{includeData:true});
+   const [manual,bundled]=await Promise.all([
+    readManualBase(root,{includeData:true}),bundleRoot?readValidatedSnapshot(bundleRoot):null,
+   ]);
    const {data:manualSnapshot,...manualBase}=manual??{};
-   const bundledSnapshot=bundleRoot?(await readValidatedSnapshot(bundleRoot))?.data:undefined;
+   const bundledSnapshot=bundled?.data;
    let data=pureGameSnapshot(selectNewestSnapshot([manualSnapshot,bundledSnapshot]));
    const generation=await createDataGenerationCache({root,getData:()=>data,prepare:async bundle=>pureGameSnapshot(bundle.game),replace:next=>{data=next;},manualBase:manual?manualBase:null,...(keys?{keys}:{}),...(clock?{clock}:{})});
    // A temporarily unreadable file can leave a usable fallback. Retry that read

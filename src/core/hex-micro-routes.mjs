@@ -68,9 +68,12 @@ export function hexMicroFallback({data,hero,items=[],augments=[],reference=null,
  const clean=value=>String(value||'').replace(/<br\s*\/?>/gi,'；').replace(/<[^>]+>/g,'').replace(/@[^@]+@/g,'〔动态〕').replace(/\s+/g,' ').slice(0,78);
  const catalog=new Map(data.augments.map(row=>[row.id,row]));
  const referenceIds=sourceOnly?hexCurrentAugmentIds(data,reference.augmentIds):[];
- const references=augments.some(a=>a.offered)?[]:referenceIds.map(id=>catalog.get(id));
+ const hand=augments.filter(a=>a.offered);
+ const references=hand.length?[]:referenceIds.map(id=>catalog.get(id));
+ // Keep the whole live hand visible when a long owned list fills the card.
+ const visible=hand.length&&augments.length>7?[...hand,...augments.filter(a=>!a.offered)]:augments;
  const choices=[],seen=new Set();
- for(const a of [...augments,...references]){
+ for(const a of [...visible,...references]){
   const record=catalog.get(a.id);
   if(seen.has(a.id)||!record||!a.name?.trim()||!a.owned&&!a.offered&&hexCatalogDisabled(data,record))continue;
   seen.add(a.id);

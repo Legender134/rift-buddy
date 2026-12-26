@@ -83,7 +83,7 @@ import {renderSettingsView} from './controllers/settings-view.mjs';
 import {
  renderPickerTiles,
  renderPickerView,
- renderDraftFiltersModal,
+ renderDraftFiltersModal,patchDraftFiltersModal,
  renderCatalogJsonModal,
  renderMoveSlotModal,
  renderAssignImportModal,
@@ -116,11 +116,11 @@ import {attributeReference} from './core/skill-summary.mjs';
 import {preparationSummary,runeApplicationKey} from './preparation-view.mjs';
 import {loadoutSelector,runeSelector,skillSelector,comboSourceLinks,laterItemSelector,bottomQuestPlanControl,gearSelector,sourceOpponentNotice} from './build-options-view.mjs';
 import {augmentCategories,AUGMENT_CATEGORIES} from './core/hex-compare.mjs';
-import {renderHexComparison,renderHexSourceReference,renderHexAdvice} from './hex-view.mjs';
+import {hexOptionLimit,renderHexComparison,renderHexSourceReference,renderHexAdvice} from './hex-view.mjs';
 import {createHexRoundStore,hexRoundForHero} from './core/hex-round.mjs';
 import {hexAugmentReference} from './core/hex-augment-reference.mjs';
 import {resolveHexAugmentInput} from './core/hex-recommendations.mjs';
-import {preserveOverlay,foldConfigurationSections} from './overlay.mjs';
+import {preserveHexInput,hexInputKey,replacingHexInput,preserveOverlay,foldConfigurationSections} from './overlay.mjs';
 import {createClientSync} from './core/async-tasks.mjs';
 import {currentPlayerSelection,phaseLabel} from './core/guide.mjs';
 import {createPreparationStore,createRuneApplicationState,recommendationKey,configurationPatch,configurationKey as buildChoiceKey,CONFIGURATION_FIELDS,preparationIdentity,recallPreparation,validatePreparation} from './core/preparation.mjs';
@@ -139,7 +139,7 @@ import {patchChampionUsage} from './champion-usage-view.mjs';
 import {holdRenderDuringPointer} from './pointer-render.mjs';
 import {advancedHistoryFilters} from './match-history-filters-view.mjs';
 import {createOngoingGameController} from './ongoing-game-controller.mjs';
-import {ongoingGameView} from './ongoing-game-view.mjs';
+import {ongoingGameView,patchOngoingPlayers} from './ongoing-game-view.mjs';
 import {captureScroll,restoreScroll} from './scroll-state.mjs';
 import {ongoingGameAnalysisView} from './ongoing-game-analysis-view.mjs';
 import {analyzeAkariHistory,analyzeAkariTeam,compactAkariTimeline,inferHistoricalGroups} from './core/akari/bridge.mjs';
@@ -233,9 +233,11 @@ async function changeWindowBuildSource(source){
  finally{if(pendingBuildSourceEpoch===epoch){pendingBuildSourceEpoch=null;buildSourceDraft=null;drainExternalState();}}
 }
 const historyRequest=(operation,payload)=>api.matchHistory?api.matchHistory(operation,payload):Promise.reject(Error('请在桌面版连接客户端后查询战绩'));
+let historyAssetGeneration=0;
 function currentHistoryCards(shown){
  const tab=shown.tabs.find(t=>t.id===shown.current);
- return historyCardsView({...shown,tabs:tab?.page?[{...tab,page:{...tab.page,fullAnalysis:tab.analysis}}]:shown.tabs},data);
+ const cards=historyCardsView({...shown,assetGeneration:historyAssetGeneration,tabs:tab?.page?[{...tab,page:{...tab.page,fullAnalysis:tab.analysis}}]:shown.tabs},data);
+ return {...cards,openTabs:shown.tabs.map(({id})=>id)};
 }
 function refreshHistoryAnalysis(tab){
  if(!tab?.page)return;
@@ -282,19 +284,22 @@ const history=createHistoryController({request:historyRequest,analyze:analyzeAka
   if(historySearchLayer&&overlay.firstElementChild===historySearchLayer)closeOverlay();
   historySearchIntent=null;historySearchLayer=null;historySearchResults=null;
  }
+ // Background page loads also create and label tabs in the shared strip.
+ if(change?.tabId!=null&&change.tabId!==history.state.current&&change.type!=='loading')return;
  if(route!=='history')historySearchIntent=null;
  if(route==='history'&&data){
  if(change?.type==='collection-progress'){
-  if(change.tabId!==history.state.current)return;
   const status=app.querySelector('[data-history-collection-progress]');
   if(status)status.textContent=`正在收集更多对局，已加载 ${change.loaded} 局`;
   const filtered=change.filtered&&app.querySelector('[data-history-filter-progress]');
   if(filtered)filtered.textContent=`收集结果：已扫描 ${change.scanned} 局，匹配 ${change.loaded} 局。单次最多扫描 500 局，仅保留匹配结果。`;
   return;
  }
- // A profile shows only in its own tab; a background tab's late profile needs no render.
- if(change?.type==='profile'&&change.tabId!==history.state.current)return;
- if(change?.type==='detail'){if(change.tabId!==history.state.current)return;if(updateHistoryCards(change)!==false)return;}render();presentHistorySearchResults();if(history.state.error)toast(history.state.streamer?'查询失败，请检查连接':history.state.error,true);}}});
+ if((change?.type==='detail'||change?.type==='replay')&&updateHistoryCards(change)!==false)return;
+ render();presentHistorySearchResults();
+ if(history.state.error)toast(history.state.streamer?'查询失败，请检查连接':history.state.error,true);
+ }
+}});
 function acceptChampionUsage(value){
  if(!value||!Number.isSafeInteger(value.revision)||championUsage&&value.revision<=championUsage.revision)return;
  const accountChanged=!!championUsage&&value.session!==championUsage.session;
@@ -306,18 +311,31 @@ function acceptChampionUsage(value){
 const historyTooltips=bindHistoryTooltips({document,getData:()=>data,
  allow:element=>route==='history'&&!windowLayout.docked&&!element.closest('[hidden]')&&historyHoverTab?.id===history.state.current&&historyHoverPrivate===!!history.state.streamer,
  getGame:element=>historyGameProjection(historyHoverTab,Number(element.dataset.tipGame??element.closest('[data-history-match]')?.dataset.historyMatch))});
-// Loading ten players emits a change per page, rank and sample batch, and each
-// one repaints the whole page. Paint at most every 150 ms; the last change still paints.
+// Loading ten players emits many partial updates. Batch those by player.
 let ongoingPainted=0,ongoingPaint=null;
-function paintOngoing(){ongoingPaint=null;if(route!=='ongoing'||windowLayout.docked||!data)return;ongoingPainted=performance.now();render();}
+const ongoingChanges=new Set();
+function paintOngoing(){
+ ongoingPaint=null;
+ const changed=new Set(ongoingChanges);ongoingChanges.clear();
+ if(route!=='ongoing'||windowLayout.docked||!data)return;
+ ongoingPainted=performance.now();
+ if(!changed.size||!patchOngoingPlayers(app,ongoing.state,data,changed))render();
+}
 const ongoing=createOngoingGameController({request:historyRequest,analyze:analyzeAkariHistory,teamAnalyze:analyzeAkariTeam,infer:inferHistoricalGroups,compact:compactAkariTimeline,onChange:change=>{
  if(change?.type==='account-reset'){
   clearOngoingPresentation();
   if(overlay.querySelector('#ongoing-note-input'))closeOverlay();
   for(const surface of app.querySelectorAll('.ongoing-page'))surface.hidden=true;
  }
- if(route!=='ongoing'||windowLayout.docked||!data||ongoingPaint!==null)return;
- const wait=change?.type==='account-reset'?0:150-(performance.now()-ongoingPainted);
+ if(route!=='ongoing'||windowLayout.docked||!data)return;
+ if(change?.type!=='player'){
+  if(ongoingPaint!==null)clearTimeout(ongoingPaint);
+  ongoingChanges.clear();paintOngoing();return;
+ }
+ ongoingChanges.add(change.key);
+ for(const key of change.groupKeys||[])ongoingChanges.add(key);
+ if(ongoingPaint!==null)return;
+ const wait=150-(performance.now()-ongoingPainted);
  if(wait<=0)paintOngoing();else ongoingPaint=setTimeout(paintOngoing,wait);
 }});
 const ongoingTooltips=bindHistoryTooltips({document,attribute:'data-ongoing-tip',getData:()=>data,allow:element=>route==='ongoing'&&!windowLayout.docked&&!element.closest('[hidden]'),render:(element,value)=>value?ongoingTooltipView(ongoing.state,element,value):''});
@@ -357,7 +375,7 @@ function resetHistoryPresentation(){
  if(vueRoutes.current==='history')vueRoutes.unmount();
 }
 function clearOngoingPresentation(){
- if(ongoingPaint!==null){clearTimeout(ongoingPaint);ongoingPaint=null;}
+ if(ongoingPaint!==null){clearTimeout(ongoingPaint);ongoingPaint=null;ongoingChanges.clear();}
  ongoingTooltips.close();
 }
 const RIFT_HUB_ROUTES=new Set(['rankings','builds','reference','patches']);
@@ -377,7 +395,10 @@ function changeRoute(next){
   ongoing.stop();
   if(overlay.firstElementChild)closeOverlay();
  }
- if(previous==='history'&&next!==previous){historyHoverTab=null;historyTooltips.close();}
+ if(previous==='history'&&next!==previous){
+  if(typeof history!=='undefined')history.clearReview?.();
+  historyHoverTab=null;historyTooltips.close();
+ }
 }
 let ongoingObservedPhase='Offline';
 function acceptOngoingClient(value){
@@ -390,7 +411,7 @@ async function ongoingAction(action,el){
  if(action==='ongoing-refresh')await ongoing.refresh({force:true});
  else if(action==='ongoing-player-refresh')await ongoing.reloadPlayer(key);
  else if(action==='ongoing-exit-draft')await ongoing.exitDraft();
- else if(action==='ongoing-clear'){clearOngoingPresentation();ongoing.stop();ongoing.clear();ongoing.start();await ongoing.refresh();}
+ else if(action==='ongoing-clear'){clearOngoingPresentation();ongoing.stop();ongoing.clear();ongoing.start();}
  else if(action==='ongoing-history'&&member?.puuid){
   const {source,count,streamer}=ongoing.state.settings,options={puuid:member.puuid,server:ongoing.state.roster?.server||'',source};
   history.state.streamer=streamer;changeRoute('history');render();
@@ -470,7 +491,7 @@ async function historyAction(action,el,background=false){
  else if(action==='history-note-save'&&tab?.page){const notes=ongoing.state.notes;notes[tab.page.player.puuid]=String(document.querySelector('[data-history-tool="note"]')?.value||'').replace(/[\u0000-\u001f\u007f]/g,'').slice(0,200);for(const key of Object.keys(notes).slice(0,-300))delete notes[key];render();}
  else if(action==='history-simulate'&&tab?.page){const game=(tab.review?.id===id?tab.details[id]?.game:null)||tab.page.games.find(g=>g.id===id);if(game){changeRoute('ongoing');closeOverlay();await ongoing.setDraft({...game,server:tab.page.server});render();}}
  else if(action==='history-stop')history.stop();
- else if(action==='history-replay')await history.replay(id,el.dataset.replay);
+ else if(action==='history-replay'&&!el.disabled)await history.replay(id,el.dataset.replay);
  else if(action==='history-champion')history.filter('champion',id);
  else if(action==='history-filter-clear'&&tab){tab.filter={};history.filter('excludePve',true);}
  else if(action==='history-rule-add'&&tab){const advanced=tab.filter.advanced||{mode:'all',rules:[]};if(advanced.rules.length<20)history.filter('advanced',{...advanced,rules:[...advanced.rules,{scope:'self',field:'kills',measure:'value',operator:'>=',value:'0'}]});}
@@ -487,12 +508,30 @@ let data,saved,savedBase,boot,slots=initialSlots(),results=[],resultsSignature='
 let rankingSource=null,rankingRole='top',rankingQuery='',rankingSort='rank';
 let rankingProvider='opgg',nationalTier='emerald_plus',nationalController=null,nationalDetail=null;
 const nationalRankInput=()=>({kind:'rankings',tier:nationalTier});
-const nationalState=()=>nationalController||=createNationalReferenceController({request:input=>{if(!api.nationalReference)throw Error('此预览不支持国服查询');return api.nationalReference(input);},getData:()=>data,getGeneration:()=>dataState.baseGeneration(),onChange:()=>{render();repaintNationalDetail();}});
-const rankingContent=(compact=false)=>rankingProvider==='tencent101'?nationalRankingsView(data,{tier:nationalTier,role:rankingRole,query:rankingQuery,sort:rankingSort,state:nationalState().snapshot(nationalRankInput()),compact}):rankingsView(data,{...rankingOptions(),compact});
+const nationalState=()=>nationalController||=createNationalReferenceController({request:input=>{if(!api.nationalReference)throw Error('此预览不支持国服查询');return api.nationalReference(input);},getData:()=>data,getGeneration:()=>dataState.baseGeneration(),onChange:({key})=>scheduleNationalPaint(key)});
+const nationalPaints=new Set();
+let nationalFrame=null;
+function scheduleNationalPaint(key){
+ nationalPaints.add(key);
+ if(nationalFrame!==null)return;
+ nationalFrame=requestAnimationFrame(()=>{
+  nationalFrame=null;
+  const board=rankingProvider==='tencent101'&&(windowLayout.docked?companionTab==='rankings':route==='rankings')
+   &&nationalPaints.has(nationalState().keyFor(nationalRankInput()));
+  const detail=nationalDetail&&nationalDetail.generation===dataState.baseGeneration()&&overlay.querySelector('[data-national-detail]')
+   &&nationalPaints.has(nationalState().keyFor(nationalDetail.input));
+  nationalPaints.clear();
+  if(board)render();
+  if(detail)repaintNationalDetail();
+ });
+}
+const rankingContent=(compact=false,resultsOnly=false)=>rankingProvider==='tencent101'?nationalRankingsView(data,{tier:nationalTier,role:rankingRole,query:rankingQuery,sort:rankingSort,state:nationalState().snapshot(nationalRankInput()),compact,resultsOnly}):rankingsView(data,{...rankingOptions(),compact,resultsOnly});
 function repaintNationalDetail(){
  if(!nationalDetail||!overlay.querySelector('[data-national-detail]'))return;
+ const restore=preserveOverlay(overlay);
  const current=nationalDetail.generation===dataState.baseGeneration(),input=nationalDetail.input;
  overlay.innerHTML=`<div class="modal-backdrop" data-backdrop="true"><section class="modal" role="dialog" aria-modal="true" aria-label="国服配置参考">${nationalBuildView(data,input,current?nationalState().snapshot(input):{error:'基础资料已变化，请关闭后重新打开国服参考。'})}</section></div>`;
+ restore();
 }
 let patchVersion='',patchQuery='';
 let referenceHero='',referenceQuery='',referenceRole='all',referenceTab='skills',referenceSkill='Q',referenceVariant=0;
@@ -555,10 +594,17 @@ function acceptHexRound(value){
  if(dataReady&&(route==='hex'||windowLayout.docked))render();
  if(dataReady&&buildView?.hexWorkbench)renderBuild();
 }
-let hexHeroSelectionRevision=0;
+let hexHeroSelectionRevision=0,overlayChanges;
+function currentOverlayRevision(){
+ // Include synchronous replacements before capturing the owner.
+ if(overlayChanges?.takeRecords().length)overlayRevision++;
+ return overlayChanges?overlayRevision:0;
+}
 function hexChoiceOwner(){
+ const revision=currentOverlayRevision(),drawer=typeof buildView==='undefined'?null:buildView,workbench=drawer?.hexWorkbench;
  const layer=overlay.firstElementChild,page=route,docked=windowLayout.docked,tab=companionTab,context=selectionRequestContext();
- return ()=>overlay.firstElementChild===layer&&route===page&&windowLayout.docked===docked&&(!docked||companionTab===tab)&&selectionRequestContext()===context;
+ return ()=>currentOverlayRevision()===revision&&(!drawer||buildView===drawer&&drawer.hexWorkbench===workbench)
+  &&overlay.firstElementChild===layer&&route===page&&windowLayout.docked===docked&&(!docked||companionTab===tab)&&selectionRequestContext()===context;
 }
 async function chooseHexHero(id,{preview=false}={}){
  const revision=++hexHeroSelectionRevision;
@@ -576,8 +622,10 @@ async function changeHexRound(operation,id,element){
  if(operation==='own'){pendingHexRecords.add(context);if(element)element.disabled=true;}
  try{
   const next=await api.hexRound({operation,id,context,revision});
+  if(!next||next.revision<hexRoundSnapshot.revision)return false;
   acceptHexRound(next);refreshHexNotes();
-  return true;
+  const accepted=[hexRoundSnapshot.live,hexRoundSnapshot.manual].find(row=>row?.context===context);
+  return !!accepted&&accepted.hero===record.hero;
  }finally{
   if(operation==='own'){pendingHexRecords.delete(context);if(element)element.disabled=false;}
  }
@@ -756,7 +804,7 @@ let buildReturn=null,guideSelection=null,lastGuideSyncKey='',guideSyncChain=Prom
 const app=document.getElementById('app'),overlay=document.getElementById('overlay-root');
 const renderInteraction=holdRenderDuringPointer({document,root:app,render,compositionSelector:'input:not([type]),input[type=text],input[type=search],input[type=url],textarea',compositionContext:()=>route+':'+windowLayout.docked+(route==='history'?':'+history.current()?.id+':'+history.current()?.ticket:'')});
 const restoredDraftRenderInteraction=holdRenderDuringPointer({document,root:{contains:node=>app.contains(node)&&document.activeElement?.restoredChangeDraft===true},render,selector:'button[data-action]'});
-const buildRenderInteraction=holdRenderDuringPointer({document,root:overlay,render:renderBuild});
+const buildRenderInteraction=holdRenderDuringPointer({document,root:overlay,render:renderBuild,compositionSelector:'[data-hex-option-input]',compositionContext:()=>hexRoundForHero(hexRoundSnapshot,buildView?.id)?.context});
 const vueRoutes=createVueRouteHost();
 const referenceFocus=createReferenceFocusController({app,getState:()=>({windowLayout,route,referenceKind,referenceItemMode,referenceItem,referenceHero,referenceTab,referenceRuneId,referenceShardRow,data})});
 const captureItemReferenceFocus=()=>referenceFocus.captureItemReferenceFocus();
@@ -891,6 +939,7 @@ function acceptDataState(change,before){
  const factoryChanged=change.baseChanged||change.catalogChanged||change.sourceChanged||change.keys.includes('pairStatistics');if(factoryChanged)recommendationFactoryGeneration++;
  if(factoryChanged||change.keys.includes('catalogInfo'))recommendationStaticRevision++;
  if(change.baseChanged||change.keys.some(key=>key==='augments'||key==='hexBuilds'))manageHexStatistics(change.data);
+ if(change.baseChanged||change.assetsChanged)historyAssetGeneration++;
  if(change.baseChanged||change.assetsChanged||change.keys.includes('patchNotes'))renderedItemReference=null;
  data=change.data;bindPlayerBuildPreferences();
  if(!dataReady||change.origin!=='remote')return;
@@ -1051,6 +1100,7 @@ function render(){
  if(renderInteraction.defer()||restoredDraftRenderInteraction.defer())return;
  const poolTab=app.querySelector('.hex-config-pool-tabs input:checked'),poolSelection=poolTab?{name:poolTab.name,value:poolTab.value}:null;
  if((route!=='history'||windowLayout.docked)&&renderedDisclosureScope.startsWith('main:history:'))history.clearReview();
+ if(overlay.querySelector('[data-draft-filters]'))patchDraftFiltersModal(overlay,{style,data,currentPairTargets,pairRefreshStatus});
  const ballotKey=overlay.querySelector('[data-action="room-adopt-ballot"][data-key]')?.dataset.key;
  if(ballotKey&&!roomBallotBoard(room,publicDraftContext(),data.champions,{scope,soloRole:taskOwnRole(),clientSession:client.connected?client.session:null,party:currentParty(),...publicDraftOptions(),patch:data.patch,catalogStatus:data.catalogInfo?.status}).some(row=>row.key===ballotKey))closeOverlay();
  const formFocus=app.contains(document.activeElement)&&(['history','ongoing','settings','room'].includes(route)||windowLayout.docked&&companionTab==='room')&&document.activeElement.matches('input,textarea,select')?{room:document.activeElement.tagName==='INPUT'&&/^room-(nick|invite|pin|relay-room|relay-url)$/.test(document.activeElement.id),tag:document.activeElement.tagName,id:document.activeElement.id,data:{...document.activeElement.dataset},value:document.activeElement.value,start:document.activeElement.selectionStart,end:document.activeElement.selectionEnd}:null;
@@ -1111,6 +1161,7 @@ function render(){
   const ownPrepared=clientPreparationPlan(data,preparation||prepared.currentOnly);
   const focusScope=JSON.stringify([client.connected,client.phase,client.game?.gameId||'',own,client.mode?.id||'']);
   if(plan)maybeRefreshBuild(plan.selection.id,plan.selection.role,plan.selection.mode);
+  const restoreHex=preserveHexInput(app);
   lastRenderedClient=clientRenderIdentity(client);replacingApp=true;try{app.innerHTML=companionView({data,client,heroAction:renderedHeroAction,reconnectDraft,partyRangeMode:partyRangeMode(saved.draft?.partyRangeMode),displayedRoster:companionDisplayRoster(),hexRound:hexRoundForHero(hexRoundSnapshot,companionPreview?.id)||hexRoundSnapshot.live||hexRoundSnapshot.manual,enemyRoles:saved.draft?.enemyRoles,connectionBusy:manualSyncing,slots,unassigned,enemy,bans:clientBans,scope,soloRole,playerPosition:saved.draft?.playerPosition,preselection:displayedPreselection(),style,tab:companionTab,results,ballotKeys:room?.mode!=='idle'&&room?.ballots?results.map(r=>proposalKey(roomResultProposal(r))):[],generating,error:recommendationError,preparation,plan,favorites:saved.favorites,preferences:{...saved.preferences,ongoing:{...saved.preferences.ongoing,streamer:history.state.streamer}},room,roomContent:companionTab==='room'?roomPanelHTML():'',rankings:companionTab==='rankings'?rankingContent(true):'',activePlan:activeCreativePlan,adoptedShare:lastAdoptedRoomShare,draftNotice:draftPositionNotice()||creativePlanNotice,preparationStatus:clientPreparing?{message:'正在预选并配置…'}:ownPrepared&&clientPreparationStatuses.get(clientPreparationKey(client,ownPrepared)),configurationStatus:{heroStatistics:plan?championStatisticsView(client,data,plan.selection):'',rankedAdvice:plan?rankedConfigurationAdvice(client,data,plan.selection,plan.build,saved.draft?.enemyRoles):null,pending:clientPreparing||runeApplying||!!itemSetPending,itemSetStatuses,clientControls:clientControls(plan,'companion'),refreshing:refreshingBuilds.has(configurationKey),error:buildErrors.get(configurationKey),enemyIds:publicMatchupIds(),publicContext:matchupPreparationContext(),opponentId:plan?chosenMatchupOpponent(plan.selection)?.id||'':'',matchupStatus:plan?matchupFocusStatus(plan.selection):'',opponentRefresh:plan?opponentRefreshStatus(plan.selection):{}},applied:!!preparation&&runeAppliedKeys.has(runeApplicationKey(own,preparation.build.role,preparation.build.runePage)),guideAutoShow:saved.preferences.guideAutoShow!==false,appVersion:boot.version,pairRefresh:pairRefreshStatus(),recovery:stateRecovery,taskControls:taskControls(prepared.task),taskPlan:prepared.task,taskComparing:draftComparing,claimingPosition:claiming,showAllCandidates}).replaceAll('loading="lazy"','loading="eager"');}finally{replacingApp=false;}
   const content=document.querySelector('.companion-content');content.dataset.view=view;content.dataset.disclosureScope=disclosureScope;content.dataset.focusScope=focusScope;
   renderedDisclosureScope='companion:'+disclosureScope;disclosureState.restore(renderedDisclosureScope,app);markNewRoomProposals(previousProposals);
@@ -1118,14 +1169,16 @@ function render(){
   if(disclosureFocus.scope===renderedDisclosureScope&&old?.dataset.focusScope===focusScope)disclosureState.restoreFocus(disclosureFocus.key,app);
   const scroll=companionScroll.get(view);content.scrollTop=scroll?.top||0;restoreScroll(app,scroll?.inner);
   renderedSelectContext=appSelectionContext(prepared);reflectRunePending();
+  restoreHex();
   if(view==='rankings'&&old?.dataset.view===view&&rankingFocus)restoreRankingFocus(rankingFocus);
-  if(focus&&(focus.room&&companionTab==='room'||old?.dataset.focusScope===focusScope)){const target=focus.id?document.getElementById(focus.id):[...app.querySelectorAll('button,input,select')].find(control=>control.tagName===focus.tag&&Object.keys(focus.data).length&&Object.entries(focus.data).every(([key,value])=>control.dataset[key]===value));if(target&&!target.disabled&&(!focus.room||!target.readOnly)){if(focus.room){target.value=focus.value;if(['room-nick','room-relay-url'].includes(target.id))target.restoredChangeDraft=true;}target.focus({preventScroll:true});if(focus.room)try{target.setSelectionRange(focus.start,focus.end);}catch{}}}return;
+  if(focus&&focus.data?.hexOptionInput===undefined&&(focus.room&&companionTab==='room'||old?.dataset.focusScope===focusScope)){const target=focus.id?document.getElementById(focus.id):[...app.querySelectorAll('button,input,select')].find(control=>control.tagName===focus.tag&&Object.keys(focus.data).length&&Object.entries(focus.data).every(([key,value])=>control.dataset[key]===value));if(target&&!target.disabled&&(!focus.room||!target.readOnly)){if(focus.room){target.value=focus.value;if(['room-nick','room-relay-url'].includes(target.id))target.restoredChangeDraft=true;}target.focus({preventScroll:true});if(focus.room)try{target.setSelectionRange(focus.start,focus.end);}catch{}}}return;
  }
  const collapsed=sidebarCollapsed(saved.preferences.sidebarCollapsed,window.innerWidth);
  const shell=`<div class="app-shell recommendation-app sidebar-shell" data-sidebar-collapsed="${collapsed}">${mainSidebar(collapsed)}<div class="workspace"><header class="topbar">${mainWindowActions()}</header>${client.connected||client.needsElevation?clientConnectionNotice(client,saved.preferences,manualSyncing):''}<main class="page" id="main" data-page="${route}" aria-label="${e(nav.find(([id])=>id===route)?.[1]||(RIFT_HUB_ROUTES.has(route)?'峡谷资料':'开黑搭子'))}">${stateRecoveryView(stateRecovery)}`;
  // Search already updates its live input, tiles and count without repainting the page.
  const itemReference=route==='reference'&&referenceKind==='items'?[shell,referenceItem,referenceItemMode,referenceItemScope]:null;
  if(itemReference&&renderedItemReference&&itemReference.every((value,index)=>value===renderedItemReference[index]))return;
+ const restoreHex=route==='hex'?preserveHexInput(app):null;
  const keptScroll=captureScroll(app);
  const sidebarPosition=captureSidebarPosition();
  const historyProjection=route==='history'?privateHistoryState(history.state):null;
@@ -1135,11 +1188,14 @@ function render(){
  if(historyProjection){publishHistoryHover(historyProjection);scrollHistoryReview();}
  if(routeRender?.reusedShell)return;
  renderedItemReference=itemReference;
+
  restoreSidebarPosition(sidebarPosition);
+ if(!renderedDisclosureScope.startsWith('main:'+route+':'))app.querySelector('#main')?.classList.add('route-enter');
  renderedDisclosureScope='main:'+route+':'+(route==='draft'?activeCreativePlan?.id||'':route==='reference'?(referenceKind==='items'?['items',referenceItemMode,referenceItem].join(':'):referenceKind==='runes'?['runes',referenceRuneId].join(':'):[referenceHero,referenceRole,referenceTab].join(':')):'');disclosureState.restore(renderedDisclosureScope,app);restoreScroll(app,keptScroll);markNewRoomProposals(previousProposals);
  if(disclosureFocus.scope===renderedDisclosureScope&&disclosureFocus.context===selectContext)disclosureState.restoreFocus(disclosureFocus.key,app);
  restoreCandidateScroll(candidateScroll,selectContext);renderedDraftResults=route==='draft'?results:null;
  reflectRunePending();
+  restoreHex?.();
   if(rankingFocus)restoreRankingFocus(rankingFocus);
   if(formFocus){
    const focusRoute=route,focusTab=history.state.current,privateMode=!!history.state.streamer;
@@ -2001,7 +2057,7 @@ function hexPreparedPlan(id){
  const role=current?.role||profile(hero).roles[0],selection=current||{...rememberedPreparation({id,role,mode:'hex'}),id,role,mode:'hex'};
  return {selection,build:getBuild(hero,role,data,selection)};
 }
-function renderHexTools(){const notes=!!(hexOptions.length||hexOwned.length);return `<details class="hex-handbook-tools" data-disclosure-key="hex-tools-${e(currentHexRound()?.context||hexHero||'none')}-${notes?'notes':'empty'}" ${notes?'open':''}><summary>强化比较与出装${hexOptions.length?' · '+hexOptions.length+'/3':''}</summary>${renderHexComparison({data,hero:hexHero,options:hexOptions,owned:hexOwned,round:currentHexRound(),plan:hexPreparedPlan(hexHero)})}${hexHero?renderHexReference():''}</details>`;}
+function renderHexTools(){const notes=!!(hexOptions.length||hexOwned.length);return `<details class="hex-handbook-tools" data-disclosure-key="hex-tools-${e(currentHexRound()?.context||hexHero||'none')}-${notes?'notes':'empty'}" ${notes?'open':''}><summary>强化比较与出装${hexOptions.length?' · '+hexOptions.length+'/'+hexOptionLimit(currentHexRound(),hexOptions):''}</summary>${renderHexComparison({data,hero:hexHero,options:hexOptions,owned:hexOwned,round:currentHexRound(),plan:hexPreparedPlan(hexHero)})}${hexHero?renderHexReference():''}</details>`;}
 
 function augmentTiles(model=hexHeroPool({data,hero:hexHero,round:hexPoolRound,mechanism:hexMechanism})){const pool=new Map(model.rows.map(r=>[r.id,r]));const heroIds=data.hexBuilds?.[hexHero]?.augmentIds||[];return hexHandbookAugments(data).map(a=>hexAugmentReference(a,{patch:data.patch})).filter(a=>(hexPoolFilter==='all'||pool.get(a.id)?.status===hexPoolFilter)&&(hexCategory==='all'||augmentCategories(a).includes(hexCategory))&&(!hexForHero||heroIds.includes(a.id))&&(!hexSelectedOnly||hexSelected.includes(a.id))&&(hexRarity==='all'||a.rarity===hexRarity)&&`${a.name} ${a.description}`.toLowerCase().includes(hexQuery.toLowerCase())).map(a=>`<button class="augment-card ${hexSelected.includes(a.id)?'selected':''}" data-action="augment-detail" data-id="${a.id}"><div class="augment-title">${asset('augment',a.id,a.name)}<div><b>${e(a.name)}</b><div class="rarity-${a.rarity} augment-rarity">${rarityName[a.rarity]||'特殊'}</div></div></div><p>${e(a.description?a.description.slice(0,96)+(a.description.length>96?'…':''):'已收录当前模式清单，具体效果待补充。以客户端说明为准。')}</p><div class="augment-footer">${a.descriptionStatus==='partial'?'<span>部分待解析</span>':''}${pool.get(a.id)?.status!=='unknown'||pool.get(a.id)?.acquisition?.unlock?hexPoolBadge(pool.get(a.id)):''}<span>${hexSelected.includes(a.id)?'✓ 备选':''}</span>${icon('chevron')}</div></button>`).join('')||'<div class="empty-state">没有匹配的强化，试试其他筛选条件。</div>';}
 const obsoleteHexFavorites=()=>isCurrentHexData(data)?saved.favorites.filter(f=>!hexFavoriteIsCurrent(data,f)):[];
@@ -2039,7 +2095,7 @@ async function pickPreselectionHero(id){
 }
 function renderPicker(){renderPickerView({overlay,data,picker,saved,client,champ,roleName});}
 function pickerTiles(){return renderPickerTiles({data,picker,saved});}
-let overlayReturnFocus=null,overlayFocusRevision=0;
+let overlayReturnFocus=null,overlayFocusRevision=0,overlayRevision=0,feedbackUI;
 function overlayOpenerContext(){
  const own=currentPlayerSelection(client.session,data.champions,slots),staged=saved.draft?.preselection;
  return JSON.stringify([preparationGameId(client),taskOwnRole(),own?.id,own?.role,staged?.champion,staged?.role,lastTaskSelection?.id,lastTaskSelection?.role]);
@@ -2061,7 +2117,7 @@ function restoreOverlayOpener(){
   else if(!element.isConnected)disclosureState.restoreFocus(focus.key,app);
  });
 }
-function closeOverlay(){const wasOpen=!!overlay.firstElementChild;if(overlay.querySelector('[aria-label="玩家搜索结果"]'))history.cancelSearch();obsoleteHexFavoriteReview=null;roomConfigurationView=null;activeOverlaySelect=null;pendingBuildRender=false;renderedBuildContext=null;currentWindowInfo=null;catalogRequest++;comboView=null;picker=null;buildView=null;detailResult=null;buildReturn=null;overlay.innerHTML='';if(wasOpen)restoreOverlayOpener();}
+function closeOverlay(){overlayRevision++;feedbackUI?.reset();const wasOpen=!!overlay.firstElementChild;if(overlay.querySelector('[aria-label="玩家搜索结果"]'))history.cancelSearch();obsoleteHexFavoriteReview=null;roomConfigurationView=null;activeOverlaySelect=null;pendingBuildRender=false;renderedBuildContext=null;currentWindowInfo=null;catalogRequest++;comboView=null;picker=null;buildView=null;detailResult=null;buildReturn=null;overlay.innerHTML='';if(wasOpen)restoreOverlayOpener();}
 async function showWindowInfo(refresh=false){
  if(!refresh){closeOverlay();overlay.innerHTML=windowInfoDialog(null);}
  const restore=preserveOverlay(overlay),request=++catalogRequest;
@@ -2178,7 +2234,8 @@ async function refreshConfiguration(id,role,mode,silent=false){
  refreshAttempts.set(key,Date.now());
  const task=(async()=>{
   try{
-   const ref=await dataOperation(api.refreshBuild(id,mode==='hex'?'hex':role,source));
+   // Register the task even if the bridge throws before returning a promise.
+   const ref=await dataOperation(Promise.resolve().then(()=>api.refreshBuild(id,mode==='hex'?'hex':role,source)));
    if(data.patch!==patch||dataState.baseGeneration()!==baseGeneration)throw Error('资料版本刚刚更新，请重新获取这套配置');
    if(mode==='hex'){if(!hasDataRevision(ref))dataState.local({hexBuilds:{...data.hexBuilds,[id]:ref}});}else{
     if(!sameBuildSource(ref,source))throw Error('来源筛选不一致，已保留本地参考');
@@ -2196,8 +2253,8 @@ async function refreshConfiguration(id,role,mode,silent=false){
   }
  })();
  refreshingBuilds.set(key,task);
- if(windowLayout.docked)queueMicrotask(()=>{if(windowLayout.docked)render();});
- if(buildView&&buildKey(buildView.id,buildView.role,buildView.mode)===key)renderBuild();
+ if(!silent&&windowLayout.docked)queueMicrotask(()=>{if(windowLayout.docked)render();});
+ if(!silent&&buildView&&buildKey(buildView.id,buildView.role,buildView.mode)===key)renderBuild();
  return task;
 }
 const savedBuild=v=>findSavedBuild(saved.favorites.filter(f=>hexFavoriteIsCurrent(data,f)),v);
@@ -2219,7 +2276,12 @@ async function openBuildHexWorkbench(){
  if(buildView!==view||configurationReadOnly(view,client,taskOwnRole()))throw Error('配置窗口已变化，请按当前页面重试');
  view.hexWorkbench=true;renderBuild();
 }
-function finishHexWorkbenchChange(){if(buildView?.hexWorkbench){renderBuild();return;}closeOverlay();if(!windowLayout.docked){hexTab='handbook';changeRoute('hex');}render();}
+function finishHexWorkbenchChange(ownsView){
+ if(!ownsView())return false;
+ if(buildView?.hexWorkbench)renderBuild();
+ else{closeOverlay();if(!windowLayout.docked){hexTab='handbook';changeRoute('hex');}render();}
+ return true;
+}
 function renderBuild(){
  if(!buildView)return;
  const binding=buildView.ownQuickBinding,own=binding&&ownQuickBuildIdentity();
@@ -2242,11 +2304,12 @@ function renderBuild(){
  const c=champ(buildView.id),b=getBuild(c,buildView.role,data,buildView);
  if(activeOverlaySelect?.isConnected&&overlay.contains(activeOverlaySelect)&&renderedBuildContext===buildSelectionContext(b)&&currentMatchupSelect(activeOverlaySelect)){pendingBuildRender=true;return;}
  activeOverlaySelect=null;pendingBuildRender=false;
+ maybeRefreshBuild(b.champion,b.role,b.mode);
  const restoreOverlay=preserveOverlay(overlay),refreshing=refreshingBuilds.has(buildKey(buildView.id,buildView.role,buildView.mode));
  // Ignore initial paint and automatic resolution of a default core. An edit
  // to the displayed selection resumes the normal save and guide flow.
  if(buildView.browseKey&&buildView.browseKey!==buildChoiceKey(buildView))delete buildView.browseKey;
- buildView.build=b;maybeRefreshBuild(b.champion,b.role,b.mode);if(!buildView.snapshotPreview&&!b.unavailable&&(!buildView.coreId||buildView.coreId===b.selectedCoreId)){buildView.coreIndex=b.selectedCoreIndex;if(buildView.coreAuto!==true&&!(buildView.mode==='rift'&&buildView.comboId&&(buildView.loadoutId===undefined||buildView.loadoutId==='auto')))buildView.coreId=b.selectedCoreId||undefined;}
+ buildView.build=b;if(!buildView.snapshotPreview&&!b.unavailable&&(!buildView.coreId||buildView.coreId===b.selectedCoreId)){buildView.coreIndex=b.selectedCoreIndex;if(buildView.coreAuto!==true&&!(buildView.mode==='rift'&&buildView.comboId&&(buildView.loadoutId===undefined||buildView.loadoutId==='auto')))buildView.coreId=b.selectedCoreId||undefined;}
  if(buildView.browseKey)buildView.browseKey=buildChoiceKey(buildView);
  renderedBuildContext=buildSelectionContext(b);if(!buildView.browseKey&&!followedOwn&&!buildView.readOnly&&!buildView.snapshotPreview&&!b.unavailable){rememberPreparation(buildSelection());syncPreparedGuide(buildSelection());}
  if(b.unavailable){
@@ -2675,7 +2738,10 @@ const roomActions=createRoomActionHandler({
  },
  publicDraftContext:()=>publicDraftContext(),taskOwnRole:()=>taskOwnRole(),currentParty:()=>currentParty(),
  includePublicPreselection:()=>includePublicPreselection(),closeOverlay:()=>closeOverlay(),render:()=>render(),
- applyRoomSnapshot:snapshot=>applyRoomSnapshot(snapshot),publishRoomShare:options=>publishRoomShare(options),
+ applyRoomSnapshot:(snapshot,origin)=>{
+  if(origin&&(room!==origin||room.mode==='idle'||room.room!==snapshot?.room||room.sessionGen!==snapshot.sessionGen))return;
+  applyRoomSnapshot(snapshot);
+ },publishRoomShare:options=>publishRoomShare(options),
  toast:(msg,err)=>toast(msg,err),queueCompanionRecommendation:()=>queueCompanionRecommendation(),
  roomOwnPreparation:()=>roomOwnPreparation(),showBuild:(id,role,mode,opts,extra)=>showBuild(id,role,mode,opts,extra),
  roomSharePayload:()=>roomSharePayload(),roomNickname:()=>roomNickname(),recommendationInput:()=>recommendationInput(),
@@ -2718,14 +2784,21 @@ const referenceActions=createReferenceActionHandler({
  },
  resetCompanionRankingScroll:()=>resetCompanionRankingScroll(),render:()=>render(),closeOverlay:()=>closeOverlay(),
  champ:id=>champ(id),refreshRanking:()=>refreshRanking(),nationalState:()=>nationalState(),
- nationalRankInput:()=>nationalRankInput(),repaintNationalDetail:()=>repaintNationalDetail(),
+ nationalRankInput:()=>nationalRankInput(),queueNationalPaint:input=>scheduleNationalPaint(nationalState().keyFor(input)),
+ scheduleRankingSearch,toast:(message,error)=>toast(message,error),
  prepareCandidate:(el,input)=>prepareCandidate(el,input),
 });
+
+overlayChanges=new MutationObserver(records=>{
+ overlayRevision+=records.length;
+ if(feedbackUI&&!overlay.querySelector('.feedback-dialog'))feedbackUI.reset();
+});
+overlayChanges.observe(overlay,{childList:true});
 
 function historyChartAction(event){const el=event.target.closest?.('[data-history-chart][data-value]');if(!el)return false;const detail=history.current()?.details[el.dataset.historyChart];if(detail&&['chartFrame','chartPlayer','rawStatsMetric'].includes(el.dataset.chartField)){detail[el.dataset.chartField]=el.dataset.value;if(!updateHistoryCards())render();return true;}return false;}
 document.addEventListener('keydown',event=>{if(['Enter',' '].includes(event.key)&&event.target.matches?.('[data-history-chart][data-value]')){event.preventDefault();historyChartAction(event);}});
 document.addEventListener('keydown',event=>{const tab=event.target.closest?.('.history-detail-tabs [role=tab]');if(!tab||!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;const tabs=[...tab.parentElement.querySelectorAll('[role=tab]')],index=tabs.indexOf(tab),next=event.key==='Home'?tabs[0]:event.key==='End'?tabs.at(-1):tabs[(index+(event.key==='ArrowRight'?1:-1)+tabs.length)%tabs.length];event.preventDefault();next.click();});
-let feedbackUI,backdropGesture=null;
+let backdropGesture=null;
 document.addEventListener('pointerdown',event=>{
  backdropGesture=null;const backdrop=overlay.firstElementChild;
  if(event.button===0&&event.isPrimary!==false&&event.target===backdrop&&backdrop?.dataset.backdrop)backdropGesture={backdrop,pointerId:event.pointerId,released:false};
@@ -2743,7 +2816,7 @@ document.addEventListener('click',async event=>{
  const el=event.target.closest('[data-action]');if(!el){if(gesture?.released&&event.target===gesture.backdrop&&overlay.firstElementChild===gesture.backdrop)closeOverlay();return;}
  if(Date.now()-draggedAt<250)return;
  const action=el.dataset.action;try{
- if(action.startsWith('feedback-')){feedbackUI||=createFeedbackUI({overlay,api});await feedbackUI.action(action,el);return;}
+ if(action.startsWith('feedback-')){if(action==='feedback-open')closeOverlay();feedbackUI||=createFeedbackUI({overlay,api});await feedbackUI.action(action,el);return;}
  if(action.startsWith('history-')||action==='champion-usage-refresh'||action==='champion-usage-import'){await historyAction(action,el,event.ctrlKey||event.metaKey);return;}
  if(action.startsWith('ongoing-')){await ongoingAction(action,el);return;}
  const configuration=configurationEventSelection(el);
@@ -2761,7 +2834,20 @@ document.addEventListener('click',async event=>{
  if(action==='sidebar-toggle'||action==='sidebar-restore-auto'){
   if(action==='sidebar-toggle')saved.preferences.sidebarCollapsed=!sidebarCollapsed(saved.preferences.sidebarCollapsed,window.innerWidth);
   else delete saved.preferences.sidebarCollapsed;
-  persist();render();
+  persist();
+  const shell=app.querySelector('.sidebar-shell'),toggle=shell?.querySelector('.sidebar-toggle');
+  if(!toggle)render();
+  else{
+   const collapsed=sidebarCollapsed(saved.preferences.sidebarCollapsed,window.innerWidth);
+   shell.dataset.sidebarCollapsed=String(collapsed);
+   const label=collapsed?'展开侧边栏':'折叠侧边栏';
+   toggle.setAttribute('aria-expanded',String(!collapsed));
+   toggle.setAttribute('aria-label',label);toggle.title=label;toggle.dataset.sidebarTooltip=label;
+   toggle.innerHTML=icon(collapsed?'uncollapse':'collapse');
+   const tools=shell.querySelector('.window-tools-content'),restore=tools?.querySelector('[data-action="sidebar-restore-auto"]');
+   if(action==='sidebar-restore-auto')restore?.remove();
+   else if(!restore)tools?.insertAdjacentHTML('beforeend',button('sidebar-restore-auto','侧边栏：恢复自动折叠','','quiet small'));
+  }
   if(action==='sidebar-restore-auto')app.querySelector('.window-tools>summary')?.focus({preventScroll:true});
   return;
  }
@@ -2877,10 +2963,19 @@ document.addEventListener('click',async event=>{
  else if(action==='role-pool-edit')openPicker('rolepool',el.dataset.role);
  else if(action==='replace-member'){
    if(generating)return;if(!results[Number(el.dataset.index)]||resultDraftSignature!==recommendationKey(recommendationInput()))throw Error('推荐条件已变化，请重新推荐');
+   const ownsView=el.closest?.('[role="dialog"]')?hexChoiceOwner():()=>el.isConnected!==false;
    const run=++recommendationRun,input=recommendationInput(),signature=recommendationKey(input);input.replace={result:results[Number(el.dataset.index)],role:el.dataset.role};generating=true;render();
-   try{const {rows:next}=await calculateRecommendation(input,()=>run===recommendationRun&&signature===recommendationKey(recommendationInput()));if(run!==recommendationRun||signature!==recommendationKey(recommendationInput()))return;if(!next.length)throw Error('没有可替换英雄，请调整英雄池；原方案已保留');for(const r of next)resultCreativePlan(r);results=next;resultsSignature=signature;closeOverlay();generating=false;render();showResult(0);}
-   catch(error){if(!error.cancelled)toast(error.message+'；原方案已保留，可调整英雄池后重试',true);}
-   finally{if(run===recommendationRun){generating=false;render();}}
+   const current=()=>run===recommendationRun&&ownsView()&&signature===recommendationKey(recommendationInput());
+   try{
+    const {rows:next}=await calculateRecommendation(input,current);
+    if(!current())return;
+    if(!next.length)throw Error('没有可替换英雄，请调整英雄池；原方案已保留');
+    for(const r of next)resultCreativePlan(r);
+    results=next;resultsSignature=signature;
+    closeOverlay();generating=false;render();showResult(0);
+   }
+   catch(error){if(ownsView()&&!error.cancelled)toast(error.message+'；原方案已保留，可调整英雄池后重试',true);}
+   finally{if(run===recommendationRun&&generating){generating=false;render();}}
   }
  else if(action==='go-draft'){changeRoute('draft');render();}
  else if(action==='draft-scope'){scope=el.dataset.scope;saved.draft={...saved.draft,scopeSelection:scope};draftComparing=true;companionTab='recommend';invalidate();}
@@ -2981,10 +3076,12 @@ document.addEventListener('click',async event=>{
   if(await chooseHexHero(el.dataset.id)&&ownsView()&&hexTab===sourceTab){hexTab='handbook';render();}
  }
  else if(action==='augment-detail')showAugment(Number(el.dataset.id));
- else if(action==='compare-augment'){await changeHexRound('compare',Number(el.dataset.id),el);finishHexWorkbenchChange();}
- else if(action==='clear-compare'){await changeHexRound('clear',undefined,el);render();}
- else if(action==='own-augment'){if(await changeHexRound('own',Number(el.dataset.id),el)){finishHexWorkbenchChange();toast('已标记为本局已选');}}
- else if(action==='remove-owned'){await changeHexRound('remove',Number(el.dataset.id),el);render();}
+ else if(action==='compare-augment'||action==='own-augment'){
+  const ownsView=hexChoiceOwner(),own=action==='own-augment',tab=hexTab;
+  if(await changeHexRound(own?'own':'compare',Number(el.dataset.id),el)&&tab===hexTab&&finishHexWorkbenchChange(ownsView)&&own)toast('已标记为本局已选');
+ }
+ else if(action==='clear-compare'){const ownsView=hexChoiceOwner();if(await changeHexRound('clear',undefined,el)&&ownsView())render();}
+ else if(action==='remove-owned'){const ownsView=hexChoiceOwner();if(await changeHexRound('remove',Number(el.dataset.id),el)&&ownsView())render();}
  else if(action==='scan-hex-cards'){if(!api?.scanHexCards)throw Error('识卡仅在桌面客户端中可用');const activeHero=windowLayout.docked?currentHexRound()?.hero||hexHero:hexHero;el.disabled=true;try{const res=await api.scanHexCards({hero:activeHero});if(res?.error)toast(res.error,true);else if(res?.verdict?.summary)toast(res.verdict.summary);}finally{el.disabled=false;}}
  else if(action==='scan-hex-file'){if(!api?.scanHexFile)throw Error('截图测试仅在桌面客户端中可用');const activeHero=windowLayout.docked?currentHexRound()?.hero||hexHero:hexHero;el.disabled=true;try{const res=await api.scanHexFile({hero:activeHero});if(res?.error)toast(res.error,true);else if(res?.verdict?.summary)toast(res.verdict.summary);}finally{el.disabled=false;}}
  else if(action==='guide-auto-show'){saved.preferences.guideAutoShow=saved.preferences.guideAutoShow===false;persist();render();}
@@ -3013,7 +3110,14 @@ document.addEventListener('click',async event=>{
  else if(action==='update-team-favorite'){const index=Number(el.dataset.index),f=saved.favorites[index];if(f?.type!=='team')throw Error('组合收藏已变化');if(f.scope==='solo'&&!f.soloRole)throw Error('旧单人收藏未保存位置，请重新推荐并收藏');const configurations=captureTeamConfigurations({...f,targets:f.soloRole?[f.soloRole]:[]},data,preparations,guideSelection);if(JSON.stringify(configurations)===JSON.stringify(f.configurations||[])){toast('成员配置没有变化，原收藏已保留');return;}const next={...f,configurations,version:data.version};await changeFavorites(saved.favorites.map((favorite,i)=>i===index?next:favorite),'已更新收藏里的成员配置');}
  else if(action==='open-favorite'){const f=saved.favorites[Number(el.dataset.index)];if(!hexFavoriteIsCurrent(data,f))throw Error('这套海克斯收藏不适用于当前版本');if(f.type==='team'){
    const connectedDraft=client.connected&&client.phase==='ChampSelect';
-   if(connectedDraft){await sync(false,{fresh:true});if(!client.connected||client.phase!=='ChampSelect'||!client.session)throw Error('无法确认本局选人，已保留当前阵容，请重新连接后载入');}
+   if(connectedDraft){
+    const game=preparationGameId(client),cell=client.session?.localPlayerCellId,mode=client.mode?.id,role=taskOwnRole();
+    const revision=selectionUiRevision,index=Number(el.dataset.index),identity=JSON.stringify(f);
+    await sync(false,{fresh:true});
+    if(!client.connected||client.phase!=='ChampSelect'||!client.session)throw Error('无法确认本局选人，已保留当前阵容，请重新连接后载入');
+    if(game!==preparationGameId(client)||cell!==client.session.localPlayerCellId||mode!==client.mode?.id||role!==taskOwnRole()
+     ||revision!==selectionUiRevision||JSON.stringify(saved.favorites[index])!==identity)throw Error('选人或收藏已变化，请重新选择');
+   }
    preservePlayerPosition();const availability=localPickEligibility(client,slots,data.champions,{scope:f.scope,soloRole:f.soloRole,playerPosition:saved.draft?.playerPosition});const restored=restoreTeamFavorite(f,slots,data.champions,client.connected&&client.phase==='ChampSelect'?client.session:null,{eligibleByRole:availability.eligibleByRole,confirmedPick:availability.confirmedPick,playerPosition:saved.draft?.playerPosition,catalogStatus:data.catalogInfo?.status,patch:data.patch});
    slots=restored.slots;unassigned=restored.unassigned;activeCreativePlan=restored.creativePlan;if(saved.draft)delete saved.draft.catalogChoice;lastTaskSelection=null;
    creativePlanNotice=restored.conflicts.some(conflict=>conflict.kind==='plan')?'收藏配合与本局成员不一致，原说明仍可在收藏中查看。':restored.creativePlan&&!automaticCreativePlan(restored.creativePlan,data.catalogInfo?.status,data.patch)?'收藏中的原配合说明已保留；当前资格需重新核对，可重新推荐以查看可用子组。':'';
@@ -3052,7 +3156,27 @@ else if(action==='app-update-mirror-clear'){await saveUpdateMirror('');render();
 });
 document.addEventListener('submit',event=>{if(event.target.id==='history-search'){event.preventDefault();history.state.query=document.getElementById('history-query').value;const search=event.target.closest('details');if(search)search.open=false;submitHistorySearch().catch(error=>toast(error.message,true));return;}if(event.target.id==='catalog-form'){event.preventDefault();overlay.querySelector('[data-action=catalog-save]')?.click();}});
 document.addEventListener('input',event=>{if(event.target.id==='history-query')history.state.query=event.target.value;});
-document.addEventListener('change',async event=>{const el=event.target;if(!el.matches('[data-hex-option-input]')||!el.value.trim())return;try{const inBuild=overlay.contains(el)&&buildView?.hexWorkbench,id=resolveHexAugmentInput(el.value,hexManualAugments(data,{includeDisabled:true})),context=el.closest('[data-hex-context]')?.dataset.hexContext,record=[hexRoundSnapshot.live,hexRoundSnapshot.manual].find(row=>row?.context===context);if(!record?.options.includes(id))await changeHexRound('compare',id,el);if(inBuild)renderBuild();else render();const host=inBuild?overlay:document; (host.querySelector('[data-hex-option-input]:not(:disabled)')||host.querySelector('.hex-workspace-options [data-augment="'+id+'"] [data-action=augment-detail]')||host.querySelector('.hex-comparison [data-augment="'+id+'"] summary'))?.focus();}catch(error){toast(error.message,true);}});
+document.addEventListener('change',async event=>{
+ const el=event.target;
+ if(!el.matches('[data-hex-option-input]')||!el.isConnected||replacingHexInput(el)||event.isComposing||!el.value.trim())return;
+ const inBuild=overlay.contains(el)&&buildView?.hexWorkbench,host=inBuild?overlay:app;
+ const ownsView=hexChoiceOwner(),key=hexInputKey(el),value=el.value,tab=hexTab,drawer=buildView;
+ try{
+  const id=resolveHexAugmentInput(value,hexManualAugments(data,{includeDisabled:true}));
+  const context=el.closest('[data-hex-context]')?.dataset.hexContext;
+  const record=[hexRoundSnapshot.live,hexRoundSnapshot.manual].find(row=>row?.context===context);
+  if(!record?.options.includes(id)&&!await changeHexRound('compare',id,el))return;
+  if(tab!==hexTab||(!ownsView()&&(!inBuild||buildView!==drawer||!drawer.hexWorkbench)))return;
+  const input=host.querySelector('[data-hex-option-input]');
+  if(input&&(hexInputKey(input)!==key||input.value!==value))return;
+  if(input)input.value='';
+  if(!ownsView())return;
+  if(inBuild)renderBuild();else render();
+  const next=host.querySelector('[data-hex-option-input]:not(:disabled)');
+  if(next&&hexInputKey(next)!==key)return;
+  (next||host.querySelector('.hex-workspace-options [data-augment="'+id+'"] [data-action=augment-detail]')||host.querySelector('.hex-comparison [data-augment="'+id+'"] summary'))?.focus();
+ }catch(error){if(ownsView())toast(error.message,true);}
+});
 document.addEventListener('change',event=>{const el=event.target,tab=history.current();if(tab&&el.dataset.historyTool==='mastery-query'&&!history.state.streamer){tab.masteryQuery=String(el.value).slice(0,96);render();}});
 const historyTableCompositions=new WeakMap();
 function historyTableQuery(event){
@@ -3085,16 +3209,51 @@ document.addEventListener('change',event=>{
  ongoing.configure(value).then(()=>{if(route==='ongoing'&&!windowLayout.docked&&ongoing.state.settings.enabled)ongoing.start();saved.preferences.ongoing=ongoing.state.settings;return persist();}).catch(error=>toast(error.message,true));
 });
 document.addEventListener('change',event=>{const field=event.target.dataset.historyField,tab=history.current();if(event.target.dataset.historyChart&&tab){if(event.target.dataset.chartField==='rawStatsQuery')return;const detail=tab.details[event.target.dataset.historyChart];if(detail){detail[event.target.dataset.chartField]=event.target.multiple?[...event.target.selectedOptions].map(option=>option.value):event.target.value;if(updateHistoryCards()===false)render();}return;}if(event.target.hasAttribute('data-history-rule')&&tab){const advanced=tab.filter.advanced,index=Number(event.target.dataset.historyRule);history.filter('advanced',{...advanced,rules:advanced.rules.map((r,i)=>i===index?{...r,[event.target.dataset.ruleField]:event.target.value}:r)});return;}if(!field)return;if(field==='source'||field==='server'){if(history.state[field]!==event.target.value){history.state[field]=event.target.value;historySearchIntent=null;history.state.error='';history.cancelSearch();}return;}if(field==='advanced-mode'&&tab){history.filter('advanced',{...tab.filter.advanced,mode:event.target.value});return;}if(field.startsWith('filter-'))history.filter(field.slice(7),event.target.type==='checkbox'?event.target.checked:event.target.value);});
+let searchFrame=null;
+function scheduleRankingSearch(input){
+ if(searchFrame!==null)cancelAnimationFrame(searchFrame);
+ searchFrame=requestAnimationFrame(()=>{
+  searchFrame=null;
+  if(!input.isConnected||!app.contains(input))return;
+  if(input.id==='ranking-search'){
+   const board=input.closest('.ranking-workspace'),body=board?.querySelector('tbody');
+   if(!body)return;
+   const {count,html}=rankingContent(windowLayout.docked,true);
+   board.querySelector('.ranking-count').textContent=count;
+   body.innerHTML=html;
+   return;
+  }
+  if(input.id==='hex-search'){
+   const grid=app.querySelector('#augment-grid');
+   if(grid)grid.innerHTML=augmentTiles();
+   return;
+  }
+  const results=app.querySelector('[data-hex-results]');
+  if(!results)return;
+  if(input.id==='hex-rank-search')results.innerHTML=renderHexChampionsRanking({data,query:hexRankQuery,sort:hexRankSort,resultsOnly:true});
+  if(input.id==='hex-aug-search')results.innerHTML=renderHexAugmentsRanking({data,rarity:hexAugRarity,sort:hexAugSort,query:hexAugQuery,resultsOnly:true});
+  if(input.id==='hex-radar-search')results.innerHTML=renderHexRadar({data,query:hexRadarQuery,source:hexRadarSource,statOnly:hexRadarStatOnly,resultsOnly:true});
+ });
+}
 function updateHexRankSearch(event){
  const {id,value}=event.target;
- if(id==='hex-rank-search')hexRankQuery=value;
+ if(id==='hex-search')hexQuery=value;
+ else if(id==='hex-rank-search')hexRankQuery=value;
  else if(id==='hex-aug-search')hexAugQuery=value;
  else if(id==='hex-radar-search')hexRadarQuery=value;
  else return;
- if(!event.isComposing)render();
+ if(!event.isComposing)scheduleRankingSearch(event.target);
 }
-document.addEventListener('compositionend',updateHexRankSearch);
-document.addEventListener('input',event=>{updateHexRankSearch(event);const el=event.target;if(el.id==='combo-search'&&comboView){comboView.query=el.value;document.getElementById('combo-list').innerHTML=combinationRows(data,comboView,slots);}if(el.id==='picker-search'){picker.query=el.value;document.getElementById('picker-grid').innerHTML=pickerTiles();}if(el.id==='library-search'){libraryQuery=el.value;if(!vueRoutes.update('builds',{data,query:libraryQuery,role:libraryRole}))render();}if(el.id==='hex-search'){hexQuery=el.value;document.getElementById('augment-grid').innerHTML=augmentTiles();}if(el.id==='room-invite')roomInvite=el.value;if(el.id==='room-pin')roomPin=el.value;if(el.id==='room-relay-room')roomRelayRoom=el.value;if(el.id==='room-relay-url')roomRelayUrl=el.value;});
+document.addEventListener('compositionstart',event=>{
+ if(searchFrame!==null&&event.target.matches('#ranking-search,#hex-search,#hex-rank-search,#hex-aug-search,#hex-radar-search')){
+  cancelAnimationFrame(searchFrame);searchFrame=null;
+ }
+});
+document.addEventListener('compositionend',event=>{
+ if(event.target.id==='ranking-search')referenceActions.handleReferenceInput(event);
+ else updateHexRankSearch(event);
+});
+document.addEventListener('input',event=>{updateHexRankSearch(event);const el=event.target;if(el.id==='combo-search'&&comboView){comboView.query=el.value;document.getElementById('combo-list').innerHTML=combinationRows(data,comboView,slots);}if(el.id==='picker-search'){picker.query=el.value;document.getElementById('picker-grid').innerHTML=pickerTiles();}if(el.id==='library-search'){libraryQuery=el.value;if(!vueRoutes.update('builds',{data,query:libraryQuery,role:libraryRole}))render();}if(el.id==='room-invite')roomInvite=el.value;if(el.id==='room-pin')roomPin=el.value;if(el.id==='room-relay-room')roomRelayRoom=el.value;if(el.id==='room-relay-url')roomRelayUrl=el.value;});
 document.addEventListener('change',event=>{const el=event.target;if(el.id==='hex-mechanism'){hexMechanism=el.value;hexPoolRound=0;render();return;}if(el.id==='hex-pool-filter'){if(['all','observed','unobserved','reference','disabled','special','unknown'].includes(el.value))hexPoolFilter=el.value;document.getElementById('augment-grid').innerHTML=augmentTiles();return;}if(el.id==='familiarity-mass'){saved.preferences.familiarityMass=Number(el.value)/100;invalidate();return;}if(el.id==='include-preselected'){saved.preferences.includePreselected=el.checked;invalidate();return;}if(el.id==='flash-slot'){saved.preferences.flashSlot=el.value;persist();render();if(buildView)renderBuild();return;}if(el.id==='room-auto'){saved.preferences.roomAuto=el.checked;persist();render();return;}if(el.hasAttribute('data-matchup-target')){try{changeMatchupTarget(el);}catch(error){toast(error.message,true);render();if(buildView)renderBuild();}return;}if(el.dataset.buildSourceField){try{const source=requireBuildSource({...normalizeBuildSource(buildSourceDraft||data.buildSource),[el.dataset.buildSourceField]:el.value});changeWindowBuildSource(source);}catch(error){toast(error.message,true);}return;}if(el.dataset.presentationModule){const panel=overlay.firstElementChild;api.presentation({field:'toggleModule',value:el.dataset.presentationModule}).then(value=>{saved.preferences.presentation=value;render();if(panel&&overlay.firstElementChild===panel)updatePresentationDialog(overlay,value);}).catch(error=>toast(error.message,true));return;}if(el.id==='companion-width'){saved.preferences.companionWidth=Number(el.value);persist().then(()=>api.windowLayoutControl('follow')).then(acceptWindowLayout).catch(error=>toast(error.message,true));return;}if(el.id==='party-ids'){saved.preferences.partyIds=normalizePartyIds(el.value);persist().then(()=>sync(false,{fresh:true}));return;}if(el.id==='configuration-role'){try{changeConfigurationRole(el);}catch(error){toast(error.message,true);if(overlay.contains(el))renderBuild();else render();}return;}if(el.id==='solo-role'||el.id==='task-own-role')return changeOwnRole(el.value,{claim:el.id==='solo-role',members:el.id==='task-own-role'}).catch(error=>{toast(error.message,true);render();});if(el.dataset.buildSummoner){try{editBuildSummoners(el,'summoner-'+el.dataset.buildSummoner,el.value);}catch(error){toast(error.message,true);renderBuild();}return;}if(el.dataset.companionField){try{editCompanionPlan(el,el.dataset.companionField,el.value);}catch(error){toast(error.message,true);render();}return;}if(el.id==='companion-scope'){scope=el.value;invalidate();}if(el.id==='companion-style'){style=el.value;invalidate();}if(el.id==='guide-after-game'){saved.preferences.guideAfterGame=el.value;persist();}if(el.id==='update-mirror'){if(replacingApp||el.isConnected===false)return;el.restoredChangeDraft=false;try{const value=normalizeMirrorBase(el.value);el.value=value;saveUpdateMirror(value).catch(error=>toast(error.message,true));}catch(error){toast(error.message,true);}render();}if(['play-difficulty','play-tempo','play-unusual','play-meleeBottom'].includes(el.id)){saved.preferences.play[el.id.slice(5)]=el.type==='checkbox'?el.checked:el.value;invalidate();}if(el.dataset.rolePoolMode){saved.preferences.rolePools[el.dataset.rolePoolMode].mode=el.value;invalidate();}if(el.matches('[data-catalog-member],#catalog-form select[name^="role-"]')){const i=el.dataset.catalogMember??el.name.split('-')[1],form=el.closest('form'),id=form.querySelector('[name="hero-'+i+'"]').value,role=form.querySelector('[name="role-'+i+'"]').value;form.querySelector('[name="loadout-'+i+'"]').innerHTML=editorLoadouts(data,id,role);}if(comboView&&['combo-style','combo-fit','combo-source','combo-configured','combo-tempo'].includes(event.target.id)){if(event.target.id==='combo-tempo')comboView.tempo=event.target.value;else if(event.target.id==='combo-style')comboView.style=event.target.value;else if(event.target.id==='combo-source')comboView.source=event.target.value;else if(event.target.id==='combo-configured')comboView.configured=event.target.checked;else comboView.fit=event.target.checked;document.getElementById('combo-list').innerHTML=combinationRows(data,comboView,slots);}if(event.target.id==='pool-mode'){saved.preferences.poolMode=event.target.value;invalidate();}if(event.target.id==='hex-category'){hexCategory=event.target.value;document.getElementById('augment-grid').innerHTML=augmentTiles();}if(event.target.id==='build-role'&&event.target.value!==buildView.role){if(scope==='solo'&&currentPlayerSelection(client.session,data.champions,slots)?.id===buildView.id&&soloRole!==el.value){setLocalSoloRole(el.value);persist();}showBuild(buildView.id,el.value,buildView.mode);}if(event.target.id==='hex-rarity'){hexRarity=event.target.value;document.getElementById('augment-grid').innerHTML=augmentTiles();}if(el.id==='room-nick'){if(replacingApp||el.isConnected===false)return;el.restoredChangeDraft=false;const clean=sanitizeNick(el.value)||'队友';el.value=clean;if(saved.preferences.roomNick!==clean){saved.preferences.roomNick=clean;persist();}}if(el.id==='room-relay-url'){if(replacingApp||el.isConnected===false)return;el.restoredChangeDraft=false;roomRelayUrl=el.value;const clean=normalizeRelayUrl(el.value);if(clean){el.value=clean;if(saved.preferences.relayUrl!==clean){saved.preferences.relayUrl=clean;persist();}}}});
 document.addEventListener('beforematch',event=>{const panel=event.target?.closest?.('[data-settings-panel]');if(panel&&route==='settings'&&panel.dataset.settingsPanel!==settingsTab){settingsTab=panel.dataset.settingsPanel;render();}});
 document.addEventListener('keydown',event=>{const tab=event.target?.closest?.('[role="tab"][data-action="settings-tab"]');if(!tab||route!=='settings')return;const tabs=[...document.querySelectorAll('.settings-tabs [role="tab"]')];const idx=tabs.indexOf(tab);if(idx<0)return;let next=-1;if(event.key==='ArrowRight')next=(idx+1)%tabs.length;else if(event.key==='ArrowLeft')next=(idx-1+tabs.length)%tabs.length;else if(event.key==='Home')next=0;else if(event.key==='End')next=tabs.length-1;if(next<0)return;event.preventDefault();settingsTab=tabs[next].dataset.tab;render();document.getElementById('settings-tab-'+settingsTab)?.focus({preventScroll:true});});
@@ -3125,16 +3284,57 @@ document.addEventListener('change',event=>{
   else{const next=changeCompanionPlan(data,buildSelection(),field,el.value);Object.assign(buildView,next);renderBuild();}
  }catch(error){toast(error.message,true);if(el.dataset.runeSurface==='companion')render();else renderBuild();}
 },true);
-function positionFitTooltip(event){const number=event.target.closest?.('.lineup-fit-number'),tip=number?.querySelector('.lineup-fit-hover');if(!tip||dismissedFitTooltip===number)return;dismissedFitTooltip=null;for(const open of document.querySelectorAll('.lineup-fit-hover:popover-open'))if(open!==tip)open.hidePopover();if(!tip.matches(':popover-open'))tip.showPopover();const bounds=number.getBoundingClientRect(),width=tip.offsetWidth||230,height=tip.offsetHeight||230;tip.style.left=Math.max(8,Math.min(innerWidth-width-8,bounds.right-width))+'px';tip.style.top=Math.max(8,Math.min(innerHeight-height-8,bounds.bottom+6))+'px';}
-let dismissedFitTooltip=null;
-document.addEventListener('pointerover',positionFitTooltip);document.addEventListener('pointermove',positionFitTooltip);document.addEventListener('focusin',positionFitTooltip);
-function hideFitTooltip(event){const number=event.target.closest?.('.lineup-fit-number');if(number&&!number.contains(event.relatedTarget)){if(dismissedFitTooltip===number)dismissedFitTooltip=null;number.querySelector('.lineup-fit-hover')?.hidePopover();}}
+function positionFitTooltip(event){
+ const number=event.target.closest?.('.lineup-fit-number');
+ if(!number||dismissedFitTooltip===number||fitAnchor===number)return;
+ const tip=number.querySelector('.lineup-fit-hover');
+ if(!tip)return;
+ closeFitTooltip();dismissedFitTooltip=null;
+ fitAnchor=number;fitTip=tip;
+ tip.showPopover();
+ document.addEventListener('scroll',scheduleFitTooltip,true);
+ document.defaultView?.addEventListener('resize',resizeFitTooltip);
+ tip.addEventListener?.('toggle',fitToggle);
+ scheduleFitTooltip();
+}
+let dismissedFitTooltip=null,fitAnchor=null,fitTip=null,fitSize=null,fitFrame=null;
+function fitToggle(event){if(event.target===fitTip&&event.newState==='closed')closeFitTooltip();}
+function resizeFitTooltip(){fitSize=null;scheduleFitTooltip();}
+function scheduleFitTooltip(){
+ if(fitFrame!==null)return;
+ const update=()=>{
+  fitFrame=null;
+  if(!fitAnchor||fitAnchor.isConnected===false){closeFitTooltip();return;}
+  const bounds=fitAnchor.getBoundingClientRect();
+  fitSize??={width:fitTip.offsetWidth||230,height:fitTip.offsetHeight||230};
+  const {width,height}=fitSize;
+  fitTip.style.left=Math.max(8,Math.min(innerWidth-width-8,bounds.right-width))+'px';
+  fitTip.style.top=Math.max(8,Math.min(innerHeight-height-8,bounds.bottom+6))+'px';
+ };
+ if(typeof requestAnimationFrame==='function')fitFrame=requestAnimationFrame(update);
+ else update();
+}
+function closeFitTooltip(){
+ if(!fitTip)return;
+ document.removeEventListener?.('scroll',scheduleFitTooltip,true);
+ document.defaultView?.removeEventListener('resize',resizeFitTooltip);
+ fitTip.removeEventListener?.('toggle',fitToggle);
+ if(fitFrame!==null)cancelAnimationFrame(fitFrame);
+ if(fitTip.matches(':popover-open'))fitTip.hidePopover();
+ fitAnchor=fitTip=fitSize=fitFrame=null;
+}
+document.addEventListener('pointerover',positionFitTooltip);
+document.addEventListener('focusin',positionFitTooltip);
+function hideFitTooltip(event){
+ const number=event.target.closest?.('.lineup-fit-number');
+ if(!number||number.contains(event.relatedTarget))return;
+ if(dismissedFitTooltip===number)dismissedFitTooltip=null;
+ if(number===fitAnchor)closeFitTooltip();
+}
 document.addEventListener('pointerout',hideFitTooltip);document.addEventListener('focusout',hideFitTooltip);
 document.addEventListener('keydown',event=>{
- if(event.key!=='Escape'||event.defaultPrevented)return;
- const tips=document.querySelectorAll('.lineup-fit-hover:popover-open');if(!tips.length)return;
- for(const tip of tips){dismissedFitTooltip=tip.closest('.lineup-fit-number');tip.hidePopover();}
- event.preventDefault();
+ if(event.key!=='Escape'||event.defaultPrevented||!fitTip)return;
+ dismissedFitTooltip=fitAnchor;closeFitTooltip();event.preventDefault();
 },true);
 document.addEventListener('change',async event=>{
  const el=event.target;
@@ -3181,7 +3381,7 @@ try{api.onHexRound?.(acceptHexRound);stopDataUpdates=api.onData?.(acceptSharedDa
  if(saved.preferences.autoSync===false)client.message='自动同步已关闭，可手动连接客户端';
  api.onState?.(value=>{if(value?.state&&value.revision>Math.max(stateRevision,externalState?.revision||0)){externalState=value;drainExternalState();}});
  dataReady=true;api.onPreparation?.(event=>{acceptSharedPreparation(event).catch(error=>toast('另一窗口的配置结果尚未同步：'+error.message,true));});
-  await restorePreparationSnapshot(boot.preparationSnapshot);render();api.onChampionUsage?.(acceptChampionUsage);api.championUsage?.().then(acceptChampionUsage).catch(()=>{});api.onClient?.(value=>{
+  if(!await restorePreparationSnapshot(boot.preparationSnapshot))render();api.onChampionUsage?.(acceptChampionUsage);api.championUsage?.().then(acceptChampionUsage).catch(()=>{});api.onClient?.(value=>{
    if(value?.connected===false)history.observeClient(value);
    acceptOngoingClient({...value,historySession:championUsage?.session||''});
   if(value?.connecting&&syncing){client={...client,...value};render();return;}

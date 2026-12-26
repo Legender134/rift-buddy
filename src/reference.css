@@ -1,4 +1,5 @@
-.ranking-workspace{min-width:0;animation:reference-enter .16s ease-out}
+.ranking-workspace{min-width:0}
+@media(prefers-reduced-motion:no-preference){.route-enter :is(.ranking-workspace,.patch-workspace,.reference-workspace){animation:reference-enter .16s ease-out}}
 .national-reference{padding:14px 20px;overflow-wrap:anywhere}
 .national-reference details.ui-disclosure>summary{color:var(--rb-accent,#c8aa6e);cursor:pointer}
 [data-ranking-provider=tencent101] :is(.ranking-filters label,.ranking-meta,.ranking-source,.ranking-search,.ranking-count,.ranking-table th,.ranking-position){color:var(--rb-muted,#a9bdd0)}
@@ -72,7 +73,7 @@ to{opacity:1;transform:none}
 .ranking-compact .callout{font-size:var(--fs-meta);line-height:1.6;padding:8px;margin:8px 0}
 .ranking-compact h3{font-size:calc(15px * var(--text-scale,1));margin:0 0 5px}
 
-.patch-workspace{animation:reference-enter .16s ease-out;min-width:0}
+.patch-workspace{min-width:0}
 .patch-toolbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:0 0 10px}
 .patch-toolbar .select{height:36px}
 .patch-toolbar input{background:var(--rb-panel);border:1px solid var(--rb-line);border-radius:6px;height:36px;padding:0 12px;color:var(--rb-ink);min-width:220px;flex:1 1 220px;max-width:340px}
@@ -110,7 +111,7 @@ to{opacity:1;transform:none}
 .patch-line-arrow.adjustment{color:var(--rb-accent,var(--rb-muted));background:color-mix(in srgb,var(--rb-accent,var(--rb-muted)) 14%,transparent)}
 .patch-line-body{min-width:0;flex:1}
 @media(prefers-reduced-motion:reduce){.patch-workspace{animation:none}}
-.reference-workspace{min-width:0;animation:reference-enter .16s ease-out}
+.reference-workspace{min-width:0}
 .sidebar>nav{overflow-y:auto;min-height:120px;flex-shrink:1}
 .sidebar-bottom{flex-shrink:0}
 @media(max-height:1000px){.sidebar .side-note{display:none}.sidebar .brand{padding-bottom:18px}}
@@ -188,3 +189,8 @@ to{opacity:1;transform:none}
 .rune-reference-prose{white-space:pre-line}.rune-reference-detail .bottom-note{margin-top:10px}
 .rune-reference-shards{grid-column:1/-1}.rune-reference-shard-row{display:flex;align-items:stretch;flex-wrap:wrap;gap:5px;margin-top:5px}.rune-reference-shard-row>b{align-self:center;min-width:32px;font-size:calc(12px * var(--text-scale,1))}.rune-reference-shard{display:flex;flex-direction:column;align-items:flex-start;gap:2px;padding:6px 8px;border:1px solid var(--rb-line,#354b5b);border-radius:6px;background:transparent;color:inherit;text-align:left;cursor:pointer}.rune-reference-shard small{color:var(--rb-muted,#9cb5c7)}.rune-reference-shard:focus-visible{outline:2px solid var(--rb-accent,#a6e8c5);outline-offset:2px}
 @media(max-width:760px){.reference-kind{display:flex;flex-wrap:wrap}.rune-reference-layout{grid-template-columns:minmax(0,1fr)}.rune-reference-grid{grid-template-columns:repeat(auto-fit,minmax(130px,1fr))}}
+
+.modal > .national-reference{min-height:0;overflow-y:auto;overscroll-behavior:contain}
+.modal:has(> .national-reference) > .modal-header{flex-shrink:0}
+[data-hex-results]{display:contents}
+.hex-rank-count{display:block;color:var(--rb-muted);margin:6px 0}

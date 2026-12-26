@@ -29,24 +29,45 @@ export function summarizeEnemyTraits(enemyIds,champions){
 // A small, explicit mechanism preference, not a statistical lane matchup.
 // The same factors feed ranking and the explanation. Unknown teammates are
 // never penalized for missing functions, and enemy lanes are not inferred.
+const opponentFactors=[
+ ['guard-engage','先手','engage','peel',4,'能补保护，把保护技能留给被开的人。'],
+ ['damage-frontline','前排','frontline','sustain',5,'能补持续输出；先处理安全距离内的前排，技能打完也要有撤退空间。'],
+ ['reach-poke','消耗','poke','engage',3,'能补先手；确认距离和队友跟进，再找打断消耗的机会。'],
+ ['disrupt-output','持续输出','sustain','engage',2,'能补先手控制；控制接上才跟进，别无视其他敌人一路追击。'],
+ ['space-aoe','范围伤害','aoe','poke',2,'能先用消耗试探；分散站位，避免多人一起进入范围技能。'],
+];
+const factorAdjustment=(weight,count)=>weight+Math.min(count-1,2);
+const opponentCap=12;
+
+// Enemy counts are fixed for a search. Compact beam members have profiles
+// even when teamAnalysis skips the full team trait summary.
+export function opponentAdjustment(analysis,enemyTraits){
+ if(!enemyTraits?.count)return 0;
+ let total=0;
+ for(const factor of opponentFactors){
+  const count=enemyTraits[factor[2]];
+  if(!count)continue;
+  for(const member of analysis.members)if(member.p[factor[3]]){
+   total+=factorAdjustment(factor[4],count);
+   if(total>=opponentCap)return opponentCap;
+   break;
+  }
+ }
+ return total;
+}
 export function opponentFit(analysis,enemyTraits){
  const enemies=enemyTraits?.members||[],members=analysis?.members||[],factors=[];
- const add=(id,label,enemyTrait,ownTrait,weight,action)=>{
+ for(const [id,label,enemyTrait,ownTrait,weight,action] of opponentFactors){
   const opponents=enemies.filter(e=>e.traits[enemyTrait]),helpers=members.filter(m=>m.p[ownTrait]);
-  if(!opponents.length||!helpers.length)return;
-  const adjustment=weight+Math.min(opponents.length-1,2);
+  if(!opponents.length||!helpers.length)continue;
+  const adjustment=factorAdjustment(weight,opponents.length);
   factors.push({id,label,adjustment,enemies:opponents.map(e=>e.id),heroes:helpers.map(m=>m.champion),
    brief:`${opponents.map(e=>e.name).join('、')}提供${label}；${helpers.map(m=>m.c.name).join('、')}${action.split(/[，；]/)[0]}。`,
    note:`${opponents.map(e=>e.name).join('、')}提供${label}；${helpers.map(m=>m.c.name).join('、')}${action}`});
- };
- add('guard-engage','先手','engage','peel',4,'能补保护，把保护技能留给被开的人。');
- add('damage-frontline','前排','frontline','sustain',5,'能补持续输出；先处理安全距离内的前排，技能打完也要有撤退空间。');
- add('reach-poke','消耗','poke','engage',3,'能补先手；确认距离和队友跟进，再找打断消耗的机会。');
- add('disrupt-output','持续输出','sustain','engage',2,'能补先手控制；控制接上才跟进，别无视其他敌人一路追击。');
- add('space-aoe','范围伤害','aoe','poke',2,'能先用消耗试探；分散站位，避免多人一起进入范围技能。');
+ }
  factors.sort((a,b)=>b.adjustment-a.adjustment||a.id.localeCompare(b.id));
  return {count:enemies.length,enemies:enemies.map(({id,name})=>({id,name})),factors,
-  adjustment:Math.min(12,factors.reduce((sum,f)=>sum+f.adjustment,0)),
+  adjustment:Math.min(opponentCap,factors.reduce((sum,f)=>sum+f.adjustment,0)),
   summary:enemies.length?`公开对手：${enemies.map(e=>e.name).join('、')}。`:'',
   caveat:'仅覆盖已整理的排序规则，不是完整反制审查；敌方分路、出装和技能状态未确认，不代表对线胜率。'};
 }

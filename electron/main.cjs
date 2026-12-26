@@ -2,9 +2,26 @@ const {app,BrowserWindow,ipcMain,Menu,Tray,nativeImage,globalShortcut,clipboard,
 const path=require('node:path');
 const fs=require('node:fs/promises');
 const {renameSync}=require('node:fs');
+const root=path.join(__dirname,'..');
+app.setName('开黑搭子');
+if(process.platform==='win32')app.setAppUserModelId('local.rift-buddy');
+if(process.env.RIFT_BUDDY_USER_DATA)app.setPath('userData',process.env.RIFT_BUDDY_USER_DATA);
+const helperFlag=process.argv.find(arg=>arg.startsWith('--lcu-helper='));
+if(helperFlag){
+ const helperData=process.argv.find(arg=>arg.startsWith('--buddy-data='));if(helperData)app.setPath('userData',helperData.slice('--buddy-data='.length));
+ const helperStatus=stage=>fs.writeFile(path.join(app.getPath('userData'),'client-helper-status.json'),JSON.stringify({at:new Date().toISOString(),stage})).catch(()=>{});
+ helperStatus('starting');
+ app.disableHardwareAcceleration();
+ app.whenReady().then(()=>import('../services/client-helper.mjs')).then(m=>m.startHelper(helperFlag.slice('--lcu-helper='.length),{userData:app.getPath('userData'),bundleRoot:root,quit:()=>app.quit()})).then(()=>helperStatus('ready')).catch(async error=>{await helperStatus(error.message);app.quit();});
+ return;
+}
+const quitRequested=process.argv.includes('--quit');
+const lock=app.requestSingleInstanceLock();
+// Exit before loading features or waiting for Chromium startup on Windows.
+if(!lock||quitRequested){app.exit(0);return;}
+
 const {isDeepStrictEqual}=require('node:util');
 const {pathToFileURL}=require('node:url');
-const root=path.join(__dirname,'..');
 function diagnostic(message){if(process.env.RIFT_BUDDY_DIAGNOSTICS)fs.appendFile(process.env.RIFT_BUDDY_DIAGNOSTICS,`${new Date().toISOString()} ${message}\n`).catch(()=>{});}
 let postgame,postgameLifecycle,lcuEvents;
 let win,tray,state,data,storeRoot,dataService,storage,lcu,helper,guide,guideCore,hexScanner,companion,roomService,roomUsagePublisher,windowObserver,usageCollector,usageCache,latestHistoryTransport,updating=false,quitting=false,applyingRunes=false,cleanupDone=false,cleaningUp=false,hotkeyAvailable=false,guideHotkeyAvailable=false,hexScanHotkeyAvailable=false;
@@ -43,43 +60,80 @@ function beginPreparation(kind,payload){observePreparation();const operation=pre
 function finishPreparation(token,payload){return publishPreparation(preparationLedger.finish(token,payload));}
 function publishData(keys,replace=false){
  if(replace)sharedDataFields.clear();
- const skipBuilds=replace&&data?.buildSources&&Object.keys(data.buildSources).length>0;
  const changes={};
  for(const key of keys){
-  if(skipBuilds&&key==='builds'){sharedDataFields.set('builds',data.builds);continue;}
   if(replace||sharedDataFields.get(key)!==data[key]){changes[key]=data[key];sharedDataFields.set(key,data[key]);}
  }
- if(Object.keys(changes).length)publishWindows('data-update',{changes,replace,revision:++dataRevision});
+ if(Object.keys(changes).length)publishWindows('data-update',{changes:projectRendererData(changes),replace,revision:++dataRevision});
 }
 const {installClientDictionary}=require('../src/core/client-dictionary.mjs');
 let dictionaryRevision=0;
 function mergeLiveGameData(live){if(live&&installClientDictionary(data,live))publishData(['clientDictionary']);}
-let importingItemSet=false,clientWriteWaiters=[];
-function notifyClientWriteDone(){for(const wake of clientWriteWaiters.splice(0))wake();}
-const waitClientWriteDone=()=>new Promise(resolve=>clientWriteWaiters.push(resolve));
+let importingItemSet=false;
+const clientWriteWaiters=new Set();
+function notifyClientWriteDone(){for(const wake of [...clientWriteWaiters])wake();}
+function waitClientWriteDone(deadline,current){
+ return new Promise((resolve,reject)=>{
+  let timer;
+  function wake(error){
+   clearTimeout(timer);clientWriteWaiters.delete(wake);
+   if(error)reject(error);else resolve();
+  }
+  function check(){
+   try{
+    if(!current()||!applyingRunes&&!importingItemSet)return wake();
+    const remaining=deadline-Date.now();
+    if(remaining<=0)return wake(Error('客户端配置正在处理，请稍后'));
+    timer=setTimeout(check,Math.min(50,remaining));
+   }catch(error){wake(error);}
+  }
+  clientWriteWaiters.add(wake);check();
+ });
+}
 let mainExplicitInGame=false,mainDismissed=false,mainBootReady=false,mainHeldForGame=false;
 const mainRequests=new Map(),inGame=()=>latestClient.connected&&['GameStart','InProgress','Reconnect'].includes(latestClient.phase);
 const shouldHideMainForGame=()=>{const age=Date.now()-observedAt;return inGame()||!latestClient.connected&&!!observedWindows?.game&&age>=0&&age<OBSERVATION_MAX_AGE_MS;};
-const mainRelease=require('./main-window-release.cjs')({getWindow:()=>win,canRelease:()=>shouldHideMainForGame()&&!mainExplicitInGame&&!!tray&&!quitting,isBusy:window=>!!mainRequests.get(window.webContents.id)||applyingRunes||importingItemSet||updating,getSaveTask:()=>saveTask,release:window=>{rendererReady=false;diagnostic('released hidden main renderer for game');window.destroy();},diagnostic});
+const mainRelease=require('./main-window-release.cjs')({getWindow:()=>win,canRelease:()=>shouldHideMainForGame()&&!mainExplicitInGame&&!!tray&&!quitting&&!storageWarning,isBusy:window=>!!mainRequests.get(window.webContents.id)||applyingRunes||importingItemSet||updating,getSaveTask:()=>saveTask,release:window=>{rendererReady=false;diagnostic('released hidden main renderer for game');window.destroy();},diagnostic});
 let synchronizeSavedState=()=>{},observeRoomPreferences=()=>{};
 function saveCurrentState(update,exclude,onCommitted){
- saveTask=saveTask.catch(()=>{}).then(async()=>{const snapshot=structuredClone(update?update(structuredClone(state)):state);await storage.saveState(storeRoot,snapshot);const previous=state.preferences;state=snapshot;observeRoomPreferences(previous,state.preferences);if(onCommitted)onCommitted(state);synchronizeSavedState(previous);publishWindows('state-update',{state,revision:++stateRevision},exclude);return state;});return saveTask;
+ // Collections are immutable here. Only the bounded editable sections may
+ // be mutated in place by a queued operation.
+ const result=saveTask.then(async()=>{
+  const snapshot=update?update({...state,...structuredClone({draft:state.draft,preferences:state.preferences,guide:state.guide})}):state;
+  if(update&&typeof isDeepStrictEqual==='function'&&isDeepStrictEqual(state,snapshot)){
+   onCommitted?.(state);
+   return state;
+  }
+  try{await storage.saveState(storeRoot,snapshot,{canonical:true});}
+  catch(error){
+   reportStorageWarning(true);
+   throw Object.assign(error,{settingsWriteFailed:true});
+  }
+  reportStorageWarning(false);
+  const previous=state.preferences;
+  state=snapshot;observeRoomPreferences(previous,state.preferences);
+  onCommitted?.(state);synchronizeSavedState(previous);
+  publishWindows('state-update',{state,revision:++stateRevision},exclude);
+  return state;
+ });
+ // Barriers wait for settlement. Only the initiating caller owns the error.
+ saveTask=result.then(()=>{},()=>{});
+ return result;
 }
-app.setName('开黑搭子');
-if(process.platform==='win32')app.setAppUserModelId('local.rift-buddy');
-if(process.env.RIFT_BUDDY_USER_DATA)app.setPath('userData',process.env.RIFT_BUDDY_USER_DATA);
-const helperFlag=process.argv.find(arg=>arg.startsWith('--lcu-helper='));
-if(helperFlag){
- const helperData=process.argv.find(arg=>arg.startsWith('--buddy-data='));if(helperData)app.setPath('userData',helperData.slice('--buddy-data='.length));
- const helperStatus=stage=>fs.writeFile(path.join(app.getPath('userData'),'client-helper-status.json'),JSON.stringify({at:new Date().toISOString(),stage})).catch(()=>{});
- helperStatus('starting');
- app.disableHardwareAcceleration();
- app.whenReady().then(()=>import('../services/client-helper.mjs')).then(m=>m.startHelper(helperFlag.slice('--lcu-helper='.length),{userData:app.getPath('userData'),bundleRoot:root,quit:()=>app.quit()})).then(()=>helperStatus('ready')).catch(async error=>{await helperStatus(error.message);app.quit();});
- return;
+let storageWarning='';
+function reportStorageWarning(failed){
+ const warning=state.recovery?.backedUp===false?'原设置的恢复副本尚未保存，已停止覆盖原文件，请检查磁盘后重启助手':
+  failed?'本地设置保存失败，请检查保存目录与磁盘空间':'';
+ if(storageWarning===warning)return;
+ storageWarning=warning;
+ const title=warning?'开黑搭子 · '+warning:'开黑搭子';
+ if(typeof tray!=='undefined'&&tray&&!tray.isDestroyed?.())tray.setToolTip(title);
+ if(typeof win!=='undefined'&&win&&!win.isDestroyed())win.setTitle?.(title);
 }
-const quitRequested=process.argv.includes('--quit');
-const lock=app.requestSingleInstanceLock();if(!lock||quitRequested)app.quit();
-if(quitRequested)return;
+function allowObservation(error){
+ if(!error?.settingsWriteFailed)throw error;
+ return false;
+}
 const mainPeek=require('./window-peek.cjs')({root,getWindow:()=>win,getPresentation,getArea:()=>screen.getDisplayMatching(win?.getBounds()||screen.getPrimaryDisplay().bounds).workArea,title:'完整助手',onRestore:()=>showMainWindow()});
 function showMainWindow(){mainDismissed=false;mainExplicitInGame=shouldHideMainForGame();mainRelease.cancel();mainPeek.unfold();if(!win){if(mainBootReady)createWindow();}else{if(win.isMinimized())win.restore();win.show();win.focus();}diagnostic(`show-main-window ${!!win?.isVisible()}`);}
 app.on('second-instance',(_event,argv)=>{if(argv.includes('--quit')){quitting=true;app.quit();}else if(argv.includes('--show-guide'))guide?.show();else showMainWindow();});
@@ -90,6 +144,10 @@ function createWindow({automatic=false}={}){
   icon:path.join(root,'assets/icon.png'),show:false,autoHideMenuBar:true,
   webPreferences:{preload:path.join(__dirname,'preload.cjs'),contextIsolation:true,nodeIntegration:false,sandbox:true,backgroundThrottling:true}});
  const window=win,windowId=window.webContents.id;
+ if(window.setTitle){
+  if(storageWarning)window.setTitle('开黑搭子 · '+storageWarning);
+  window.on('page-title-updated',event=>{if(storageWarning)event.preventDefault();});
+ }
  window.webContents.setWindowOpenHandler(()=>({action:'deny'}));
  window.webContents.on('will-navigate',(event,url)=>{if(url!==pathToFileURL(path.join(root,'src/index.html')).href)event.preventDefault();});
  window.loadFile(path.join(root,'src/index.html'));
@@ -108,22 +166,24 @@ const guard=createIpcGuard({ipcMain,appWindows,getMainWindow:()=>win,mainRequest
 const {dialogParent,openDialog,saveDialog}=createDialogHelpers({dialog,getMainWindow:()=>win});
 async function boot(){
  diagnostic('boot');
- [dataService,storage,lcu]=await Promise.all([import('../services/data.mjs'),import('../services/storage.mjs'),import('../services/lcu.mjs')]);
- guideCore=await import('../src/core/guide.mjs');
- const {createFeedbackClient}=await import('../services/feedback.mjs');
- const {feedbackImageDimensions}=await import('../services/feedback-images.mjs');
+ storeRoot=app.getPath('userData');
+ [dataService,storage,lcu,guideCore]=await Promise.all([
+  import('../services/data.mjs'),import('../services/storage.mjs'),import('../services/lcu.mjs'),import('../src/core/guide.mjs')
+ ]);
+ const [initialState,{createFeedbackClient},{feedbackImageDimensions},itemSetCore,itemSetService,
+  {changeCompanionPlan},{pregamePhase,validatePregameIntent,pregameIntentChoice,restoredRoleClaim,partyWithPregameIntents},
+  {rankedDraftPolicy},{currentEnemyRoles,changeEnemyRole},{createSlots},
+  {initialPartyCount,selectionPartyCount,validPartyCount,markedPartyCount,partyRangeMode,partyRangeCount,reconcilePartyRange,editPartyRange},
+  {createHelperManager}]=await Promise.all([
+   storage.readState(storeRoot),import('../services/feedback.mjs'),import('../services/feedback-images.mjs'),
+   import('../src/core/item-sets.mjs'),import('../services/item-sets.mjs'),import('../src/core/companion-plan.mjs'),
+   import('../src/core/pregame-intent.mjs'),import('../src/core/ranked-draft.mjs'),import('../src/core/enemy-roles.mjs'),
+   import('../src/core/recommend.mjs'),import('../src/core/party-range.mjs'),import('../services/client-helper.mjs')
+  ]);
+ state=initialState;reportStorageWarning(false);
  registerFeedbackCoordinator({guard,openDialog,nativeImage,appVersion:app.getVersion(),createFeedbackClient,feedbackImageDimensions});
- const itemSetCore=await import('../src/core/item-sets.mjs'),itemSetService=await import('../services/item-sets.mjs');
- const {changeCompanionPlan}=await import('../src/core/companion-plan.mjs');
- const {pregamePhase,validatePregameIntent,pregameIntentChoice,restoredRoleClaim,partyWithPregameIntents}=await import('../src/core/pregame-intent.mjs');
- const {rankedDraftPolicy}=await import('../src/core/ranked-draft.mjs');
- const {currentEnemyRoles,changeEnemyRole}=await import('../src/core/enemy-roles.mjs');
- const {createSlots}=await import('../src/core/recommend.mjs');
- const {initialPartyCount,selectionPartyCount,validPartyCount,markedPartyCount,partyRangeMode,partyRangeCount,reconcilePartyRange,editPartyRange}=await import('../src/core/party-range.mjs');
- storeRoot=app.getPath('userData');state=await storage.readState(storeRoot);
  // A saved legacy ball must not trap the upgraded app in an icon-only view.
- if(state.guide?.ball){state.guide={...state.guide,ball:false,collapsed:false};if(state.recovery?.backedUp!==false)await saveCurrentState();}
- const {createHelperManager}=await import('../services/client-helper.mjs');
+ if(state.guide?.ball){state.guide={...state.guide,ball:false,collapsed:false};if(state.recovery?.backedUp!==false)await saveCurrentState().catch(allowObservation);}
  const helperRoot=path.join(process.resourcesPath,'connection');
   helper=createHelperManager({userData:storeRoot,bundleRoot:root,executable:process.execPath,isPackaged:app.isPackaged,getInstallPath:()=>state.preferences?.installPath,
   ...(app.isPackaged?{helperExecutable:path.join(helperRoot,'node.exe'),helperEntry:path.join(helperRoot,'electron/client-helper-entry.mjs'),helperBundleRoot:helperRoot,launcherExecutable:path.join(helperRoot,'connection-launcher.exe')}:{}) ,
@@ -169,7 +229,12 @@ async function boot(){
  data=await dataService.loadSnapshot(path.join(storeRoot,'data'),path.join(root,'data'));
  const {createChampionUsageCollector}=await import('../services/champion-usage-collector.mjs');
  const {createChampionUsageCache}=await import('../services/champion-usage-cache.mjs');
- usageCache=await createChampionUsageCache({root:storeRoot});
+ const catalogCore=await import('../src/core/catalog.mjs');
+ const {createCatalogStore}=await import('../services/catalog-store.mjs');
+ const [usageStore,catalogStore]=await Promise.all([
+  createChampionUsageCache({root:storeRoot}),createCatalogStore({root:storeRoot,getData:()=>data})
+ ]);
+ usageCache=usageStore;
  usageCollector=createChampionUsageCollector({cache:usageCache,request:(transport,operation,payload)=>helper.history(operation,payload,transport),champions:()=>data.champions,transportCurrent:token=>helper.transportCurrent(token),onChange:value=>{if(!quitting){roomUsagePublisher?.sync();observeRoomMemberBindings?.();publishWindows('champion-usage',value);}}});
  const {createRoomUsagePublisher}=await import('../services/room-champion-usage.mjs');
  let observeRoomMemberBindings;
@@ -182,9 +247,6 @@ async function boot(){
   let value;try{const file=await fs.open(selected.filePaths[0],'r');try{if((await file.stat()).size>32000)throw Error('oversized');const bytes=Buffer.alloc(32001),{bytesRead}=await file.read(bytes,0,bytes.length,0);if(bytesRead>32000)throw Error('oversized');value=JSON.parse(bytes.subarray(0,bytesRead).toString('utf8'));}finally{await file.close();}}catch{throw Error('无法读取英雄统计文件，请选择有效的小型 JSON 文件');}
   return usageCollector.importUsage(value);
  },true);
- const catalogCore=await import('../src/core/catalog.mjs');
- const {createCatalogStore}=await import('../services/catalog-store.mjs');
- const catalogStore=await createCatalogStore({root:storeRoot,getData:()=>data});
  const dataResult=result=>({...result,dataRevision});
  const useCatalog=result=>{data.catalog=catalogCore.configureCatalog(result.catalog);data.catalogInfo=result.info;publishData(['catalog','catalogInfo']);guide?.publish();return dataResult(result);};
  const refreshCatalogAvailability=()=>{
@@ -229,7 +291,7 @@ async function boot(){
  const {pureGameSnapshot,generationBaseIdentity,validateGenerationGame}=await import('../services/data-generation.mjs');
  const {feedHash}=await import('../services/data-feed.mjs');
  const {createDataGenerationCache,preserveGameContext}=await import('../services/data-generation-cache.mjs');
- const prepareBaseData=await createGameDataPreparer({bundleRoot:path.join(root,'data'),localRoot:path.join(storeRoot,'data'),catalogSummary:next=>catalogStore.summary(next),buildSource:()=>state.preferences.buildSource,progress:message=>publishWindows('data-progress',message)});
+ const prepareBaseData=await createGameDataPreparer({bundleRoot:path.join(root,'data'),readBundle:base=>dataService.readStartupSnapshot(base),localRoot:path.join(storeRoot,'data'),catalogSummary:next=>catalogStore.summary(next),buildSource:()=>state.preferences.buildSource,progress:message=>publishWindows('data-progress',message)});
  const [startupData,manualBase]=await Promise.all([prepareBaseData(data,{restore:true}),readManualBase(path.join(storeRoot,'data'))]);
  data=startupData.data;
 
@@ -249,7 +311,7 @@ async function boot(){
  const revokeFeedObservation=feedObservation.revoke,observeFeedWindows=feedObservation.native;
  const feedWriterBusy=()=>applyingRunes||importingItemSet||heroWriterTasks.size>0;
  const canActivateOptionalFeed=()=>feedObservation.signed()&&!updating&&!feedWriterBusy()&&!catalogStore.isMutating();
- canActivateOptionalFeed.capture=()=>feedObservation.capture(canActivateOptionalFeed);
+ canActivateOptionalFeed.capture=()=>feedObservation.capture(canActivateOptionalFeed,{kind:'signed'});
  let publishedBase=data,afterBaseChange=()=>{},communityFeed=null,communityChanged=false;
  const generation=await createDataGenerationCache({root:path.join(storeRoot,'data'),getData:()=>data,getContext:()=>catalogStore.revision(),getOptionalRevision:()=>optionalFeedRevision,manualBase,
   prepare:async(bundle,manifest,context)=>(await prepareBaseData(bundle.game,{...context,bundle,manifest})).data,
@@ -257,7 +319,7 @@ async function boot(){
   onChange:info=>{data.dataFeed=info;if(data!==publishedBase){communityFeed?.reconcile({notify:false});if(communityFeed)data.communityFeed=communityFeed.summary();communityChanged=false;catalogCore.installValidatedCatalog?catalogCore.installValidatedCatalog(data.catalog):catalogCore.configureCatalog(data.catalog);publishedBase=data;publishData(Object.keys(data),true);guide?.publish();afterBaseChange();}else publishData(['dataFeed']);}});
  publishedBase=data;catalogCore.installValidatedCatalog?catalogCore.installValidatedCatalog(data.catalog):catalogCore.configureCatalog(data.catalog);
  // Do not discard a new hero's saved guide using the old bundled hero table.
- if(state.guide&&!data.champions.some(c=>c.id===state.guide.selection?.id)){state.guide=null;if(state.recovery?.backedUp!==false)await saveCurrentState();}
+ if(state.guide&&!data.champions.some(c=>c.id===state.guide.selection?.id)){state.guide=null;if(state.recovery?.backedUp!==false)await saveCurrentState().catch(allowObservation);}
  const legacyFeed=generation.hasAccepted()?null:await createDataFeedCache({root:path.join(storeRoot,'data'),getData:()=>data,restoreAtStartup:true,
   canActivate:()=>!generation.hasAccepted()&&canActivateOptionalFeed(),capturePermit:canActivateOptionalFeed.capture,
   onChange:info=>{if(!generation.hasAccepted()&&['idle','offline'].includes(generation.summary().phase)){data.dataFeed=info;const keys=['dataFeed','rankings','buildSources','builds','hexBuilds'];if(sharedDataFields.get('buildSources')!==data.buildSources){refreshCatalogAvailability();keys.push('catalogInfo');}publishData(keys);}}});
@@ -293,6 +355,7 @@ async function boot(){
   getState:()=>state,isQuitting:()=>quitting,markQuitting:()=>{quitting=true;},
   publishProgress:snapshot=>publishWindows('app-update-progress',snapshot),
  });
+ appUpdate.discoverPaused();
  const {changePresentation}=await import('../src/core/presentation.mjs');
  const setPresentation=async change=>{
   await saveCurrentState(current=>({...current,preferences:{...current.preferences,presentation:changePresentation(current.preferences.presentation,change)}}));
@@ -327,6 +390,7 @@ async function boot(){
  const {publicClientGameId,reconcileClientDraft,confirmedManualRole}=await import('../src/core/draft.mjs');
  const {createHexRoundStore,hexRoundForHero,hexRoundSelection}=await import('../src/core/hex-round.mjs');
  const {isCurrentHexData,isReadableHexData}=await import('../src/core/hex-data-current.mjs');
+ const {hexAugmentAcquisition}=require('../src/core/hex-acquisition.mjs');
  const hexRounds=createHexRoundStore({newToken:require('node:crypto').randomUUID});let guideHexContext=null;
  if(state.guide?.selection.mode==='hex')state.guide={...state.guide,selection:hexRoundSelection(state.guide.selection,null)};
  const hexGuideRecord=(selection,context=guideHexContext)=>{
@@ -429,23 +493,28 @@ async function boot(){
   const editPhase=latestClient.phase;
   const progressOwnerAtEdit=state.guide?.progressGameUnknown?null:state.guide?.progressGameId||state.guide?.match?.gameId||null;
   const editContext={connected:latestClient.connected,phase:latestClient.phase,gameId:publicClientGameId(latestClient),cell:latestClient.session?.localPlayerCellId,priorGame:!latestClient.connected?base?.match?.gameId||null:null};
-  const valid=guideCore.validateGuideState(next),previous=base?guideCore.validateGuideState(base):null;if(valid)valid.completedItems=guideCore.createGuideModel(data,valid).completedItems;
-  const edited=!!(explicitSelection&&valid&&(!previous||!isDeepStrictEqual(previous.selection,valid.selection)));
+  const opening=explicitSelection==='open';
+  const previous=base?guideCore.validateGuideState(base):null;
+  const valid=opening?null:guideCore.validateGuideState(next);
+  const edited=opening||!!(explicitSelection&&valid&&(!previous||!isDeepStrictEqual(previous.selection,valid.selection)));
   const progressBefore=previous||(explicitSelection==='open'?guideCore.validateGuideState(state.guide):null);
-  const progressEdited=!!(progressBefore&&valid&&!isDeepStrictEqual(guideCore.guideProgressSnapshot(progressBefore),guideCore.guideProgressSnapshot(valid)));
-  const manualProgress=progressEdited&&(explicitSelection===true||explicitSelection==='open'&&!editContext.gameId||!contextGuard);
+  const progressChanged=guide=>!!(progressBefore&&guide&&!isDeepStrictEqual(guideCore.guideProgressSnapshot(progressBefore),guideCore.guideProgressSnapshot(guide)));
+  if(valid)valid.completedItems=guideCore.createGuideModel(data,valid).completedItems;
+  const manualProgress=progressChanged(valid)&&(explicitSelection===true||!contextGuard);
   if((edited||manualProgress)&&!contextGuard){
    const {connected,phase,gameId,cell,priorGame}=editContext;referenceGameId=gameId||priorGame||null;
    contextGuard=()=>{const now=publicClientGameId(latestClient);if(gameId){if(base?.match?.gameId&&base.match.gameId!==gameId)return false;if(!latestClient.connected)return true;return now===gameId&&(phase!=='ChampSelect'||latestClient.phase!=='ChampSelect'||latestClient.session?.localPlayerCellId===cell);}if(connected)return latestClient.connected&&latestClient.phase===phase&&!now&&(phase!=='ChampSelect'||latestClient.session?.localPlayerCellId===cell);return !latestClient.connected||!!priorGame&&now===priorGame;};
   }
   if(edited)selectionWriteRevision++;
   await saveCurrentState(current=>{
-   let accepted=valid;
    if(contextGuard&&!contextGuard()||strictBase&&(!isDeepStrictEqual(guideCore.validateGuideState(current.guide)?.selection||null,previous?.selection||null)||current.guide?.match?.gameId!==previous?.match?.gameId))throw Object.assign(Error('指引或选人已变化，请重新确认'),{code:'GUIDE_CONTEXT_CHANGED'});
    if(explicitSelection==='open'&&!editContext.gameId){
     const progressContext=guide=>guide?{progress:guideCore.guideProgressSnapshot(guide),gameId:guide.match?.gameId||null,owner:guide.progressGameId||null,unknown:guide.progressGameUnknown===true}:null;
     if(!isDeepStrictEqual(progressContext(current.guide),progressContext(progressBefore)))throw Object.assign(Error('本局进度已变化，请同步后重新打开'),{code:'GUIDE_CONTEXT_CHANGED'});
    }
+   let accepted=opening?guideCore.validateGuideState(next(current.guide)):valid;
+   if(opening)accepted.completedItems=guideCore.createGuideModel(data,accepted).completedItems;
+   const progressEdited=progressChanged(accepted);
    if(previous){
     if(!valid||!current.guide||guideCore.guideIdentity(current.guide.selection)!==guideCore.guideIdentity(previous.selection)||current.guide.match?.gameId!==previous.match?.gameId)throw Object.assign(Error('本局指引已变化，请核对后重新操作'),{code:'GUIDE_CONTEXT_CHANGED'});
     const message='指引设置同时发生变化，请核对后重新操作',selection=guideCore.validateGuideSelection(current.guide.selection);
@@ -456,7 +525,7 @@ async function boot(){
     const windows=mergeSavedFields(current.guide.hexWindows||{},beforeWindows,nextWindows,message);
     if(Object.keys(windows).length)accepted.hexWindows=windows;else delete accepted.hexWindows;
    }
-   if(manualProgress){
+   if(manualProgress||opening&&progressEdited&&!editContext.gameId){
     const gameId=editContext.gameId;
     // An edit during a missing-id interval cannot safely be attributed to a
     // cached match id. Never promote mixed progress to a newly observed game.
@@ -494,14 +563,16 @@ async function boot(){
   // Round notes are ephemeral. Join the same serialization queue as config
   // writes, but never make accepting a note depend on a settings disk write.
   // Project the guide that exists when the queue runs, not a captured guide.
-  saveTask=saveTask.catch(()=>{}).then(()=>{
+  const projection=saveTask.then(()=>{
    if(state.guide?.selection.mode!=='hex')return;
    if(binding&&guideHexContext===binding.from&&state.guide.selection.id===binding.hero)guideHexContext=binding.to;
    const record=hexGuideRecord(state.guide.selection),projected=hexRoundSelection(state.guide.selection,record);
    if(JSON.stringify(projected)===JSON.stringify(state.guide.selection))return;
    guideHexContext=record?.context||null;state={...state,guide:{...state.guide,selection:projected}};
    const revision=++guideRevision;for(const window of appWindows())window.webContents.send('guide-selection',state.guide.selection,{revision});guide.publish();
-  });return saveTask;
+  });
+  saveTask=projection.catch(()=>{});
+  return projection;
  };
  guard('hex-round',async value=>{
   if(!value||value.operation==='snapshot')return hexRounds.snapshot();
@@ -594,29 +665,55 @@ async function boot(){
   const snap=hexRounds.snapshot();
   return liveHero||selHero||snap.live?.hero||snap.manual?.hero||null;
  };
- const addHexOwnedAugment=async(id,heroOverride=null,gameId=null,{trackOffer=true}={})=>{
-  const hero=resolveActiveHexHero(heroOverride);if(!hero)return false;
-  if(gameId!==publicClientGameId(latestClient))return false;
-  const record=hexRoundForHero(hexRounds.snapshot(),hero)||hexRounds.select(hero,data);
-  if(record.owned.includes(id))return false;
-  hexRounds.change({...record,operation:'own',id},data,{trackOffer,gameId});
+ const addHexOwnedAugment=(id,hero,gameId,{trackOffer=true,swapFrom,round,current}={})=>{
+  if(!hexEditCurrent(hero,gameId,round,current))return false;
+  let record=hexRoundForHero(hexRounds.snapshot(),hero);
+  if(!record&&!swapFrom)record=hexRounds.select(hero,data);
+  if(!record||record.owned.includes(id))return false;
+  if(swapFrom!==undefined){
+   if(record.recordedId!==undefined||!record.owned.includes(swapFrom)||!Number.isSafeInteger(id)||id<1)return false;
+   if(!data.augments.some(a=>a.id===id))return false;
+   // No await, callbacks or publication between the two store mutations.
+   // Roll back if the catalog refuses the replacement.
+   const removed=hexRounds.change({...record,operation:'remove',id:swapFrom},data);
+   record=hexRoundForHero(removed,hero);
+  }
+  try{hexRounds.change({...record,operation:'own',id},data,{trackOffer,gameId});}
+  catch(error){
+   if(swapFrom!==undefined)hexRounds.change({...record,operation:'own',id:swapFrom},data,{trackOffer:false,gameId});
+   throw error;
+  }
   publishHexRound();hexScanner?.syncRound?.(hero);syncHexGuide().catch(()=>{});
   return true;
  };
- const removeHexOwnedAugments=async(hero,onlyId)=>{
+ function hexEditCurrent(hero,gameId,round,current){
+  if(!hero||gameId!==publicClientGameId(latestClient)||current&&!current())return false;
+  const active=activeHexLive()?.champion||currentGame.current(latestClient,latestLive,data.champions,state.draft?.slots||[])?.id;
+  if((active||(!gameId?resolveActiveHexHero():null))!==hero)return false;
+  const record=hexRoundForHero(hexRounds.snapshot(),hero);
+  if(record?.gameId&&record.gameId!==gameId)return false;
+  return round===undefined||record?.context===round?.context&&record?.revision===round?.revision;
+ }
+ const removeHexOwnedAugments=(hero,onlyId,gameId=publicClientGameId(latestClient),{round,current}={})=>{
+  if(!hexEditCurrent(hero,gameId,round,current))return false;
   let record=hexRoundForHero(hexRounds.snapshot(),hero);
-  if(!record)return;
+  if(!record||onlyId!==undefined&&!record.owned.includes(onlyId))return false;
   const ids=record.recordedId===undefined?record.owned:[record.recordedId,...record.owned.filter(id=>id!==record.recordedId)];
   for(const id of ids){
    if(onlyId!==undefined&&id!==onlyId)continue;
-   if(!record)break;
-   const next=hexRounds.change({...record,operation:'remove',id},data);
-   record=hexRoundForHero(next,hero);
+   record=hexRoundForHero(hexRounds.change({...record,operation:'remove',id},data),hero);
   }
-  publishHexRound();
-  hexScanner?.syncRound?.(hero);
-  await syncHexGuide();
+  publishHexRound();hexScanner?.syncRound?.(hero);syncHexGuide().catch(()=>{});
+  return true;
  };
+ function pickFromScanner(id,hero,gameId,options){
+  if(options?.swapFrom!==undefined){
+   // Don't remove a valid pick when the current catalog rejects its replacement.
+   const replacement=data.augments.find(a=>a.id===id);
+   if(!replacement||!isCurrentHexData(data)&&!isReadableHexData(data)||!hexAugmentAcquisition(data,replacement).manualOption)return false;
+  }
+  return addHexOwnedAugment(id,hero,gameId,options);
+ }
  const syncHexScannerContext=()=>{
   if(!hexScanner)return;
   const gameId=publicClientGameId(latestClient);
@@ -692,7 +789,8 @@ async function boot(){
   showHexSource:(id,routeId)=>{pendingBuild=null;pendingMainPage={route:'hex-source',id,routeId};showMainWindow();if(rendererReady){win.webContents.send('main-page',pendingMainPage);pendingMainPage=null;}},
   showMain:selection=>{if(selection)pendingBuild=selection;showMainWindow();if(rendererReady&&pendingBuild){win.webContents.send('open-build',pendingBuild);pendingBuild=null;}}});
  hexScanner=require('./hex-card-scanner.cjs')({
-  root,getPresentation,getData:()=>data,getHero:()=>resolveActiveHexHero(),probeStaticFrames:true,
+  root,getPresentation,getData:()=>data,getDataRevision:()=>dataRevision,
+  getRound:hero=>hexRoundForHero(hexRounds.snapshot(),hero),getHero:()=>resolveActiveHexHero(),probeStaticFrames:true,
   getScanPosition:()=>state?.preferences?.guideHexScanPosition==='top'?'top':'bottom',
   getHudOffset:()=>(liveOnlyGuide||state?.guide)?.hexWindows?.hud||null,
   onSaveHudOffset:offset=>saveHudOffset(offset),
@@ -705,9 +803,9 @@ async function boot(){
   },
   getGameBounds:()=>guide?.getGameBounds?.()||null,getCaptureBounds:()=>foregroundGameBounds(observedWindows,observedAt),
   getMicroWindows:()=>guide?.windowInfo?.(),isQuitting:()=>quitting,
-  onPick:(id,hero,gameId,opts)=>addHexOwnedAugment(id,hero,gameId,opts),
-  onRemove:(id,hero)=>removeHexOwnedAugments(hero,id),
-  onClear:hero=>removeHexOwnedAugments(hero),
+  onPick:(id,hero,gameId,opts)=>pickFromScanner(id,hero,gameId,opts),
+  onRemove:(id,hero,gameId,opts)=>removeHexOwnedAugments(hero,id,gameId,opts),
+  onClear:(hero,gameId,opts)=>removeHexOwnedAugments(hero,undefined,gameId,opts),
   onOfferClosed:(hero,gameId)=>closeScannedHexOffers(hero,gameId),
   onResult:result=>{if(result?.diagnosticOnly!==true)syncScannedHexOffers(result).catch(()=>{});publishWindows('hex-scan-result',result);},
   diagnostic,
@@ -747,7 +845,8 @@ async function boot(){
   const {own,party,usageConnection,region,...rest}=client,{key,...cleanParty}=party||{};
   delete rest.clientAbsent;delete rest.gameProcessPresent;
   const binding=client===latestClient&&client.phase==='ChampSelect'?{memberBindingRevision:roomCoordinator.getMemberBindingRevision()}:{};
-  return {...rest,...binding,...gameDisplay.rendererFields(client),...(own?.riotId?{playerName:own.riotId}:{}),...(lobbyContext?{lobbyContext}:{}),...(party?{party:cleanParty}:{})};
+  const warning=storageWarning?{storageWarning,message:[rest.message,storageWarning].filter(Boolean).join(' · ')}:{};
+  return {...rest,...binding,...gameDisplay.rendererFields(client),...warning,...(own?.riotId?{playerName:own.riotId}:{}),...(lobbyContext?{lobbyContext}:{}),...(party?{party:cleanParty}:{})};
  };
  const roomCoordinator=createRoomCoordinator({
   guard,createRoomService,scanRooms,initialRelayUrl,deriveAutoRoom,autoRoomNick,autoRoomDecision,decorateAutoRoom,
@@ -762,7 +861,7 @@ async function boot(){
  const {queueRoomAuto,closeAutoRoomIfRevoked,clearRoomBallot,trackRoomSwitchOff}=roomCoordinator;
  guard('presentation',setPresentation);
  guard('bootstrap',async({surface})=>{
-  const appUpdateStatus=await appUpdate.readPausedForBootstrap();
+  const appUpdateStatus=appUpdate.getStatus();
   return {data:projectRendererData(data),state,stateRevision,dataRevision,preparationSnapshot:preparationLedger.snapshot(),hexRound:hexRounds.snapshot(),surface,client:forRenderer(latestClient),championUsage:usageCollector.snapshot(),windowLayout:companion.layout(surface),desktop:true,version:app.getVersion(),dataPath:storeRoot,hotkeyAvailable,guideHotkeyAvailable,appUpdate:appUpdateStatus,appUpdateDownloadDirectory:path.resolve(appUpdateBase.tempDir)};
  },true);
  guard('data-snapshot',()=>({data:projectRendererData(data),revision:dataRevision}));
@@ -775,7 +874,7 @@ async function boot(){
   if(rendererReady&&pendingMainPage){win.webContents.send('main-page',pendingMainPage);pendingMainPage=null;}return true;
  });
  guard('window-layout-control',async(action,{surface})=>{
-  if(action==='fold'){if(surface==='main')mainPeek.fold();else companion.fold();return companion.layout(surface);}
+  if(action==='fold'){if(surface==='main'){mainRelease.cancel();mainPeek.fold();}else companion.fold();return companion.layout(surface);}
   if(!['follow','reset-side','reset-all'].includes(action))throw Error('窗口布局操作不正确');
   if(action==='reset-all'&&mainPeek.active())showMainWindow();
   await companion.reset(action==='reset-all',action!=='follow');
@@ -800,17 +899,20 @@ async function boot(){
  guard('catalog-rollback',()=>catalogStore.rollback().then(useCatalog));
  guard('catalog-personal',entry=>catalogStore.savePersonal(entry).then(useCatalog));
  guard('catalog-export',async({window})=>{const selected=await saveDialog({title:'导出完整组合库',defaultPath:`开黑搭子-组合库-${data.catalog.version}.json`,filters:[{name:'组合库 JSON',extensions:['json']}]},window);if(selected.canceled)return false;await fs.writeFile(selected.filePath,JSON.stringify(catalogStore.export(),null,2),'utf8');return true;},true);
- guard('main-ready',({surface})=>{if(surface==='main'){rendererReady=true;if(pendingBuild){win.webContents.send('open-build',pendingBuild);pendingBuild=null;}if(pendingMainPage){win.webContents.send('main-page',pendingMainPage);pendingMainPage=null;}}return {state,revision:stateRevision,preparationSnapshot:preparationLedger.snapshot()};},true);
+ guard('main-ready',({surface,sender})=>{
+  // Recover a checkpoint event that landed between bootstrap and subscription.
+  if(appUpdate.getStatus().phase==='paused')sender.send('app-update-progress',appUpdate.getStatus());
+  if(surface==='main'){rendererReady=true;if(pendingBuild){win.webContents.send('open-build',pendingBuild);pendingBuild=null;}if(pendingMainPage){win.webContents.send('main-page',pendingMainPage);pendingMainPage=null;}}return {state,revision:stateRevision,preparationSnapshot:preparationLedger.snapshot()};},true);
  guard('save-state',async(next,base,preparationGuard,sourceEpoch,context)=>{
   if(context===undefined&&sourceEpoch?.sender){context=sourceEpoch;sourceEpoch=undefined;}
   const {sender}=context;
   if(sourceEpoch!==undefined&&(!Number.isSafeInteger(sourceEpoch)||sourceEpoch<0))throw Error('配置来源状态格式不正确');
-  next=storage.validateState(next);
+  next=storage.validateState(next,{forMerge:true});
   // A delayed renderer snapshot cannot restore a binding from an earlier game.
   const gameId=publicClientGameId(latestClient),draftContext=reconcileClientDraft(next.draft,gameId,state.draft?.clientGameId||state.guide?.match?.gameId,{phase:latestClient.phase});
   next.draft=draftContext.newGame&&state.draft?.clientGameId===gameId?structuredClone(state.draft):draftContext.draft;
   // The renderer cannot claim ownership of existing user rune pages.
-  const before=base?storage.validateState(base):structuredClone(state),same=isDeepStrictEqual;
+  const before=base?storage.validateState(base,{forMerge:true}):{...state,draft:structuredClone(state.draft)},same=isDeepStrictEqual;
   if(!same(next.preferences.buildSource,before.preferences.buildSource)){
    if(sourceEpoch===undefined)noteWindowSource(sender,next.preferences.buildSource,undefined,{saveFallback:true});
    else {const entry=windowSources.get(sender);if(!(entry&&sourceEpoch<entry.epoch&&same(entry.source,next.preferences.buildSource)))noteWindowSource(sender,next.preferences.buildSource,sourceEpoch);}
@@ -1128,10 +1230,10 @@ async function boot(){
    observePreparation();lastStatus=Date.now();
    const partyIdentity=latestClient.connected&&(pregamePhase(latestClient.phase)||latestClient.phase==='ChampSelect')?stagedPartyIdentity():'';
    if(stagedSelectionParty&&partyIdentity&&partyIdentity!==stagedSelectionParty){stagedSelectionParty='';stagedSourceBinding=null;}
-   const draftContext=reconcileClientDraft(state.draft,publicClientGameId(latestClient),state.guide?.match?.gameId,{phase:latestClient.phase,previousPhase});if(draftContext.changed)await saveCurrentState(current=>({...current,draft:reconcileClientDraft(current.draft,publicClientGameId(latestClient),current.guide?.match?.gameId,{phase:latestClient.phase,previousPhase}).draft}));
-   if(state.draft?.enemyRoles&&!isDeepStrictEqual(state.draft.enemyRoles,currentEnemyRoles(latestClient,data.champions,state.draft.enemyRoles)))await saveCurrentState(current=>{const roles=currentEnemyRoles(latestClient,data.champions,current.draft?.enemyRoles);if(current.draft){if(roles.length)current.draft.enemyRoles=roles;else delete current.draft.enemyRoles;}return current;});
+   const draftContext=reconcileClientDraft(state.draft,publicClientGameId(latestClient),state.guide?.match?.gameId,{phase:latestClient.phase,previousPhase});if(draftContext.changed)await saveCurrentState(current=>({...current,draft:reconcileClientDraft(current.draft,publicClientGameId(latestClient),current.guide?.match?.gameId,{phase:latestClient.phase,previousPhase}).draft})).catch(allowObservation);
+   if(state.draft?.enemyRoles&&!isDeepStrictEqual(state.draft.enemyRoles,currentEnemyRoles(latestClient,data.champions,state.draft.enemyRoles)))await saveCurrentState(current=>{const roles=currentEnemyRoles(latestClient,data.champions,current.draft?.enemyRoles);if(current.draft){if(roles.length)current.draft.enemyRoles=roles;else delete current.draft.enemyRoles;}return current;}).catch(allowObservation);
    const claim=state.draft?.preselection;
-   if(latestClient.connected&&latestClient.phase==='ChampSelect'&&Number.isInteger(claim?.hoveredCellId)&&!restoredRoleClaim(claim,latestClient,data.champions))await saveCurrentState(current=>{if(isDeepStrictEqual(current.draft?.preselection,claim))delete current.draft.preselection;return current;});
+   if(latestClient.connected&&latestClient.phase==='ChampSelect'&&Number.isInteger(claim?.hoveredCellId)&&!restoredRoleClaim(claim,latestClient,data.champions))await saveCurrentState(current=>{if(isDeepStrictEqual(current.draft?.preselection,claim))delete current.draft.preselection;return current;}).catch(allowObservation);
    if(latestClient.connected&&latestClient.phase==='ChampSelect'&&latestClient.session&&!validPartyCount(state.draft?.partyCount)){
     const count=selectionPartyCount(latestClient,previousClient),gameId=publicClientGameId(latestClient);
     // Main captures one quantity before broadcasting the snapshot to either
@@ -1142,28 +1244,35 @@ async function boot(){
      const ownRole=draft.playerPosition?.cellId===latestClient.session.localPlayerCellId?draft.playerPosition.role:rankedDraftPolicy(latestClient).ranked?'':draft.preselection?.role||'';
      const ranged=reconcilePartyRange(draft.slots,latestClient.session,data.champions,{count,party:latestClient.party,ownRole,initial:true,mode:'auto'});
      current.draft={...draft,slots:ranged,partyCount:markedPartyCount(ranged),partyAutoCount:count,partyRangeMode:'auto',scope:'party',...(gameId?{clientGameId:gameId}:{})};return current;
-    });
+    }).catch(allowObservation);
    }
-   currentGame.observe(latestClient,data.champions,state.draft?.slots||[]);await observeHexRound();
-   if(latestClient.connected&&latestClient.phase==='ChampSelect')await prepareCurrentGuide();
-   const enemyIds=publicEnemyIds();observeOpponentContext();await bindPendingOpponent();
+   try{
+    currentGame.observe(latestClient,data.champions,state.draft?.slots||[]);await observeHexRound();
+    if(latestClient.connected&&latestClient.phase==='ChampSelect')await prepareCurrentGuide();
+   }catch(error){allowObservation(error);}
+   const enemyIds=publicEnemyIds();observeOpponentContext();await bindPendingOpponent().catch(allowObservation);
    const previousGuide=state.guide,reconcileGame=publicClientGameId(latestClient),reconciled=reconcileKnownGuide(previousGuide,{phase:latestClient.phase,gameId:reconcileGame,enemyIds});
-   if(guideSelectionChanged(previousGuide,reconciled.guide)){try{await setGuideState(reconciled.guide,previousGuide,undefined,false,true,()=>publicClientGameId(latestClient)===reconcileGame);}catch(error){if(error.code!=='GUIDE_CONTEXT_CHANGED')throw error;}}
-   else if(reconciled.changed)await saveCurrentState(current=>({...current,guide:reconcileKnownGuide(current.guide,{phase:latestClient.phase,gameId:publicClientGameId(latestClient),enemyIds}).guide}));
+   if(guideSelectionChanged(previousGuide,reconciled.guide)){try{await setGuideState(reconciled.guide,previousGuide,undefined,false,true,()=>publicClientGameId(latestClient)===reconcileGame);}catch(error){if(error.code!=='GUIDE_CONTEXT_CHANGED')allowObservation(error);}}
+   else if(reconciled.changed)await saveCurrentState(current=>({...current,guide:reconcileKnownGuide(current.guide,{phase:latestClient.phase,gameId:publicClientGameId(latestClient),enemyIds}).guide})).catch(error=>allowObservation(error));
    if((observedGuideActive||typeof observedGuideLive!=='undefined'&&observedGuideLive)&&confirmedGameExit()){
     observedGuideLive=null;
     if(observedGuideActive){guide.hide();observedGuideActive=false;observedGuideEnded=true;liveOnlyGuide=null;}
    }
    if(liveOnlyGuide&&latestClient.connected&&!observedGuideActive){
     if(!inGame()){guide.hide();liveOnlyGuide=null;}
-    else if(reconcileGame&&await prepareCurrentGuide())liveOnlyGuide=null;
+    else if(reconcileGame&&await prepareCurrentGuide().catch(error=>allowObservation(error)))liveOnlyGuide=null;
    }
    const readFirstLive=state.preferences.guideAutoShow!==false&&latestClient.connected&&['InProgress','Reconnect'].includes(latestClient.phase)&&(guide.needsAutoShow()||!['InProgress','Reconnect'].includes(previousPhase)||latestClient.game?.gameId&&latestClient.game.gameId!==previousGame);
    try{await observeGuidePhase();}catch(error){diagnostic(`guide phase failed ${error.message}`);}
    companion.sync();
    const keepMainHidden=shouldHideMainForGame();
-   if(keepMainHidden&&!mainHeldForGame&&!mainExplicitInGame&&win){win.hide();mainRelease.request(win);}
-   else if(!keepMainHidden){mainExplicitInGame=false;mainRelease.cancel();if(!win&&!mainDismissed)createWindow({automatic:true});}
+   if(keepMainHidden&&!mainHeldForGame&&!mainExplicitInGame&&win?.isVisible()&&!win.isMinimized()&&!mainPeek.active()){
+    win.hide();mainRelease.request(win);
+   }else if(!keepMainHidden){
+    mainExplicitInGame=false;
+    mainRelease.restore(!mainDismissed&&!mainPeek.active()&&!quitting);
+    if(!win&&!mainDismissed&&!quitting)createWindow({automatic:true});
+   }
    mainHeldForGame=keepMainHidden;
    queueRoomAuto();publishWindows('client-update',forRenderer(latestClient));if(typeof syncHexScannerContext==='function')syncHexScannerContext();scanGameDisplay();setImmediate(()=>applyStagedSelection());
    // A confirmed draft can display the plan while the game API is loading.
@@ -1380,7 +1489,27 @@ async function boot(){
   if(!latestClient.connected||latestClient.phase!=='ChampSelect'||!target||!latestClient.session?.theirTeam?.some(p=>p.championId===target.key))throw Error('所选对手已不在当前公开选人中，请同步后重试');
   const result=await refreshOpponentBuild(id,role,opponent,source);guide.publish();return dataResult(result);
  });
- guard('open-guide',async selection=>{let hexContext;if(selection?.mode==='hex'){hexContext=hexRounds.select(selection.id,data).context;publishHexRound();}if(selection){const connected=latestClient.connected,phase=latestClient.phase,gameId=publicClientGameId(latestClient),cell=latestClient.session?.localPlayerCellId,referenceGameId=gameId||(!connected?state.guide?.match?.gameId:null)||null,contextCurrent=()=>connected?latestClient.connected&&latestClient.phase===phase&&publicClientGameId(latestClient)===gameId&&(phase!=='ChampSelect'||latestClient.session?.localPlayerCellId===cell):!latestClient.connected||!!referenceGameId&&publicClientGameId(latestClient)===referenceGameId;const previous=connected&&!gameId&&['ChampSelect','GameStart','InProgress','Reconnect'].includes(phase)?state.guide:reconcileKnownGuide(state.guide,{phase,gameId,live:latestLive}).guide,next=guideCore.selectGuide(previous,selection);if(connected&&phase==='ChampSelect'&&!gameId&&next.match){next.match={...next.match};delete next.match.gameId;}if(!next.match&&connected)next.match={phase,...(gameId?{gameId}:{})};await setGuideState(next,undefined,hexContext,'open',false,contextCurrent,referenceGameId);liveOnlyGuide=null;}else await prepareCurrentGuide();const result=guide.show();pollLive().catch(()=>diagnostic('open-guide live refresh failed'));return {...result,selection:state.guide?.selection||null,revision:guideRevision};});
+ guard('open-guide',async selection=>{
+  let hexContext;
+  if(selection?.mode==='hex'){hexContext=hexRounds.select(selection.id,data).context;publishHexRound();}
+  if(selection){
+   const {connected,phase}=latestClient,gameId=publicClientGameId(latestClient),cell=latestClient.session?.localPlayerCellId;
+   const referenceGameId=gameId||(!connected?state.guide?.match?.gameId:null)||null;
+   const contextCurrent=()=>connected?latestClient.connected&&latestClient.phase===phase&&publicClientGameId(latestClient)===gameId&&(phase!=='ChampSelect'||latestClient.session?.localPlayerCellId===cell):!latestClient.connected||!!referenceGameId&&publicClientGameId(latestClient)===referenceGameId;
+   await setGuideState(current=>{
+    const previous=connected&&!gameId&&['ChampSelect','GameStart','InProgress','Reconnect'].includes(phase)?
+     current:reconcileKnownGuide(current,{phase,gameId,live:latestLive}).guide;
+    const next=guideCore.selectGuide(previous,selection);
+    if(connected&&phase==='ChampSelect'&&!gameId&&next.match)delete next.match.gameId;
+    if(!next.match&&connected)next.match={phase,...(gameId?{gameId}:{})};
+    return next;
+   },undefined,hexContext,'open',false,contextCurrent,referenceGameId);
+   liveOnlyGuide=null;
+  }else await prepareCurrentGuide();
+  const result=guide.show();
+  pollLive().catch(()=>diagnostic('open-guide live refresh failed'));
+  return {...result,selection:state.guide?.selection||null,revision:guideRevision};
+ });
  guard('update-guide',async selection=>{const s=guideCore.validateGuideSelection(selection);if(!state.guide||guideCore.guideIdentity(state.guide.selection)!==guideCore.guideIdentity(s))return {updated:false};const expected=Object.hasOwn(selection,'expectedPreparation')?selection.expectedPreparation:undefined;await setGuideState(guideCore.selectGuide(state.guide,mergeConfiguration(state.guide.selection,s,Array.isArray(selection.changedFields)?selection.changedFields:undefined)),state.guide,undefined,true,false,expected===undefined?null:()=>isDeepStrictEqual(expected,storedPreparation(state.preparations,s)));guide.publish();return {updated:true,selection:state.guide.selection,revision:guideRevision};});
  guard('matchup-focus',async context=>{
   const own=currentGuideSelection();
@@ -1391,18 +1520,19 @@ async function boot(){
  });
  guard('update-data',async()=>{
   if(!feedObservation.manual())await feedObservation.recheckManual();
-  const permit=feedObservation.capture(feedObservation.manual),optionalRevision=optionalFeedRevision;
-  if(!permit())throw Error('请在本局结束后更新基础资料，当前配置保持不变');
+  const session=feedObservation.captureManualSession(),optionalRevision=optionalFeedRevision;
+  if(!session?.valid())throw Error('请在本局结束后更新基础资料，当前配置保持不变');
   if(feedWriterBusy())throw Error('客户端配置正在处理，请完成后再更新资料');
   if(catalogStore.isMutating())throw Error('组合库正在保存，请完成后再更新资料');
   if(updating)throw new Error('资料更新正在进行');updating=true;
   const pendingSnapshot=path.join(storeRoot,'data',`game-update-${process.pid}.pending.json`),original=data,catalogRevision=catalogStore.revision(),contextCurrent=preserveGameContext(()=>data,original);
   try{const next=pureGameSnapshot(await dataService.collectSnapshot(msg=>publishWindows('data-progress',msg),data));
-   if(!permit())throw Error('已进入选人或对局，基础资料留待本局结束后更新');
+   if(!session.valid())throw Error('已进入选人或对局，基础资料留待本局结束后更新');
    try{validateGenerationGame(next);}catch{throw Error(`新版本 ${next.patch} 资料尚未完整，继续使用 ${data.patch} 本地资料`);}
    await dataService.atomicJSON(pendingSnapshot,next);
    const token=feedHash(await fs.readFile(pendingSnapshot)),prepared=await prepareBaseData(next,{current:original});
-   if(permit.refresh&&!await permit.refresh()||!permit())throw Error('已进入选人或对局，当前窗口继续使用原资料');
+   const finalPermit=await session.confirmActivation();
+   if(!finalPermit?.())throw Error('已进入选人或对局，当前窗口继续使用原资料');
    if(feedWriterBusy())throw Error('客户端配置正在处理，基础资料未替换');
    if(catalogStore.isMutating())throw Error('组合库正在保存，基础资料未替换');
    if(!contextCurrent()||catalogStore.revision()!==catalogRevision||optionalFeedRevision!==optionalRevision)throw Error('配置或资料已变化，请重新检查基础资料');
@@ -1513,7 +1643,7 @@ async function boot(){
     requireCurrentLobbyAction();
     if(selectionRevision!==heroSelectionRevision)return {complete:false,superseded:true};
     if(Date.now()>=deadline)throw Error('客户端配置正在处理，请稍后');
-    await Promise.race([typeof waitClientWriteDone==='function'?waitClientWriteDone():Promise.resolve(),new Promise(resolve=>setTimeout(resolve,50))]);
+    await waitClientWriteDone(deadline,()=>{requireCurrentLobbyAction();return selectionRevision===heroSelectionRevision;});
    }
    requireCurrentLobbyAction();
    if(selectionRevision!==heroSelectionRevision)return {complete:false,superseded:true};
@@ -1604,8 +1734,8 @@ async function boot(){
   publishHudPresentation();companion.sync();return state;
  },true);
  Menu.setApplicationMenu(null);mainBootReady=true;createWindow();
- try{tray=new Tray(nativeImage.createFromPath(path.join(root,'assets/icon.png')));tray.setToolTip('开黑搭子');tray.setContextMenu(Menu.buildFromTemplate([{label:'打开开黑搭子',click:showMainWindow},{label:'本局指引',click:()=>prepareCurrentGuide().then(()=>guide.show()).catch(()=>guide.show())},{label:'识别海克斯三选一 (Alt+Q)',click:()=>triggerHexScan().catch(()=>{})},{label:'找回指引到当前屏幕',click:()=>prepareCurrentGuide().then(()=>guide.recover()).catch(()=>guide.recover().catch(()=>{}))},{label:'切换指引交互 / 鼠标穿透',click:()=>guide.interact().catch(()=>{})},{label:'退出',click:()=>{quitting=true;app.quit();}}]));tray.on('double-click',showMainWindow);}catch{}
- hotkeyAvailable=globalShortcut.register('Control+Shift+Space',()=>{if(win?.isVisible()&&win.isFocused()){companion?.dismiss();win.hide();}else showMainWindow();});
+ try{tray=new Tray(nativeImage.createFromPath(path.join(root,'assets/icon.png')));tray.setToolTip(storageWarning?'开黑搭子 · '+storageWarning:'开黑搭子');tray.setContextMenu(Menu.buildFromTemplate([{label:'打开开黑搭子',click:showMainWindow},{label:'本局指引',click:()=>prepareCurrentGuide().then(()=>guide.show()).catch(()=>guide.show())},{label:'识别海克斯三选一 (Alt+Q)',click:()=>triggerHexScan().catch(()=>{})},{label:'找回指引到当前屏幕',click:()=>prepareCurrentGuide().then(()=>guide.recover()).catch(()=>guide.recover().catch(()=>{}))},{label:'切换指引交互 / 鼠标穿透',click:()=>guide.interact().catch(()=>{})},{label:'退出',click:()=>{quitting=true;app.quit();}}]));tray.on('double-click',showMainWindow);}catch{}
+ hotkeyAvailable=globalShortcut.register('Control+Shift+Space',()=>{if(win?.isVisible()&&win.isFocused()){companion?.dismiss();mainRelease.cancel();win.hide();}else showMainWindow();});
  guideHotkeyAvailable=globalShortcut.register('Control+Shift+G',()=>guide.toggle());guide.setHotkey(guideHotkeyAvailable);
  guide.setInteractionHotkey(globalShortcut.register('Control+Shift+H',()=>guide.interact().catch(()=>{})));
  hexScanHotkeyAvailable=globalShortcut.register('Alt+Q',()=>triggerHexScan().catch(()=>{}));
@@ -1659,12 +1789,19 @@ async function boot(){
  if(process.argv.includes('--show-guide'))guide.show();
  diagnostic(`hotkey-registered ${hotkeyAvailable}`);
 }
-if(lock)app.whenReady().then(boot).catch(error=>{diagnostic(`startup error ${error.message}`);dialog.showErrorBox('开黑搭子启动失败',error.message);app.quit();});
+app.whenReady().then(boot).catch(error=>{diagnostic(`startup error ${error.message}`);dialog.showErrorBox('开黑搭子启动失败',error.message);app.quit();});
 app.on('window-all-closed',()=>{if(!tray||quitting)app.quit();});
 app.on('will-quit',()=>{lcuEvents?.disconnect();postgameLifecycle?.dispose();postgame?.destroy();hexScanner?.destroy();mainRelease.cancel();mainPeek.destroy();clearInterval(statusTimer);clearInterval(liveTimer);clearTimeout(dataFeedStartup);clearInterval(dataFeedTimer);roomUsagePublisher?.dispose();windowObserver?.stop();companion?.destroy();guide?.destroy();try{roomService?.leave();}catch{}globalShortcut.unregisterAll();});
 app.on('before-quit',event=>{
  if(cleanupDone||!helper)return;
  event.preventDefault();if(cleaningUp)return;cleaningUp=true;quitting=true;windowObserver?.stop();postgameLifecycle?.dispose();
  const stopHelper=Promise.race([helper.shutdown(),new Promise(resolve=>setTimeout(resolve,1500))]);
- Promise.allSettled([stopHelper,saveTask,usageCache?.flush()]).then(results=>{if(results[1].status==='rejected')diagnostic('settings-save-before-quit failed');}).finally(()=>{cleanupDone=true;app.quit();});
+ clearInterval(statusTimer);clearInterval(liveTimer);lcuEvents?.disconnect();
+ const drainSettings=async()=>{
+  const placements=await Promise.allSettled([companion,guide,hexScanner].map(async controller=>controller?.flushPendingPlacement()));
+  if(placements.some(result=>result.status==='rejected'))diagnostic('window placement not saved before quit');
+  let barrier;
+  do{barrier=saveTask;await barrier;}while(barrier!==saveTask);
+ };
+ Promise.allSettled([stopHelper,drainSettings(),usageCache?.flush()]).finally(()=>{cleanupDone=true;app.quit();});
 });

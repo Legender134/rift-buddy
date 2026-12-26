@@ -172,7 +172,8 @@ export async function prepareClientSelection({value,data,installPath='',ownedPag
   });
   await runStep('items',async()=>{
    await ensure();
-   const items=await writeItems({itemSet:selected.itemSet,data,installPath,ownershipRoot:itemSetOwnershipRoot},{discover:async()=>auth,request:currentRequest,beforeCommit:ensure});
+   const items=await writeItems({itemSet:selected.itemSet,data,installPath,ownershipRoot:itemSetOwnershipRoot},{discover:async()=>auth,request:currentRequest,beforeCommit:ensure,
+    assertCurrent:()=>{if(!isCurrent()||signal?.aborted)throw contextAbort('组合或选人已变化，请重新选择');}});
    const message=items.ownershipUnrecorded?'本机写入记录不可用，下次更新将保留这份文件。':items.cleanupIncomplete?'部分旧的开黑搭子装备集仍在。':'';
    result.steps.items={status:'done',title:items.title,...(message?{message}:{})};
   });

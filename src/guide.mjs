@@ -8,7 +8,7 @@ import {createGuideModel,selectGuide} from './core/guide.mjs';
 import {holdRenderDuringPointer} from './pointer-render.mjs';
 import {guideRenderContext} from './guide-render-context.mjs';
 const root=document.getElementById('guide-root'),isPreview=!window.guide;
-let snapshot,referenceContext=null,lastMarkup='',messageTimer,hoverHeader=false;
+let updateEpoch=0,snapshot,referenceContext=null,lastMarkup='',messageTimer,hoverHeader=false;
 const api=window.guide||{
  reference:async(kind,id,mode)=>gameReference(window.previewGuideData,kind,id,mode),
  bootstrap:async()=>{
@@ -70,8 +70,10 @@ function render(){
 }
 document.addEventListener('click',async event=>{
  const target=event.target.closest('button[data-action]');if(!target||!root.contains(target)||target.disabled)return;target.disabled=true;
- try{const result=await api.control(target.dataset.action,target.dataset.id);if(result?.model!==undefined){snapshot=result;render();}}
- catch(error){toast(error.message||'操作未完成');}finally{target.disabled=false;}
+ const epoch=++updateEpoch,context=guideRenderContext(snapshot);
+ const current=()=>epoch===updateEpoch&&context===guideRenderContext(snapshot);
+ try{const result=await api.control(target.dataset.action,target.dataset.id);if(current()&&result?.model!==undefined){snapshot=result;render();}}
+ catch(error){if(current())toast(error.message||'操作未完成');}finally{target.disabled=false;}
 });
 document.addEventListener('click',event=>{
  const summary=event.target.closest?.('summary[data-guide-details]');
@@ -92,6 +94,6 @@ document.addEventListener('mousemove',event=>{const over=hitHeader(event.target)
 document.addEventListener('mouseleave',()=>{if(hoverHeader){hoverHeader=false;api.hover?.(false).catch(()=>{});}});
 document.addEventListener('error',event=>{const img=event.target;if(img?.tagName!=='IMG')return;if(img.dataset.fallback){const url=img.dataset.fallback;delete img.dataset.fallback;img.src=url;return;}img.classList.add('missing');},true);
 installWindowResize(root,(action,value)=>api.control(action,value));
-api.onUpdate?.(next=>{snapshot=next;render();});
+api.onUpdate?.(next=>{updateEpoch++;snapshot=next;render();});
 try{const initial=await api.bootstrap();if(!snapshot){snapshot=initial;render();}}
 catch(error){if(!lastMarkup)root.innerHTML=`<header class="compact-header drag hud-bar"><b>指引加载失败</b><button type="button" data-action="hide" aria-label="关闭">×</button></header><main class="compact-guide-main"><p>${e(error.message)}</p></main>`;}

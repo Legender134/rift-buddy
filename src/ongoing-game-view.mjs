@@ -219,19 +219,72 @@ function cherrySections(players){
  return [...groups.entries()].sort((a,b)=>a[0]-b[0]).map(([id,members])=>({team:id?`CHERRY-${id}`:'CHERRY-unknown',name:id?`斗魂小队 ${id}`:'斗魂小队未读取',members}));
 }
 
-function teamsView(state,data,s){
+function teamsView(state,data,s,changed=null){
  const roster=state.roster||{},players=(roster.players||[]).slice(0,30),keys=[...new Set([...Object.keys(roster.teams||{}),...players.map(p=>p.team||'UNKNOWN')])];
  const cherry=roster.mode==='CHERRY';
  // Arena: 16 players share TEAM-ALL, but the public subteam id still separates
  // them. Averaging all sixteen as one team would mix allies with opponents.
  const sections=cherry?cherrySections(players):keys.map(team=>{const members=players.filter(p=>p.team===team||(roster.teams?.[team]||[]).includes(p.key));return {team,name:teamName(team,roster,members),members};});
  return sections.map(({team,name,members})=>{
-  if(!members.length)return '';
+  if(!members.length||changed&&!members.some(p=>changed.has(p.key)))return '';
   const sorted=sortedPlayers(members,state,s),analyzed=members.filter(p=>!p.hidden&&state.players?.[p.key]?.analysis?.count>0).length,outliers=kdaOutliers(members,state);
   const names=new Set(members.map(p=>p.puuid).filter(Boolean)),groups=(state.groups||[]).filter(g=>g.count>=s.threshold&&(g.players||[]).length>1&&g.players.every(id=>names.has(id)));
   const label=name||teamName(team,roster,members),dot=TEAM_COLORS[team]?`<span class="ongoing-team-dot is-${TEAM_COLORS[team]}" aria-hidden="true"></span>`:'';
-  return `<section class="ongoing-team" data-ongoing-team="${e(team)}" data-disclosure-context="ongoing-team:${e(team)}"><header class="ongoing-team-heading"><div class="ongoing-team-title">${dot}<h2>${e(label)}<small>${members.length} 人</small></h2>${cherry?'':ongoingTeamAnalysisView(state.teamAnalysis?.[team],{members:members.length,analyzed})}</div>${groups.length?`<div class="ongoing-team-groups">${groups.map((g,i)=>{const keys=g.players.filter(id=>members.some(p=>p.puuid===id));return `<span class="ongoing-tag group" ${ongoingTipAttributes('premade',{players:keys.map(id=>members.find(p=>p.puuid===id)?.key||'').filter(Boolean).join(','),count:g.count,title:`历史共同对局 ${String.fromCharCode(65+i)}`})}>历史共同对局 ${String.fromCharCode(65+i)} · ${g.players.length} 人 / ${num(g.count)}+ 次</span>`;}).join('')}</div>`:''}</header><div class="ongoing-team-scroll${members.length>5?' is-large':''}" data-scroll-key="ongoing-team:${e(team)}" data-ongoing-cards="${members.length}" tabindex="0" aria-label="${e(label)}玩家卡片"><div class="ongoing-player-grid">${sorted.map(p=>playerCard(p,players.indexOf(p),state,data,s,outliers)).join('')}</div></div></section>`;
+  return `<section class="ongoing-team" data-ongoing-team="${e(team)}" data-disclosure-context="ongoing-team:${e(team)}"><header class="ongoing-team-heading"><div class="ongoing-team-title">${dot}<h2>${e(label)}<small>${members.length} 人</small></h2>${cherry?'':ongoingTeamAnalysisView(state.teamAnalysis?.[team],{members:members.length,analyzed})}</div>${groups.length?`<div class="ongoing-team-groups">${groups.map((g,i)=>{const keys=g.players.filter(id=>members.some(p=>p.puuid===id));return `<span class="ongoing-tag group" ${ongoingTipAttributes('premade',{players:keys.map(id=>members.find(p=>p.puuid===id)?.key||'').filter(Boolean).join(','),count:g.count,title:`历史共同对局 ${String.fromCharCode(65+i)}`})}>历史共同对局 ${String.fromCharCode(65+i)} · ${g.players.length} 人 / ${num(g.count)}+ 次</span>`;}).join('')}</div>`:''}</header><div class="ongoing-team-scroll${members.length>5?' is-large':''}" data-scroll-key="ongoing-team:${e(team)}" data-ongoing-cards="${members.length}" tabindex="0" aria-label="${e(label)}玩家卡片"><div class="ongoing-player-grid">${sorted.map(p=>{
+   if(!changed||changed.has(p.key))return playerCard(p,players.indexOf(p),state,data,s,outliers);
+   // A teammate's sample can change KDA outliers or inferred group labels.
+   const entry=p.hidden?{}:state.players[p.key]||{};
+   return `<article data-ongoing-player="${e(p.key)}">${statsView(p,entry,state,outliers)}${tagSection(p,tagsView(p,entry,state,s))}</article>`;
+  }).join('')}</div></div></section>`;
  }).join('');
+}
+
+// Update a card without detaching its focused controls, scroll containers or
+// hover anchors. Preserve native disclosure state across analysis refreshes.
+function patchBranch(node,next){
+ if(node.isEqualNode(next))return;
+ if(node.nodeType===3){node.data=next.data;return;}
+ for(const attr of [...node.attributes]){
+  if(attr.name!=='open'&&!next.hasAttribute(attr.name))node.removeAttribute(attr.name);
+ }
+ for(const attr of next.attributes){
+  if(attr.name!=='open'&&node.getAttribute(attr.name)!==attr.value)node.setAttribute(attr.name,attr.value);
+ }
+ let old=node.firstChild;
+ for(const child of [...next.childNodes]){
+  if(!old){node.append(child);continue;}
+  if(old.nodeName!==child.nodeName){
+   if(old.nextSibling?.nodeName===child.nodeName){const removed=old;old=old.nextSibling;removed.remove();}
+   else{node.insertBefore(child,old);continue;}
+  }
+  patchBranch(old,child);
+  old=old.nextSibling;
+ }
+ while(old){const removed=old;old=old.nextSibling;removed.remove();}
+}
+
+export function patchOngoingPlayers(root,state,data,changed){
+ const page=root.querySelector('.ongoing-page');
+ if(!page||page.hidden||page.classList.contains('is-streamer')!==!!state.settings.streamer)return false;
+ const template=root.ownerDocument.createElement('template');
+ template.innerHTML=teamsView(state,data,normalizeOngoingSettings(state.settings),changed);
+ const teams=new Map([...page.querySelectorAll('[data-ongoing-team]')].map(node=>[node.dataset.ongoingTeam,node]));
+ for(const next of template.content.children){
+  const team=teams.get(next.dataset.ongoingTeam);
+  if(!team)return false;
+  const grid=team.querySelector('.ongoing-player-grid'),cards=new Map([...grid.children].map(card=>[card.dataset.ongoingPlayer,card]));
+  patchBranch(team.firstElementChild,next.firstElementChild);
+  let index=0;
+  for(const row of next.querySelectorAll('[data-ongoing-player]')){
+   const key=row.dataset.ongoingPlayer,card=cards.get(key);
+   if(!card)return false;
+   if(changed.has(key))patchBranch(card,row);
+   else for(const selector of ['.ongoing-card-stats','.ongoing-tags'])patchBranch(card.querySelector(selector),row.querySelector(selector));
+   const at=grid.children[index++];
+   if(at!==card)grid.moveBefore(card,at);
+  }
+ }
+ return true;
 }
 
 function previewView(state,data,s){

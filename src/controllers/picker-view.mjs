@@ -98,9 +98,28 @@ export function renderPickerView({overlay, data, picker, saved, client, champ, r
 
 export function renderDraftFiltersModal({data, saved, style, restrictionSummary, currentPairTargets, pairRefreshStatus}) {
   const styles = Object.entries(STYLES)
-    .map(([id, s]) => `<button class="segment ${style === id ? 'active' : ''}" data-action="style" data-style="${id}">${s.name}</button>`)
+    .map(([id, s]) => `<button class="segment ${style === id ? 'active' : ''}" data-action="style" data-style="${id}" aria-pressed="${style===id}">${s.name}</button>`)
     .join('');
-  return `<div class="modal-backdrop" data-backdrop="true"><section class="modal" role="dialog" aria-modal="true" aria-label="推荐偏好"><header class="modal-header"><h3>推荐偏好</h3>${button('close', '', 'close', 'quiet icon-only', 'aria-label="关闭"')}</header><div class="modal-body"><details class="draft-preferences" open><summary>${e(restrictionSummary())}</summary>${playControls(saved.preferences)}</details><div class="segmented">${styles}</div>${button('combination-library', '浏览组合库', '', 'small')}${button('hero-pool', '英雄池', '', 'small')}${button('role-pools', '各位置英雄池', '', 'small')}${button('exclusions', '排除英雄', '', 'small')}${button('reset-draft', '清空未选英雄', '', 'quiet small')}${pairRefreshView(data, currentPairTargets(), pairRefreshStatus())}${button('example', '载入空阵容示例', '', 'quiet small')}</div></section></div>`;
+  return `<div class="modal-backdrop" data-backdrop="true"><section class="modal" role="dialog" aria-modal="true" aria-label="推荐偏好" data-draft-filters><header class="modal-header"><h3>推荐偏好</h3>${button('close', '', 'close', 'quiet icon-only', 'aria-label="关闭"')}</header><div class="modal-body"><details class="draft-preferences" open><summary>${e(restrictionSummary())}</summary>${playControls(saved.preferences)}</details><div class="segmented">${styles}</div>${button('combination-library', '浏览组合库', '', 'small')}${button('hero-pool', '英雄池', '', 'small')}${button('role-pools', '各位置英雄池', '', 'small')}${button('exclusions', '排除英雄', '', 'small')}${button('reset-draft', '清空未选英雄', '', 'quiet small')}${pairRefreshView(data, currentPairTargets(), pairRefreshStatus())}${button('example', '载入空阵容示例', '', 'quiet small')}</div></section></div>`;
+}
+
+export function patchDraftFiltersModal(root,{style,data,currentPairTargets,pairRefreshStatus}) {
+  const modal = root.querySelector('[data-draft-filters]');
+  for (const button of modal.querySelectorAll('[data-action="style"]')) {
+    const active = button.dataset.style === style;
+    button.classList.toggle('active', active);
+    button.setAttribute('aria-pressed', String(active));
+  }
+  const pair = modal.querySelector('[data-pair-refresh]');
+  if (!pair) return;
+  const template = root.ownerDocument.createElement('template');
+  template.innerHTML = pairRefreshView(data, currentPairTargets(), {...pairRefreshStatus(), open: pair.open});
+  const next = template.content.querySelector('[data-pair-refresh]');
+  for (const selector of ['summary','[data-pair-refresh-status]','[data-action="refresh-pairs"]']) {
+    const node = pair.querySelector(selector), replacement = next.querySelector(selector);
+    if (node.innerHTML !== replacement.innerHTML) node.innerHTML = replacement.innerHTML;
+    if (node.tagName === 'BUTTON') node.disabled = replacement.disabled;
+  }
 }
 
 export function renderRoomBallotDetailsModal({row, champ, roleName, room, client, streamer}) {

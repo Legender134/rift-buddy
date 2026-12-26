@@ -98,7 +98,17 @@ export function createChampionUsageCollector({request,champions,cache,transportC
    connected=true;transport=nextTransport;reset('loading',false,sameIdentity);hint=nextHint;
   }
   const discoveryDue=lastDiscoveryAt===null||at<lastDiscoveryAt||at-lastDiscoveryAt>=DISCOVERY_CHECK_MS;
-  const confirmedStatus=freshIdentity&&sameIdentity&&(client.region==null||client.region===server)&&!discoveryDue;
+  const inGame=['GameStart','InProgress','Reconnect'].includes(phase);
+  const regionMatches=client.region==null||client.region===server;
+  // Some status transports omit identity between lookups. Only a recent,
+  // verified connection in the same live phase can bridge such an omission.
+  const recentStatus=at>=receivedAt&&at-receivedAt<IDENTITY_CHECK_MS;
+  const recentProbe=lastDiscoveryAt!==null&&at>=lastDiscoveryAt&&at-lastDiscoveryAt<IDENTITY_CHECK_MS;
+  const stableGame=inGame&&!!nextConnectionHint&&sameIdentity&&regionMatches&&
+   (recentStatus||!client.receivedAt&&recentProbe);
+  const confirmedStatus=(freshIdentity||stableGame&&!!session)&&sameIdentity&&regionMatches&&!discoveryDue;
+  if(inGame&&nextConnectionHint&&sameIdentity&&flight&&!refresh&&flightClient?.phase===phase&&
+   flightClient.region===client.region&&!!(flightClient.own?.summonerId||flightClient.own?.puuid)===!!identity)return flight;
   if(verification||!confirmedStatus&&(state.complete||state.usage.sampled||importFlight||flight&&(!identity||flightClient!==client))){
    // Revoke the public summary immediately and require the context reply
    // to have started after the latest status while verification is pending.
@@ -120,7 +130,8 @@ export function createChampionUsageCollector({request,champions,cache,transportC
   }
   if(at<retryAt&&!verification)return Promise.resolve(snapshot());
   if(state.complete&&state.status==='ready'&&confirmedStatus&&!verification)return Promise.resolve(snapshot());
-  return startCollection(client,!confirmedStatus||refresh||!!verification);
+  const reuseTransport=inGame&&sameIdentity&&regionMatches&&!refresh&&!discoveryDue;
+  return startCollection(client,!reuseTransport&&(!confirmedStatus||refresh||!!verification));
  }
  async function importUsage(value){
   if(importFlight)throw Error('正在导入英雄统计，请稍后');

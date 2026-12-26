@@ -19,19 +19,25 @@ const nameOf=(build,data)=>{
 // previous row's manual rune, item, spell or skill overrides into the next row.
 export function configurationChoices(data,selection,currentBuild){
  if(currentBuild?.unavailable||selection.mode==='hex'&&!isCurrentHexData(data)&&!validCurrentHexReference(data.hexBuilds?.[selection.id],data.champions.find(hero=>hero.id===selection.id),data))return [];
- const dependencies=[data.items,data.runes,data.builds,data.buildSources,data.catalog,data.catalogInfo,data.hexBuilds,data.patch,data.flashSlot,data.clientFlashSlot],key=JSON.stringify([configurationKey(selection),selection.readOnly===true,selection.localReference===true]);
- let cache=caches.get(data);
- if(!cache||dependencies.some((value,index)=>value!==cache.dependencies[index])){cache={dependencies,values:new Map()};caches.set(data,cache);}
- const token=JSON.stringify([currentBuild?.items?.map(item=>item.id),currentBuild?.runePage,currentBuild?.summoners,currentBuild?.skillOrder,currentBuild?.source,currentBuild?.rulesPatch,currentBuild?.stale,currentBuild?.referenceStale,currentBuild?.selectionWarnings]);
- const previous=cache.values.get(key);if(previous&&previous.token===token)return previous.rows;
  const hero=data.champions.find(value=>value.id===selection.id);if(!hero)return [];
  const base={id:selection.id,role:selection.role,mode:selection.mode,...(selection.comboId?{comboId:selection.comboId,creativePlan:selection.creativePlan}:{})};
+ const dependencies=[data.items,data.runes,data.spells,data.builds,data.buildSources,data.catalog,data.catalogInfo,data.hexBuilds,data.augments,data.sources,data.patch,data.version,data.augmentVersion,data.augmentError];
+ const key=JSON.stringify([configurationKey(base),data.flashSlot,data.clientFlashSlot,data.buildSource?.region,data.buildSource?.tier]);
+ let cache=caches.get(data.champions);
+ if(!cache||dependencies.some((value,index)=>value!==cache.dependencies[index])){cache={dependencies,values:new Map()};caches.set(data.champions,cache);}
+ // Cache only the alternatives. Round information and overrides belong to
+ // this call, even when the current equipment matches a cached alternative.
+ const row=(id,s,build,name)=>({id,selection:s,build,name,fingerprint:JSON.stringify([build.runePage,build.summoners,createItemSet(hero,build,data),build.skillOrder,build.first,build.priority])});
+ const current=currentBuild||getBuild(hero,base.role,data,selection);
+ const active=row('current',selection,current,nameOf(current,data));
+ const withCurrent=rows=>[active,...rows.filter(choice=>choice.fingerprint!==active.fingerprint)];
+ if(cache.values.has(key))return withCurrent(cache.values.get(key));
  const standard={...base,loadoutId:'default',...(base.mode==='rift'?{coreAuto:true}:{})},ordinary=getBuild(hero,base.role,data,standard),rows=[],seen=new Set();
  const append=(id,s,build,name)=>{
-  const fingerprint=JSON.stringify([build.runePage,build.summoners,createItemSet(hero,build,data),build.skillOrder,build.first,build.priority]);
-  if(seen.has(fingerprint))return;seen.add(fingerprint);rows.push({id,selection:s,build,name,fingerprint});
+  const choice=row(id,s,build,name);
+  if(seen.has(choice.fingerprint))return;
+  seen.add(choice.fingerprint);rows.push(choice);
  };
- append('current',selection,currentBuild||getBuild(hero,base.role,data,selection),nameOf(currentBuild||ordinary,data));
  append('default',standard,ordinary,nameOf(ordinary,data));
  for(const option of ordinary.loadoutOptions){const s={...base,loadoutId:option.id};append('loadout:'+option.id,s,getBuild(hero,base.role,data,s),(option.id===ordinary.combo?.preferred?'组合配置 · ':'')+option.name);}
  for(const [index,core] of (ordinary.reference?.core||[]).slice(1,4).entries()){
@@ -41,8 +47,8 @@ export function configurationChoices(data,selection,currentBuild){
  for(const rune of ordinary.runeOptions.filter(value=>value.source==='OP.GG').slice(0,5)){
   const s={...standard,runeId:rune.id};append('rune:'+rune.id,s,getBuild(hero,base.role,data,s),'OP.GG · '+rune.name);
  }
- cache.values.set(key,{token,rows});if(cache.values.size>12)cache.values.delete(cache.values.keys().next().value);
- return rows;
+ cache.values.set(key,rows);if(cache.values.size>12)cache.values.delete(cache.values.keys().next().value);
+ return withCurrent(rows);
 }
 
 // Avatar selection always starts with the ordinary role's source configuration.

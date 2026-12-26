@@ -466,10 +466,12 @@ function createRoomCoordinator({
    const initial = service?.snapshot();
    const round = roomBallotRound;
    if (!initial || initial.mode === 'idle') throw Error('请先连接房间');
+   const generation = roomSessionGen, roomId = initial.room;
    const matchesRoom = snapshot =>
-    !raw?.accepted ||
-    ((!Object.hasOwn(raw, 'roomId') || raw.roomId === snapshot?.room) &&
-     (!Object.hasOwn(raw, 'sessionGen') || raw.sessionGen === roomSessionGen));
+    service === roomService && round === roomBallotRound && generation === roomSessionGen &&
+    snapshot && snapshot.mode !== 'idle' && snapshot.room === roomId &&
+    (!Object.hasOwn(raw || {}, 'roomId') || raw.roomId === roomId) &&
+    (!Object.hasOwn(raw || {}, 'sessionGen') || raw.sessionGen === generation);
    if (!matchesRoom(initial)) throw Error('房间或对局已变化，请重新选择候选');
    const {sanitizeRoomBallot, proposalKey, ballotVotes} =
     roomBallotCore
@@ -478,15 +480,7 @@ function createRoomCoordinator({
       ? await loadBallotRules()
       : await import('../../src/core/room.mjs');
    const snapshot = roomService?.snapshot();
-   if (
-    service !== roomService ||
-    snapshot?.mode === 'idle' ||
-    snapshot?.room !== initial.room ||
-    round !== roomBallotRound ||
-    !matchesRoom(snapshot)
-   ) {
-    throw Error('房间或对局已变化，请重新选择候选');
-   }
+   if (!matchesRoom(snapshot)) throw Error('房间或对局已变化，请重新选择候选');
    if (!snapshot.ballots) throw Error('当前中继尚未支持投票，更新中继后重新连接即可使用');
    const previous = roomBallot || snapshot.members.find(m => m.self)?.share?.ballot;
    const input = {
@@ -541,6 +535,7 @@ function createRoomCoordinator({
     }
    }
    const publicShare = roomPublicShare || snapshot.members.find(m => m.self)?.share || {lineup: [], pick: null, mode: 'rift'};
+   if (!matchesRoom(service.snapshot())) throw Error('房间或对局已变化，请重新选择候选');
    const result = getRoomUsagePublisher().publish({...publicShare, ballot});
    roomBallot = ballot;
    return decorateRoom(result);

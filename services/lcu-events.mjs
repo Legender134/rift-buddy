@@ -294,6 +294,7 @@ export function createLcuEventSubscriber({
   let connected = false;
   let eventTimer = null;
   let retryTimer = null;
+  let stableTimer = null;
   let retryMs = firstRetryMs;
 
   function callbackFailure() {
@@ -313,6 +314,8 @@ export function createLcuEventSubscriber({
   function resetSocket(close) {
     const previous = socket;
     socket = null;
+    clearTimeout(stableTimer);
+    stableTimer = null;
     clearTimeout(eventTimer);
     eventTimer = null;
     if (close) {
@@ -366,7 +369,11 @@ export function createLcuEventSubscriber({
         return;
       }
       if (socket !== candidate) return;
-      retryMs = firstRetryMs;
+      clearTimeout(stableTimer);
+      stableTimer = setTimeout(() => {
+        if (socket === candidate && connected) retryMs = firstRetryMs;
+      }, 30000);
+      stableTimer.unref?.();
       setConnected(true);
     });
     candidate.on('message', (raw, isBinary) => {

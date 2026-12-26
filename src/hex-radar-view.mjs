@@ -86,7 +86,7 @@ function playCard(play,hero,augments,data){
  </article>`;
 }
 
-export function renderHexRadar({data,query='',source='all',statOnly=false}){
+export function renderHexRadar({data,resultsOnly=false,query='',source='all',statOnly=false}){
  const radar=data.communityRadar;
  const signed=radar?.patch===data.patch&&Array.isArray(radar?.plays)&&radar.plays.length>0;
  const plays=signed?radar.plays:generateStatisticalHexPlays(data,{hexItemStats:data.hexItemStats});
@@ -100,6 +100,7 @@ export function renderHexRadar({data,query='',source='all',statOnly=false}){
  const sources=new Set(plays.map(play=>play.source));
  const activeSource=sources.has(source)?source:'all';
  const needle=query.trim().toLowerCase();
+ let found=0;
  const cards=plays.map(play=>{
   if((activeSource!=='all'&&play.source!==activeSource)||(statOnly&&play.evidenceTier!=='stat-backed'))return '';
   const hero=heroes.get(play.hero);
@@ -107,11 +108,14 @@ export function renderHexRadar({data,query='',source='all',statOnly=false}){
   const playAugments=play.augmentIds.map(id=>augments.get(id)).filter(Boolean);
   if(!matchesSearch(hero,needle)&&![play.title,play.author,...playAugments.map(augment=>augment.name)]
    .some(value=>value?.toLowerCase().includes(needle)))return '';
+  found++;
   return playCard(play,hero,playAugments,data);
  }).join('');
 
- return `<p class="hex-rank-source hex-radar-provenance">${provenance}</p>`+
-  filters(query,sources,activeSource,statOnly)+
+ const results=`<small class="hex-rank-count" role="status">匹配 ${found} 条</small>`+
   (cards?`<div class="hex-radar-grid">${cards}</div>`:
    `<p class="empty-state">${plays.length?'没有匹配的套路。':'当前补丁暂无社区套路或统计组合。'}</p>`);
+ if(resultsOnly)return results;
+ return `<p class="hex-rank-source hex-radar-provenance">${provenance}</p>`+
+  filters(query,sources,activeSource,statOnly)+`<div data-hex-results>${results}</div>`;
 }

@@ -48,8 +48,13 @@ export function createGameTooltips({document,getData,getMode=()=> 'rift',getCont
  let anchor=null,focusOwner=null,timer=null,closeTimer=null,titles=[],request=0,repainting=false,pointer=null;
  function removeDescription(owner){const ids=(owner.getAttribute('aria-describedby')||'').split(/\s+/).filter(id=>id&&id!==card.id);if(ids.length)owner.setAttribute('aria-describedby',ids.join(' '));else owner.removeAttribute('aria-describedby');}
  function assignOwner(owner){if(focusOwner&&focusOwner!==owner)removeDescription(focusOwner);focusOwner=owner;if(card.matches(':popover-open')){const ids=new Set((owner.getAttribute('aria-describedby')||'').split(/\s+/).filter(Boolean));ids.add(card.id);owner.setAttribute('aria-describedby',[...ids].join(' '));}}
+ let frame=null,dimensions=null;
  function hide({restore=true}={}){
   request++;
+  if(frame!==null)view.cancelAnimationFrame(frame);
+  frame=null;dimensions=null;
+  document.removeEventListener('scroll',onScroll,true);
+  view.removeEventListener('resize',hide);
   view.clearTimeout(timer);view.clearTimeout(closeTimer);timer=null;closeTimer=null;if(card.matches(':popover-open'))card.hidePopover();
   if(focusOwner){removeDescription(focusOwner);focusOwner=null;}
   if(restore){for(const [node,title] of titles)if(node.isConnected&&!node.hasAttribute('title'))node.setAttribute('title',title);titles=[];anchor=null;}
@@ -59,10 +64,21 @@ export function createGameTooltips({document,getData,getMode=()=> 'rift',getCont
   for(let parent=node;parent&&parent!==document.body;parent=parent.parentElement){if(parent.hasAttribute('title')){titles.push([parent,parent.getAttribute('title')]);parent.removeAttribute('title');}if(parent.matches('button,a,[role=button]'))break;}
  }
  function place(){
-  card.style.width='';card.style.maxHeight='';
-  const r=anchor.getBoundingClientRect(),box=card.getBoundingClientRect(),next=tooltipPlacement(r,{x:0,y:0,width:view.innerWidth,height:view.innerHeight},{width:box.width,height:box.height,pointer,prefer:'bottom'});
-  if(!next){hide();return;}
-  card.style.width=next.width+'px';card.style.maxHeight=next.height+'px';card.style.left=next.x+'px';card.style.top=next.y+'px';
+  if(frame!==null)return;
+  frame=view.requestAnimationFrame(()=>{
+   frame=null;
+   if(!anchor?.isConnected||!card.matches(':popover-open')){hide();return;}
+   const r=anchor.getBoundingClientRect();
+   dimensions??=card.getBoundingClientRect();
+   const next=tooltipPlacement(r,{x:0,y:0,width:view.innerWidth,height:view.innerHeight},{width:dimensions.width,height:dimensions.height,pointer,prefer:'bottom'});
+   if(!next){hide();return;}
+   Object.assign(card.style,{width:next.width+'px',maxHeight:next.height+'px',left:next.x+'px',top:next.y+'px',visibility:''});
+  });
+ }
+ function onScroll(event){
+  if(repainting||card.contains(event.target))return;
+  if(anchor?.isConnected&&focusOwner===document.activeElement)place();
+  else hide();
  }
  function show(node,owner=node){
   view.clearTimeout(closeTimer);if(node===anchor){assignOwner(owner);return;}hide();const serial=request,mode=getMode();
@@ -75,7 +91,12 @@ export function createGameTooltips({document,getData,getMode=()=> 'rift',getCont
    if(serial!==request||anchor!==node||!node.isConnected||getMode()!==mode)return;
    timer=null;
    if(typeof html!=='string'||!html){hide();return;}
-   card.classList.toggle('game-tooltip-compact',!!compact);card.innerHTML=html;card.showPopover();place();
+   card.classList.toggle('game-tooltip-compact',!!compact);card.innerHTML=html;
+   Object.assign(card.style,{width:'',maxHeight:'',visibility:'hidden'});
+   card.showPopover();
+   document.addEventListener('scroll',onScroll,true);
+   view.addEventListener('resize',hide);
+   place();
    assignOwner(focusOwner);
   },100);
  }
@@ -86,7 +107,7 @@ export function createGameTooltips({document,getData,getMode=()=> 'rift',getCont
  document.addEventListener('focusin',event=>{pointer=null;const node=find(event.target);if(node)show(node,event.target);else hide();});
  document.addEventListener('focusout',()=>{if(!repainting)hide();});
  document.addEventListener('keydown',event=>{if(event.key==='Escape'&&(card.matches(':popover-open')||timer)){event.preventDefault();hide({restore:false});}},true);
- document.addEventListener('scroll',event=>{if(repainting||card.contains(event.target))return;const node=anchor,owner=focusOwner,focused=owner===document.activeElement;if(node?.isConnected&&focused&&card.matches(':popover-open')){place();return;}hide();if(node?.isConnected&&focused)show(node,owner);},true);view.addEventListener('resize',()=>hide());view.addEventListener('blur',()=>hide());
+ view.addEventListener('blur',()=>hide());
  const observer=new view.MutationObserver(()=>{if(anchor&&!anchor.isConnected)hide();});for(const root of observeRoots)if(root)observer.observe(root,{childList:true,subtree:true});
  function rebind(root){
   if(!anchor||root.contains(anchor))return;

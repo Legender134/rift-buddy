@@ -38,6 +38,24 @@ export function createRoomActionHandler(ctx) {
 
   const roomViewContext = () => ({room: ctx.state.room, client: ctx.state.client, streamer: !!ctx.history.state.streamer});
 
+  async function submitBallot(fields, accepted) {
+    const origin = ctx.state.room;
+    const roomId = origin?.room, sessionGen = origin?.sessionGen;
+    const owns = snapshot => snapshot?.mode !== 'idle' && snapshot?.room === roomId && snapshot.sessionGen === sessionGen;
+    if (!roomId || sessionGen == null || !owns(origin)) return false;
+    let snapshot;
+    try {
+      snapshot = await ctx.api.roomBallot({version: 1, roomId, sessionGen, ...fields});
+    } catch (error) {
+      if (!owns(ctx.state.room)) return false;
+      throw error;
+    }
+    if (!owns(ctx.state.room) || !owns(snapshot)) return false;
+    // A push can precede the IPC reply, including a newer vote in this room.
+    if (ctx.state.room === origin) ctx.applyRoomSnapshot(snapshot, origin);
+    if (owns(ctx.state.room)) accepted();
+  }
+
   const ballotRows = () => {
     const s = ctx.state;
     const eligibility = resolveLocalPickEligibility(s.client, s.slots, s.data.champions, {
@@ -260,11 +278,11 @@ export function createRoomActionHandler(ctx) {
       }
       const proposal = structuredClone(ctx.roomResultProposal(r));
       const proposalContext = ctx.resultProposalContext();
-      const snapshot = await api.roomBallot({version: 1, proposal, addVote: proposalKey(proposal)});
-      ctx.resultProposalSnapshots.set(r, {context: proposalContext, proposal: structuredClone(proposal)});
-      ctx.applyRoomSnapshot(snapshot);
-      ctx.render();
-      ctx.toast('已提议并投票，等待队友选择');
+      await submitBallot({proposal, addVote: proposalKey(proposal)}, () => {
+        ctx.resultProposalSnapshots.set(r, {context: proposalContext, proposal: structuredClone(proposal)});
+        ctx.render();
+        ctx.toast('已提议并投票，等待队友选择');
+      });
       return true;
     }
     if (action === 'room-ballot-details') {
@@ -316,8 +334,7 @@ export function createRoomActionHandler(ctx) {
     }
     if (action === 'room-vote') {
       if (!ballotRows().some(row => row.key === el.dataset.key)) throw Error('提议已失效，请重新选择');
-      ctx.applyRoomSnapshot(await api.roomBallot({version: 1, toggleVote: el.dataset.key}));
-      ctx.render();
+      await submitBallot({toggleVote: el.dataset.key}, () => ctx.render());
       return true;
     }
     if (action === 'room-adopt-ballot') {

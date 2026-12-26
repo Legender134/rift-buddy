@@ -2,7 +2,7 @@ const path=require('node:path');const {pathToFileURL}=require('node:url');
 const {jungleWidgetPlacement,jungleWidgetOffset,guideWindowLimits}=require('../src/core/guide-placement.mjs');
 const {guideRenderContext}=require('../src/guide-render-context.mjs');
 module.exports=function createJungleWindow({root,getState,setState,getPayload,getPresentation=()=>getPayload()?.presentation,getArea,getGameBounds,getScale,isQuitting,onChange,diagnostic,isActive=()=>getState()?.selection?.mode!=='hex',idleReleaseMs=45000}){
- const {BrowserWindow,ipcMain}=require('electron');let win=null,moving=false,timer,releaseTimer=null,last='',requested=false;
+ const {BrowserWindow,ipcMain}=require('electron');let flushing=false,win=null,moving=false,timer,releaseTimer=null,last='',requested=false;
  const cancelRelease=()=>{clearTimeout(releaseTimer);releaseTimer=null;};
  function scheduleRelease({allowRequested=false}={}){
   if(!(idleReleaseMs>0)||releaseTimer||!win||win.isDestroyed()||peek.active()||(!allowRequested&&requested))return;
@@ -26,6 +26,7 @@ module.exports=function createJungleWindow({root,getState,setState,getPayload,ge
  function fit(){if(!win||win.isDestroyed()||timer||resize.active())return;const current=win.getBounds(),next=jungleWidgetPlacement(getState()?.jungleWidget?.offset,getArea(),getGameBounds(),getScale(),getState()?.jungleWidget?.size);if(['x','y','width','height'].every(k=>Math.abs(current[k]-next[k])<=2))return;moving=true;win.setBounds(next);moving=false;}
  function publish(value=getPayload()){
   if(!isActive()){hide();return;}
+  if(!requested&&!peek.active()){scheduleRelease();return;}
   const canShow=eligible(value)&&getState()?.jungleWidget?.enabled!==false;
   if(peek.active()){peek.sync(canShow);return;}
   if(!canShow){if(win&&!win.isDestroyed())win.hide();scheduleRelease({allowRequested:true});return;}
@@ -42,7 +43,7 @@ module.exports=function createJungleWindow({root,getState,setState,getPayload,ge
   win.setAlwaysOnTop(true,'screen-saver');win.setOpacity(getState()?.opacity||1);win.webContents.setWindowOpenHandler(()=>({action:'deny'}));win.webContents.on('will-navigate',(event,url)=>{if(url!==pathToFileURL(path.join(root,'src/jungle.html')).href)event.preventDefault();});
   const created=win;
   win.once('ready-to-show',()=>{if(win!==created||created.isDestroyed())return;if(requested&&isActive())created.showInactive();publish();});
-  win.on('move',()=>{if(moving||resize.active())return;clearTimeout(timer);timer=setTimeout(remember,350);});
+  win.on('move',()=>{if(moving||resize.active()||flushing)return;clearTimeout(timer);timer=setTimeout(remember,350);});
   win.on('close',event=>{if(!isQuitting()){event.preventDefault();close().catch(error=>diagnostic('jungle close failed '+error.message));}});
   win.on('closed',()=>{if(win!==created)return;cancelRelease();peek.destroy();resize.cancel();clearTimeout(timer);timer=null;win=null;last='';});win.loadFile(path.join(root,'src/jungle.html'));
  }
@@ -59,5 +60,5 @@ module.exports=function createJungleWindow({root,getState,setState,getPayload,ge
    await setState({...current,jungleNotes:changeJungleNotes(current.jungleNotes,field,choice,m.live?.matched?m.live.gameTime:null,m.jungle.route)},current);onChange();return true;
   }throw Error('不支持此操作');
  });
- return {show,hide,fit,reset:()=>{peek.unfold();resize.cancel();clearTimeout(timer);timer=null;fit();},publish,visible,destroy:()=>{cancelRelease();peek.destroy();resize.cancel();clearTimeout(timer);if(win&&!win.isDestroyed())win.destroy();win=null;last='';for(const name of ['jungle-bootstrap','jungle-control'])ipcMain.removeHandler?.(name);},info:()=>win&&!win.isDestroyed()?{bounds:win.getBounds(),visible:win.isVisible(),enabled:getState()?.jungleWidget?.enabled!==false}:null};
+ return {show,hide,fit,flushPendingPlacement:()=>{flushing=true;return timer||resize.active()?remember():undefined;},reset:()=>{peek.unfold();resize.cancel();clearTimeout(timer);timer=null;fit();},publish,visible,destroy:()=>{cancelRelease();peek.destroy();resize.cancel();clearTimeout(timer);if(win&&!win.isDestroyed())win.destroy();win=null;last='';for(const name of ['jungle-bootstrap','jungle-control'])ipcMain.removeHandler?.(name);},info:()=>win&&!win.isDestroyed()?{bounds:win.getBounds(),visible:win.isVisible(),enabled:getState()?.jungleWidget?.enabled!==false}:null};
 };

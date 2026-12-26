@@ -931,7 +931,6 @@ async function hexScannerFixture(t, {hero='Ahri',gameId='321',probeStaticFrames=
       removeHandler: channel => handlers.delete(channel)
     },
     screen: {getDisplayMatching: () => display, getPrimaryDisplay: () => display, getCursorScreenPoint: () => cursor},
-    nativeImage: {createFromPath: () => image()},
     desktopCapturer: {getSources: async ({thumbnailSize}) => {
       if(await beforeCapture(thumbnailSize.width)==='unmatched')return [{display_id:'other-1'},{display_id:'other-2'}];
       return [{display_id: display.id, thumbnail: image()}];
@@ -976,6 +975,7 @@ async function hexScannerFixture(t, {hero='Ahri',gameId='321',probeStaticFrames=
     clearTimeout: token => timers.delete(token), setInterval: () => ({}), clearInterval() {}
   });
   const scanner = module.exports({
+    readDiagnosticImage: async () => image(),
     root: process.cwd(), getData: () => data, getHero: () => hero, getOwned: hero => currentRound(hero)?.owned||[],
     getRecordedId: hero => currentRound(hero)?.recordedId,
     getLiveInventory: () => inventory, getGameBounds: () => area, getCaptureBounds: () => area, isQuitting: () => false, probeStaticFrames,

@@ -13,6 +13,8 @@ export function validHexPoolRecord(record,hero,patch){
  const ids=new Set();for(const row of record.rows){if(!row||Object.keys(row).sort().join(',')!=='games,id,withheld'||!Number.isSafeInteger(row.id)||row.id<=0||row.id>100000||ids.has(row.id)||!Number.isSafeInteger(row.games)||row.games<0||row.games>1e9||typeof row.withheld!=='boolean')return null;ids.add(row.id);}
  return record;
 }
+export const eligibleMayhemRow=row=>!row.withheld&&row.games>0&&Number.isFinite(row.winRate)&&Number.isFinite(row.baselineWinRate);
+
 export function validHexAugmentStats(record,hero,patch){
  if(!record||record.schema!==1||record.champion!==hero||record.patch!==patch||record.source!=='Mayhem:Meta'||typeof record.fetchedAt!=='string'||!Number.isFinite(Date.parse(record.fetchedAt))||!Array.isArray(record.rows)||!record.rows.length||record.rows.length>400)return null;
  const keys=Object.keys(record).sort().join(',');
@@ -36,6 +38,30 @@ export function validHexAugmentStats(record,hero,patch){
  }
  return record;
 }
+// Each published hexBuilds object represents one snapshot. Accumulate in
+// source order so weighted sums round exactly as in a single pair scan.
+const comboIndexes=new WeakMap();
+export const hexPairKey=(a,b)=>a<b?a+':'+b:b+':'+a;
+export function hexComboIndex(builds,patch){
+ if(!builds||typeof builds!=='object')return new Map();
+ const cached=comboIndexes.get(builds);
+ if(cached&&cached.patch===patch)return cached.pairs;
+ const pairs=new Map();
+ for(const [hero,ref] of Object.entries(builds)){
+  if(ref?.patch!==patch||!ref?.augmentStats?.combos?.length)continue;
+  const stats=validHexAugmentStats(ref.augmentStats,hero,patch);
+  if(!stats)continue;
+  for(const {a,b,pickRate,winRate,delta} of stats.combos){
+   const key=hexPairKey(a,b),weight=Math.max(0.15,pickRate||0.2);
+   let total=pairs.get(key);
+   if(!total){total={weight:0,wins:0,delta:0,count:0};pairs.set(key,total);}
+   total.weight+=weight;total.wins+=winRate*weight;total.delta+=delta*weight;total.count++;
+  }
+ }
+ comboIndexes.set(builds,{patch,pairs});
+ return pairs;
+}
+
 export function mergeHexPoolEvidence(candidate,other){
  if(!candidate)return candidate;
  const a=validHexPoolRecord(candidate.poolEvidence,candidate.champion,candidate.patch),b=validHexPoolRecord(other?.poolEvidence,candidate.champion,candidate.patch);

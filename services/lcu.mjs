@@ -225,13 +225,11 @@ export async function clientSnapshot(installPath='',{discover=discoverClient,req
    denied||=reads.some(r=>r.status==='rejected'&&accessDenied(r.reason));
    const [pickable,disabled]=reads.map(r=>r.status==='fulfilled'?normalizeChampionIds(r.value):null);
    eligibility={pickable,disabled,context,localPlayerCellId:session.localPlayerCellId,receivedAt:new Date(now()).toISOString()};
-   if(pickable!==null||disabled!==null){
-    // A non-atomic LCU read can cross a new selection or phase. Do not reuse
-    // either list if the public draft changed while these reads were pending.
-    phase=await request(auth,'/lol-gameflow/v1/gameflow-phase');
-    rawSession=phase==='ChampSelect'?await request(auth,'/lol-champ-select/v1/session'):null;session=rawSession?sanitizeSession(rawSession):null;
-    if(context!==pickEligibilityContext(session))eligibility=null;
-   }
+   // Even two failed eligibility reads can straddle the end of a draft.
+   phase=await request(auth,'/lol-gameflow/v1/gameflow-phase');
+   rawSession=phase==='ChampSelect'?await request(auth,'/lol-champ-select/v1/session'):null;
+   session=rawSession?sanitizeSession(rawSession):null;
+   if(!session||context!==pickEligibilityContext(session))eligibility=null;
   }
   const readGame=async()=>{
    try{return sanitizeGame(await request(auth,'/lol-gameflow/v1/session'));}
@@ -294,8 +292,11 @@ export async function clientSnapshot(installPath='',{discover=discoverClient,req
   };
   // Optional name lookups are throttled and cached per account. A temporary
   // legacy display name must not downgrade a previously verified Riot ID.
-  if(!ownHidden&&(!baseName||!baseName.includes('#')&&(cache.own?.rank||0)<2)&&
-   (!Number.isFinite(cache.ownReadAt)||now()<cache.ownReadAt||now()-cache.ownReadAt>=60000)){
+  // A name is display-only. Without party evidence in a game, verify the
+  // account on this already open loopback transport, never via a cached name.
+  const verifyInGame=!seed&&['GameStart','InProgress','Reconnect'].includes(phase);
+  if(!ownHidden&&(verifyInGame||(!baseName||!baseName.includes('#')&&(cache.own?.rank||0)<2)&&
+   (!Number.isFinite(cache.ownReadAt)||now()<cache.ownReadAt||now()-cache.ownReadAt>=60000))){
    cache.ownReadAt=now();let readName=await readDisplay(currentSummoner);
    if(!baseName&&!readName&&nameIdentity.summonerId)readName=await readDisplay(`/lol-summoner/v1/summoners/${nameIdentity.summonerId}`);
    if(!baseName&&!readName&&nameIdentity.puuid)readName=await readDisplay(`/lol-summoner/v2/summoners/puuid/${nameIdentity.puuid}`);
@@ -326,7 +327,7 @@ export async function clientSnapshot(installPath='',{discover=discoverClient,req
   const party=roomEvidence&&cache.lobby?.key?{...baseParty,key:cache.lobby.key,lobbyCount:baseParty.lobbyCount??cache.lobby.members.length}:baseParty;
   if(native&&!failedConnections.has(auth)){snapshotAuth=auth;snapshotPath=installPath;snapshotAuthAt=now();}
   const region=sgpServerId(auth);
-  return {connected:true,phase,session,eligibility,game,party,...(Object.keys(own).length?{own}:{}),...(region?{region}:{}),usageConnection:cache.usageConnection,mode:identifyMode(game),receivedAt:new Date(now()).toISOString(),message:phase==='ChampSelect'?'已连接选人阶段':'已连接客户端'};
+  return {connected:true,phase,session,eligibility,game,party,...(Object.keys(own).length?{own}:{}),...(region?{region}:{}),usageConnection:verifyInGame&&!account?'':cache.usageConnection,mode:identifyMode(game),receivedAt:new Date(now()).toISOString(),message:phase==='ChampSelect'?'已连接选人阶段':'已连接客户端'};
  }catch(e){
   if(lobbyCaches.get(request)===cache){
    const recovery=cache?.recovery||(cache?.verifiedDraftId?{lobby:cache.lobby,gameId:cache.verifiedDraftId}:null);
@@ -410,11 +411,11 @@ export async function writeRunePage({page,context,ownedPageId,installPath='',tre
   if(currentPhase!==expected.phase||!contextMatches(selectionContext,expected))return partial('符文已保存，但选人对象或对局阶段已变化，尚未选用该页；请在客户端核对。',true);
   if(confirmed.current!==true){
    try{await request(auth,'/lol-perks/v1/currentpage','PUT',newId);}catch(error){return partial('符文已保存，但客户端未能选用该页；请在客户端手动选用后核对。',error?.preparationAbort===true);}
-   let selected;try{selected=await request(auth,'/lol-perks/v1/pages');}catch{return partial('符文已保存，但无法确认选用结果；请在客户端核对当前符文页。');}
-   confirmed=Array.isArray(selected)?selected.find(p=>p.id===newId):null;
-   if(!matches(confirmed))return partial('符文已保存，但选用后客户端未确认完整符文页，请手动检查。');
-   if(confirmed.current!==true)return partial('符文已保存，但客户端未确认选用该页；请在客户端手动选用后核对。');
   }
+  let selected;try{selected=await request(auth,'/lol-perks/v1/pages');}catch{return partial('符文已保存，但无法确认选用结果；请在客户端核对当前符文页。');}
+  confirmed=Array.isArray(selected)?selected.find(p=>p.id===newId):null;
+  if(!matches(confirmed))return partial('符文已保存，但选用后客户端未确认完整符文页，请手动检查。');
+  if(confirmed.current!==true)return partial('符文已保存，但客户端未确认选用该页；请在客户端手动选用后核对。');
   return {complete:true,savedPageId:newId,pageId:newId,selected:true,name:payload.name};
  }catch(e){if(e.status===400||e.status===409)throw new Error(target?'客户端暂不允许替换符文，请确认仍在大厅或选人阶段后重试。':'没有可替换的符文页，且客户端未能新建。请检查符文页编辑权限和剩余名额。');throw e;}
 }

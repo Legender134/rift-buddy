@@ -4,7 +4,16 @@ export function purchasePlan(route,items,inventory=[],gold=null){
  for(const entry of inventory){const id=String(entry.id),count=Number(entry.count);if(items[id]&&Number.isInteger(count)&&count>0)bag.set(id,(bag.get(id)||0)+Math.min(6,count));}
  function upgradedFrom(owned,target){
   const seen=new Set();let id=owned;
-  while(items[id]?.specialRecipe&&!seen.has(id)&&seen.size<12){seen.add(id);id=String(items[id].specialRecipe);if(id===target)return true;}
+  while(items[id]&&!seen.has(id)&&seen.size<12){
+   seen.add(id);
+   const item=items[id],parent=item.from?.length===1?items[item.from[0]]:null;
+   // 3172 lacks the Boots tag. Its single zero-cost transition is
+   // identified by the buyable parent's category.
+   const earnedBoot=item.gold?.base===0&&parent?.tags?.includes('Boots');
+   if(!item.specialRecipe&&!earnedBoot)break;
+   id=String(item.specialRecipe||item.from[0]);
+   if(id===target)return true;
+  }
   return false;
  }
  function takeOwned(id,available){

@@ -75,20 +75,28 @@ export function createOngoingGameController({request,analyze,teamAnalyze,infer,c
  function resetPlayers(){
   resetSamples();flights.clear();state.players={};state.groups=[];state.teamAnalysis={};gamesRevision++;lastInferredScope='';drainPlayers();
  }
+ const groupIdentity=groups=>JSON.stringify(groups.map(({players,count})=>[players,count]));
  function recalculate(){
   const roster=state.roster,threshold=state.settings.threshold;if(!roster)return;
   const teams=Object.entries(roster.teams);
+  let groupKeys;
   const rosterScope=JSON.stringify([teams,roster.players.map(p=>[p.key,p.puuid||'',!!p.hidden])]);
   if(gamesRevision!==lastInferredRevision||rosterScope!==lastInferredScope||threshold!==lastInferredThreshold){
-   const games=[];
+   const games=[],previous=state.groups;
    for(const entry of Object.values(state.players))if(entry.page?.games)games.push(...entry.page.games);
    state.groups=infer?teams.flatMap(([,keys])=>{
     const visible=roster.players.filter(p=>keys.includes(p.key)&&p.puuid&&!p.hidden).map(p=>p.puuid);
     return visible.length<=10?infer(games,visible,threshold):inferHistoricalPairs(games,visible,threshold);
    }).map(group=>({...group,count:Number.isFinite(group.times)?group.times:group.count,inferred:true})):[];
+   // Any history can change another team's badges and sort order, including removal of a group.
+   if(groupIdentity(previous)!==groupIdentity(state.groups)){
+    const affected=new Set([...previous,...state.groups].flatMap(group=>group.players));
+    groupKeys=roster.players.filter(p=>affected.has(p.puuid)).map(p=>p.key);
+   }
    lastInferredRevision=gamesRevision;lastInferredScope=rosterScope;lastInferredThreshold=threshold;
   }
   state.teamAnalysis=Object.fromEntries(teams.map(([team,keys])=>[team,teamAnalyze?teamAnalyze(keys.map(key=>state.players[key]?.analysis).filter(Boolean)):null]));
+  return groupKeys;
  }
  function remember(roster){
   if(roster.phase!=='in-game'||!roster.gameId)return;
@@ -121,7 +129,11 @@ export function createOngoingGameController({request,analyze,teamAnalyze,infer,c
   const roster=state.roster,epoch=generation,sampling=sampleRevision,key=roster?.key;if(!key)return;
   const old=state.players[member.key];if(!force&&(old?.loading||old?.page&&!old?.cancelled))return flights.get(member.key);
   const entry={memberKey:member.key,page:force?null:old?.page||null,profile:force?null:old?.profile||null,analysis:force?null:old?.analysis||null,loading:true,error:'',notice:'',loadedDetails:0};
-  state.players[member.key]=entry;gamesRevision++;onChange();
+  const changed=(stage,team=false)=>{
+   const groupKeys=team?recalculate():undefined;
+   onChange({type:'player',key:member.key,stage,team,groupKeys});
+  };
+  state.players[member.key]=entry;gamesRevision++;changed('loading');
    const task=(async()=>{const acquired=await acquirePlayer(()=>current(epoch,key,entry));if(!acquired)return;let holding=true;const release=()=>{if(!holding)return;holding=false;loadingPlayers--;drainPlayers();};try{
    const limit=Math.min(state.settings.count,Math.max(1,Math.floor(2000/Math.max(1,roster.players.length)))),count=Math.min(20,limit);
    const base={puuid:member.puuid,source:state.settings.source,server:roster.server||'',...(state.draft?{}:{rosterKey:key}),...(state.settings.tag==='current'&&Number.isInteger(roster.queue)&&roster.queue>0?{queue:roster.queue}:{})};
@@ -130,14 +142,14 @@ export function createOngoingGameController({request,analyze,teamAnalyze,infer,c
    // several players at once; the client route serves them one at a time.
    let page=await request('page',{...base,count,start:0,batch:true});if(!current(epoch,key,entry))return;
    const scoped=(rows,server)=>inScope(rows).map(game=>({...game,server,historyKey:`${server}:${game.id}`}));
-   let games=scoped(page.games,page.server||roster.server||'');entry.page={...page,games};gamesRevision++;entry.notice=page.notice||'';entry.analysis=analyze(games);recalculate();onChange();
+   let games=scoped(page.games,page.server||roster.server||'');entry.page={...page,games};gamesRevision++;entry.notice=page.notice||'';entry.analysis=analyze(games);changed('page',true);
    const handle=page.handle,valid=()=>current(epoch,key,entry),sampleValid=()=>sampling===sampleRevision&&valid(),note=text=>{if(text&&!entry.notice.includes(text))entry.notice+=(entry.notice?'；':'')+text;};
    ranksPending++;release();
    try{const profile=await request('profile',{handle});if(!valid())return;entry.profile=profile;}catch(error){if(!valid())return;note(message(error));}
    finally{ranksPending--;drainBackground();}
    entry.loading=false;
    const max=Math.min(state.settings.details,limit),timelines={},sampled=new Set();let unpainted=0,pending=0,exceeded=false;
-   entry.detailsLoading=page.hasMore&&count<limit||games.length>0&&max>0;onChange();
+   entry.detailsLoading=page.hasMore&&count<limit||games.length>0&&max>0;changed('profile');
    // Repaint every four samples; one arrives roughly every second.
    const sample=(game,rank)=>{sampled.add(game.id);pending++;return (async()=>{
     try{
@@ -146,20 +158,20 @@ export function createOngoingGameController({request,analyze,teamAnalyze,infer,c
      if(result.exceeded){if(!exceeded){exceeded=true;note('时间线已达到本次内存上限');}return;}
      note(result.notice);timelines[game.id]=result.timeline;entry.loadedDetails++;unpainted++;
     }catch(error){if(sampleValid())entry.detailsError=message(error);}
-    finally{pending--;if(sampleValid()&&unpainted&&(unpainted>=4||!pending)){unpainted=0;entry.analysis=analyze(games,{timelines});recalculate();onChange();}}
+    finally{pending--;if(sampleValid()&&unpainted&&(unpainted>=4||!pending)){unpainted=0;entry.analysis=analyze(games,{timelines});changed('samples',true);}}
    })();};
    const wave=()=>sampleValid()?Promise.all(games.slice(0,max).map((game,rank)=>sampled.has(game.id)?null:sample(game,rank))):null;
    const deeper=(async()=>{
     for(let start=count;start<limit&&page.hasMore;){
      const size=Math.min(100,limit-start),next=await background(-1,sampleValid,()=>request('page',{...base,handle,count:size,start,background:true}));if(!next||!sampleValid())return;
-     page=next;start+=size;games=[...new Map([...games,...scoped(page.games,page.server||roster.server||'')].map(g=>[g.id,g])).values()].slice(0,limit);entry.page={...page,games};gamesRevision++;entry.analysis=analyze(games,{timelines});recalculate();onChange();
+     page=next;start+=size;games=[...new Map([...games,...scoped(page.games,page.server||roster.server||'')].map(g=>[g.id,g])).values()].slice(0,limit);entry.page={...page,games};gamesRevision++;entry.analysis=analyze(games,{timelines});changed('samples',true);
     }
    })().catch(error=>{if(valid())note(message(error));});
    // Samples from the first page start at once; a short first page (other
    // queues filtered out) continues with the deeper games once they arrive.
    await Promise.all([wave(),deeper.then(wave)]);
   }catch(error){if(current(epoch,key,entry)){entry.error=message(error);}}
-   finally{release();if(current(epoch,key,entry)){entry.loading=false;entry.detailsLoading=false;recalculate();onChange();}}})();
+   finally{release();if(current(epoch,key,entry)){entry.loading=false;entry.detailsLoading=false;changed('settled',true);}}})();
   flights.set(member.key,task);try{await task;}finally{if(flights.get(member.key)===task)flights.delete(member.key);}
  }
  async function loadMembers({force=false}={}){
@@ -173,6 +185,7 @@ export function createOngoingGameController({request,analyze,teamAnalyze,infer,c
   try{
    if(force){rosterPending=null;resetSamples();}
    if(state.draft){await loadMembers({force});return;}
+   // A forced refresh owns its replacement samples through the last timeline.
    await refreshRoster({force,background});
   }finally{if(owner&&forcedRefresh===owner)forcedRefresh=null;}
  }
@@ -182,7 +195,7 @@ export function createOngoingGameController({request,analyze,teamAnalyze,infer,c
   // open hover detail, the rail scroll position and keyboard focus every few
   // seconds while players and matches keep loading.
   const quiet=background&&!force,previous=state.roster;
-  if(!quiet){state.loading=true;state.error='';paintedLoading=true;onChange();}
+  if(!quiet){state.loading=true;state.error='';paintedLoading=true;onChange({type:'roster'});}
   try{const roster=await request('roster',{});if(ticket!==rosterTicket||epoch!==generation)return;
     const accountChanged=observedSession&&roster.session&&observedSession!==roster.session;
     if(accountChanged)clearPersonal();if(roster.session)observedSession=roster.session;
@@ -193,14 +206,14 @@ export function createOngoingGameController({request,analyze,teamAnalyze,infer,c
     // clear a stale failure message, otherwise the page would keep claiming an
     // error or a load that is already resolved.
     const recovered=!!state.error;if(recovered)state.error='';
-    if(accountChanged||!quiet||recovered||paintedLoading||!previous||rosterIdentity(previous)!==rosterIdentity(roster)){paintedLoading=false;onChange(accountChanged?{type:'account-reset'}:undefined);}
+    if(accountChanged||!quiet||recovered||paintedLoading||!previous||rosterIdentity(previous)!==rosterIdentity(roster)){paintedLoading=false;onChange({type:accountChanged?'account-reset':'roster'});}
     if(roster.phase==='lobby'&&!state.settings.lobby)return;const work=loadMembers({force});if(quiet)work.catch(()=>{});else await work;
    }catch(error){
     if(ticket!==rosterTicket||epoch!==generation)return;
     const errorMessage=message(error),accountChanged=/账号|会话|登录|连接客户端/.test(errorMessage);
     if(accountChanged){clearPersonal();observedSession='';state.roster=null;generation++;resetPlayers();}
     state.error=errorMessage;state.loading=false;paintedLoading=false;
-    onChange(accountChanged?{type:'account-reset'}:undefined);
+    onChange({type:accountChanged?'account-reset':'roster'});
    }
  }
  function stop(){

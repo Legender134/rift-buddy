@@ -1,3 +1,4 @@
+import {requiredDataInterrupted} from './server-data-fetch.mjs';
 import {ABILITIES_FEED_PATH,ABILITIES_FEED_MAX_MANIFEST,verifyAbilitiesEnvelope} from './abilities-feed.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -147,11 +148,10 @@ export async function buildServerDataHealth({status,publicRoot,keys=DATA_FEED_KE
  }).sort();
  const published=coreChannels.map(name=>channels[name]).filter(channel=>channel?.present);
  const freshest=Math.max(...published.map(channel=>Date.parse(channel.checkedAt||channel.publishedAt)));
- const interrupted=['SOURCE_PAUSED','ROUND_LIMIT'].includes(status?.interruption)||Object.values(status?.datasets||{}).some(dataset=>['SOURCE_PAUSED','ROUND_LIMIT'].includes(dataset?.interruption));
  let overall='ok';
- if(blockedKeys.length||interrupted)overall='blocked';
+ if(requiredDataInterrupted(status||{}))overall='blocked';
  else if(published.length&&Date.parse(generatedAt)-freshest>HEALTH_MAX_AGE_HOURS*hour)overall='stale';
- else if(round.state!=='ok'||round.limited||datasets.length||!published.length)overall='degraded';
+ else if(status?.degraded||blockedKeys.length||round.state!=='ok'||round.limited||datasets.length||!published.length)overall='degraded';
  const patch=validFeedPatch(status?.patch)?status.patch:published[0]?.patch??channels.national.patch;
  const version=validVersion(status?.version)?status.version:published.find(channel=>channel.patch===patch&&channel.version)?.version??null;
  return validateServerDataHealth({schema:1,generatedAt,overall,version,patch,round,channels,parserDrift:{detected:!!datasets.length,datasets}});

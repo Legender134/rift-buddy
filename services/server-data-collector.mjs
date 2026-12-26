@@ -5,7 +5,7 @@ import {fetchRankings,loadRankings} from './rankings-cache.mjs';
 import {fetchChampionBuild} from './build-sources.mjs';
 import {fetchHexBuild} from './hex-sources.mjs';
 import {loadBuildSources,loadHexBuilds} from './build-cache.mjs';
-import {createServerDataFetch} from './server-data-fetch.mjs';
+import {createServerDataFetch,requiredDataInterrupted} from './server-data-fetch.mjs';
 import {contentEqual,validateServerGame,validateServerData,loadServerData,stageServerData} from './server-data-store.mjs';
 import {BUILD_REGIONS,BUILD_TIERS,DEFAULT_BUILD_SOURCE,buildSourceKey,sameBuildSource,preferBuildReference} from '../src/core/build-source.mjs';
 import {validReference,validHexReference,compareBuildPatches} from '../src/core/builds.mjs';
@@ -79,7 +79,7 @@ export async function collectServerData({root,seedRoot,clock=()=>new Date().toIS
   if(state.errors.length<12)state.errors.push({key:errorKey,message:errorText(error)});
   if(['SOURCE_PAUSED','ROUND_LIMIT'].includes(error.code)){
    state.interruption=error.code;
-   if(status.interruption!=='SOURCE_PAUSED')status.interruption=error.code;
+   if(!(state.optional&&error.code==='SOURCE_PAUSED')&&status.interruption!=='SOURCE_PAUSED')status.interruption=error.code;
   }else if(missingKeys[dataset]){
    missingKeys[dataset].push(key);
    state.missingKeys=[...new Set([...state.missingKeys,key])].sort().slice(0,64);
@@ -193,7 +193,8 @@ export async function collectServerData({root,seedRoot,clock=()=>new Date().toIS
  }
  status.network=network.stats();
  status.version=game.version;status.patch=game.patch;
- const blocked=Object.keys(status.network.blocked||{}).length>0||!!status.interruption;
+ const blocked=requiredDataInterrupted(status);
+ status.degraded=Object.values(status.datasets).some(dataset=>dataset.optional&&dataset.state!=='ok');
  const state=status.limited||blocked||status.generationError||Object.values(status.datasets).some(state=>!state.optional&&state.state!=='ok')?'partial':'ok';
  if(status.generationRecipe&&[rankings,builds,hex].every(dataset=>dataset.skipped===0&&dataset.checked===dataset.total&&!dataset.interruption)){
   status.generationCoverage=createGenerationCoverage(status.generationRecipe,missingKeys);

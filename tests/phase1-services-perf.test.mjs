@@ -930,6 +930,7 @@ test('fresh summary page commit rejects a same-PUUID region change with cached d
  assert.deepEqual(queried,['TENCENT_HN10','TENCENT_HN1']);
 });
 
+const png=size=>Buffer.concat([Buffer.from([137,80,78,71,13,10,26,10]),Buffer.alloc(size-8)]);
 test('empty and sparse PNG caches list each kind once and only stat eligible filenames',async t=>{
  const dir=await tempDirectory(t),root=path.join(dir,'cache'),bundleRoot=path.join(dir,'bundle');
  const host='https://ddragon.leagueoflegends.com/';
@@ -937,7 +938,6 @@ test('empty and sparse PNG caches list each kind once and only stat eligible fil
   abilityReference:{champions:[{id:'Lux',abilities:[{key:'Q',icon:'https://example.invalid/Q'}]}]},
   items:{1:{id:1,icon:host+'Item',maps:{11:true}}},augments:[{id:2,icon:host+'Augment'}],
   spells:{Flash:{image:{full:'Flash.png'}}},runes:[{slots:[{runes:[{id:7,icon:'Rune.png'}]}]}]};
- const png=size=>Buffer.concat([Buffer.from([137,80,78,71,13,10,26,10]),Buffer.alloc(size-8)]);
  async function put(folder,key,size){
   const filename=path.join(folder,key+'.png');
   await fs.mkdir(path.dirname(filename),{recursive:true});
@@ -984,7 +984,7 @@ test('PNG cache falls back to direct stat only for image kinds denied by directo
  const champion=path.join(root,'champion'),item=path.join(root,'item'),spell=path.join(root,'spell'),augment=path.join(root,'augment');
  await Promise.all([champion,item,spell,augment].map(folder=>fs.mkdir(folder)));
  const champ=path.join(champion,'Ashe.png'),shortItem=path.join(item,'1.png');
- await Promise.all([fs.writeFile(champ,Buffer.alloc(101)),fs.writeFile(shortItem,Buffer.alloc(100))]);
+ await Promise.all([fs.writeFile(champ,png(101)),fs.writeFile(shortItem,png(100))]);
  const data={version:'1',champions:[{id:'Ashe',icon:host+'Ashe'}],items:{1:{id:1,maps:{11:true},icon:host+'Item'}},
   augments:[{id:7,icon:host+'Augment'}],spells:{Flash:{image:{full:'Flash.png'}}},runes:[{slots:[{runes:[{id:5,icon:'Rune.png'}]}]}]};
  const {readdir,stat}=fs,checked=[];
@@ -1007,10 +1007,10 @@ test('returned overrides reflect disk changes made while an image download was p
   {id:'Appeared',icon:'https://example.invalid/new'},
   {id:'Download',icon:'https://ddragon.leagueoflegends.com/download'},
  ]};
- await fs.writeFile(path.join(folder,'Existing.png'),Buffer.alloc(101));
+ await fs.writeFile(path.join(folder,'Existing.png'),png(101));
  const result=await cacheMissingImages({root,bundleRoot:root,data,fetchImage:async()=>{
   await fs.truncate(path.join(folder,'Existing.png'),100);
-  await fs.writeFile(path.join(folder,'Appeared.png'),Buffer.alloc(101));
+  await fs.writeFile(path.join(folder,'Appeared.png'),png(101));
   throw Error('fixture unavailable');
  }});
  assert.equal(result.failed,1);

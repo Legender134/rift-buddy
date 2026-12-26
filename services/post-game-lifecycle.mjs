@@ -14,7 +14,7 @@ function contradicts(game,reference){
 // One bounded, local result per client/account/game. Incomplete statistics are
 // retried by the existing status poll; an old request can never own a new round.
 export function createPostGameLifecycle({read,show,hide,current,now=Date.now}){
- let context=null,flight=null,handled='',dismissed=null,retryAt=0,attempts=0,disposed=false;
+ let context=null,flight=null,handled='',displayed=null,dismissed=null,retryAt=0,attempts=0,disposed=false;
  const identity=c=>c?.connected&&phases.has(c.phase)&&c.enabled!==false&&c.game?.modeConflict!==true&&c.transport&&gameId(c.gameId)&&c.account?
   {gameId:gameId(c.gameId),account:c.account,transport:c.transport,game:c.game}:null;
  function same(a,b){
@@ -23,7 +23,10 @@ export function createPostGameLifecycle({read,show,hide,current,now=Date.now}){
  }
  function observe(){
   const next=disposed?null:identity(current());
-  if(!same(context,next)){context=next;handled='';attempts=0;retryAt=0;hide();}
+  if(!same(context,next)){context=next;handled='';displayed=null;attempts=0;retryAt=0;hide();}
+  if(displayed&&contradicts(next?.game,displayed)){
+   displayed=null;handled='';retryAt=0;hide();
+  }
   if(!context||flight||handled||(dismissed?.gameId===context.gameId&&dismissed.account===context.account)||now()<retryAt||attempts>=12)return flight;
   const captured=context,requestContext={...captured,game:structuredClone(next.game)};attempts++;
   const task=Promise.resolve().then(()=>read(requestContext)).then(report=>{
@@ -32,6 +35,7 @@ export function createPostGameLifecycle({read,show,hide,current,now=Date.now}){
    if(!same(captured,latest))return;
    const reportGame={gameMode:report.gameMode,queueId:report.queueId,mapId:report.mapId??reportMaps.get(report.gameMode)};
    if(contradicts(latest.game,requestContext.game)||contradicts(latest.game,reportGame))return;
+   displayed=Object.fromEntries(Object.entries(reportGame).map(([key,value])=>[key,value??latest.game?.[key]??requestContext.game?.[key]]));
    show(report);handled=captured.gameId;
   }).catch(()=>{}).finally(()=>{if(flight===task)flight=null;if(context===captured)retryAt=now()+Math.min(15000,1500*attempts);});
   flight=task;return task;

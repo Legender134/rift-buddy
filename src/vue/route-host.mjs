@@ -56,7 +56,8 @@ export function createVueRouteHost() {
       if(route!=='history')throw Error(`Missing Vue route slot: ${route}`);
       // A loading or empty history tab has no card list. Keep the app (and the
       // other tabs' kept-alive cards) detached until a list returns.
-      if(current&&current!==route)unmount();
+      if(current&&(current!==route||props?.openTabs?.length===0))unmount();
+      else if(app&&props?.openTabs)state.value={openTabs:props.openTabs,tab:0};
       host?.remove();renderedShell=null;root.innerHTML=shell;return {mounted:false};
     }
     if (current && current !== route) unmount();

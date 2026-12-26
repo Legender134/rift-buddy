@@ -59,12 +59,12 @@ const rules=[
 
 // The guide supplies inventory only after matching the local hero/mode and a
 // complete read. Prepared items stay a separate condition, never ownership.
-export function hexItemSynergies({data,hero,mode='hex',owned=[],options=[],preparedItems=[],inventory=[],inventoryKnown=false}){
+export function hexItemSynergies({data,hero,mode='hex',owned=[],options=[],liveOfferIds=options,preparedItems=[],inventory=[],inventoryKnown=false}){
  if(mode!=='hex'||data.patch!==review.patch||!String(data.version).startsWith(review.patch+'.')||!data.champions.some(c=>c.id===hero)||data.augmentError||data.augmentVersion&&data.augmentVersion!==data.version||data.sources?.augmentDescriptions!==review.sources.augments)return [];
- const ownedIds=new Set([...new Set(owned)].slice(0,HEX_OWNED_LIMIT)),offered=new Set(options.slice(0,3)),held=new Set(inventoryKnown===true&&Array.isArray(inventory)?inventory.slice(0,12).filter(i=>Number.isInteger(i?.count)&&i.count>0&&i.count<=6).map(i=>Number(i.id)):[]),ids=[...new Set([...preparedItems.map(i=>Number(i?.id??i)),...held])];
+ const ownedIds=new Set([...new Set(owned)].slice(0,HEX_OWNED_LIMIT)),offered=new Set(liveOfferIds.slice(0,4)),held=new Set(inventoryKnown===true&&Array.isArray(inventory)?inventory.slice(0,12).filter(i=>Number.isInteger(i?.count)&&i.count>0&&i.count<=6).map(i=>Number(i.id)):[]),ids=[...new Set([...preparedItems.map(i=>Number(i?.id??i)),...held])];
  const checkedItem=id=>{const i=data.items[id],f=review.items[id];return f&&Number(i?.id)===id&&i?.maps?.['12']&&i.inStore&&i.gold?.purchasable!==false&&f.summary===hexRouteItemFingerprint(i)&&f.tooltip===fingerprint(i.tooltip)?[{id,name:i.name,description:i.description,core:true}]:[];};
  const items=ids.flatMap(checkedItem);
- const conversions=hexItemConversions({data,hero,mode,owned,options,preparedItems,inventory,inventoryKnown});
+ const conversions=hexItemConversions({data,hero,mode,owned,liveOfferIds,preparedItems,inventory,inventoryKnown});
  return [...conversions,...rules.flatMap(rule=>{
   if(!ownedIds.has(rule.id)&&!offered.has(rule.id))return [];
   const a=data.augments.find(a=>a.id===rule.id),disabled=hexCatalogDisabled(data,a);let gear=items.filter(i=>rule.items.includes(i.id)),suggested=false;

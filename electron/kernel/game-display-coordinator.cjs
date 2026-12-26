@@ -75,8 +75,10 @@ function createGameDisplayCoordinator({
     !helper.transportCurrent(transport) ||
     !canReadGameDisplay(getLatestClient())
    ) return;
+   const visible = showGameDisplay(getLatestClient());
    gameDisplay = {mode, transport, directory, at: now()};
-   publishClientUpdate();
+   // Scans cannot commit during a pending save, so only prompt visibility can change.
+   if (visible !== showGameDisplay(getLatestClient())) publishClientUpdate();
   })().finally(() => {
    gameDisplayScan = null;
   });

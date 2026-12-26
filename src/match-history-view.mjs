@@ -60,9 +60,11 @@ export function historyMatchSummaryView(data,d){
  }).join('')+historyComparisonView(d);
 }
 function detailView(data,d,id){
+ const checking=d.replayPending?' disabled aria-busy="true"':'';
+ const pending=d.replayChecking?'':checking;
  const tabs=[['summary','总览'],['stats','详尽表格'],['runes','符文'],['events','事件'],['builds','构建'],['timeline','时间线']],selected=tabs.some(([key])=>key===d.section)?d.section:'summary';
  const content=selected==='runes'?historyRunesView(data,d.game):selected==='timeline'?historyTimelineChart(d):selected==='builds'?historyBuildsView(d,data):selected==='events'?historyEventsView(d):selected==='stats'?historyDetailTableView(d,data):historyMatchSummaryView(data,d);
- return `<section class="history-details"><div class="history-detail-toolbar"><div class="history-detail-tabs" role="tablist" aria-label="本局详情">${tabs.map(([key,label])=>button('history-detail',label,'',selected===key?'active':'quiet',`role="tab" aria-selected="${selected===key}" data-id="${id}" data-section="${key}" id="history-tab-${id}-${key}" aria-controls="history-content-${id}"`)).join('')}</div><div class="history-detail-actions">${button('history-replay','','play','small quiet icon-only',`data-id="${id}" data-replay="status" aria-label="检查回放" title="检查回放"`)}${button('history-simulate','','sword','small quiet icon-only',`data-id="${id}" aria-label="用本局阵容演练实时对局" title="用本局阵容演练实时对局"`)}</div></div>${d.notice?`<p class="history-notice">${e(d.notice)}</p>`:''}${d.error?`<p class="history-error" role="alert">${e(d.error)} ${button('history-detail','重试','','small',`data-id="${id}" data-section="${selected}"`)}</p>`:''}${d.loading?'<p role="status">正在读取对局数据…</p>':''}<div id="history-content-${id}" role="tabpanel" aria-labelledby="history-tab-${id}-${selected}">${content}</div><div class="history-replay">${button('history-replay','下载回放','download','small quiet',`data-id="${id}" data-replay="download"`)}${button('history-replay','观看回放','','small quiet',`data-id="${id}" data-replay="watch"`)}${d.replay?`<small>${d.replay.pollingPaused?'自动检查已暂停，可点检查回放':e(d.replay.state||'请求已发送')}${d.replay.progress!=null?' · '+num(d.replay.progress)+'%':''}</small>`:''}</div></section>`;
+ return `<section class="history-details"><div class="history-detail-toolbar"><div class="history-detail-tabs" role="tablist" aria-label="本局详情">${tabs.map(([key,label])=>button('history-detail',label,'',selected===key?'active':'quiet',`role="tab" aria-selected="${selected===key}" data-id="${id}" data-section="${key}" id="history-tab-${id}-${key}" aria-controls="history-content-${id}"`)).join('')}</div><div class="history-detail-actions">${button('history-replay','','play','small quiet icon-only',`data-id="${id}" data-replay="status"${checking} aria-label="检查回放" title="检查回放"`)}${button('history-simulate','','sword','small quiet icon-only',`data-id="${id}" aria-label="用本局阵容演练实时对局" title="用本局阵容演练实时对局"`)}</div></div>${d.notice?`<p class="history-notice">${e(d.notice)}</p>`:''}${d.error?`<p class="history-error" role="alert">${e(d.error)} ${button('history-detail','重试','','small',`data-id="${id}" data-section="${selected}"`)}</p>`:''}${d.loading?'<p role="status">正在读取对局数据…</p>':''}<div id="history-content-${id}" role="tabpanel" aria-labelledby="history-tab-${id}-${selected}">${content}</div><div class="history-replay">${d.replayError?`<small role="alert">${e(d.replayError)}</small>`:''}${button('history-replay','下载回放','download','small quiet',`data-id="${id}" data-replay="download"${pending}`)}${button('history-replay','观看回放','','small quiet',`data-id="${id}" data-replay="watch"${pending}`)}${d.replay?`<small>${d.replay.pollingPaused?'自动检查已暂停，可点检查回放':e(d.replay.state||'请求已发送')}${d.replay.progress!=null?' · '+num(d.replay.progress)+'%':''}</small>`:''}</div></section>`;
 }
 // The roster preview is a dense summary: portraits are plain images (no tips,
 // no tab stops) and names are plain text, because the expanded team table still
@@ -78,8 +80,8 @@ function rosterPreview(data,m){
  }
  return `<div class="history-roster-preview" aria-label="本局阵容">${teams.slice(0,8).map(team=>`<div>${m.participants.filter(p=>p.team===team).map(p=>`<span class="history-roster-member">${playerHero(data,p,m,false)}<span>${e(p.name||'身份未读取')}</span></span>`).join('')}</div>`).join('')}</div>`;
 }
-function card(data,m,d,fullAnalysis,temporary=false){
- const p=m.self,score=historyMatchAkariScore(m,fullAnalysis),open=!!d?.open;
+function card(data,m,d,score,temporary=false){
+ const p=m.self,open=!!d?.open;
  return `<article class="history-match ${e(p?.result||'unknown')}" data-history-match="${m.id}" data-history-expanded="${open}">${temporary?`<p class="history-notice" role="status">${e(temporary)}</p>`:''}<div class="history-match-main"><div class="history-card-body"><div class="history-card-stats"><div class="history-champion">${playerHero(data,p,m)}</div>${loadout(data,p,m)}<div class="history-kda" ${historyTipAttributes('kda',p?.id,context(p,m))}><strong>${num(p?.kills)} / <em>${num(p?.deaths)}</em> / ${num(p?.assists)}</strong><small>${num(p?.kda,2)} KDA · ${pct(p?.kp)}</small></div><div class="history-card-damage" ${historyTipAttributes('damage',p?.id,context(p,m))}><strong>${pct(p?.damageShare)}</strong><small>${num(p?.damage)} 伤害</small></div><div class="history-card-cs"><strong>${num(p?.cs)} <small>补兵</small></strong><small>${num(p?.csPerMinute,1)} / 分钟</small></div></div><div class="history-card-equipment"><strong class="history-result">${e(participantResult(p))}</strong>${gear(data,p,m)}${score?`<small class="history-score">Akari 参考 ${num(score.total,2)}</small>`:''}</div><div class="history-card-meta"><span>${e(queueName(m.queue))}</span><span>${time(m.duration)}</span><time title="${m.created?e(new Date(m.created).toLocaleString('zh-CN')):''}">${m.created?new Date(m.created).toLocaleString('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'}):'时间未读取'}</time><span>${m.map===11?'召唤师峡谷':m.map===12?'嚎哭深渊':e(m.mode||'地图未读取')}</span></div></div>${rosterPreview(data,m)}${button('history-detail',icon('chevron'),'','history-expand quiet',`data-id="${m.id}" data-section="toggle" aria-expanded="${open}" aria-controls="history-panel-${m.id}" aria-label="${open?'收起':'展开'}本局详情"`)}</div><div id="history-panel-${m.id}" ${open?'':'hidden'}>${open?detailView(data,d,m.id):''}</div></article>`;
 }
 function filters(tab,page,data){return `<div class="history-filters">${select('filter-result','结果',[['','全部'],['win','胜利'],['loss','失败'],['remake','重开'],['abort','中止']],tab.filter.result)}${select('filter-queue','模式',[['','全部模式'],...Object.entries(QUEUES)],tab.filter.queue)}${select('filter-champion','英雄',[['','全部英雄'],...[...new Set(page.games.map(m=>m.self?.champion).filter(Boolean))].map(id=>[id,hero(data,id)?.name||id])],tab.filter.champion)}${select('filter-position','分路',[['','全部位置'],...Object.entries(positions)],tab.filter.position)}<label>最低 KDA<input type="number" min="0" max="100" step="0.5" data-history-field="filter-minKda" value="${e(tab.filter.minKda||'')}"></label><label>起始日期<input type="date" data-history-field="filter-from" value="${e(tab.filter.from||'')}"></label><label>结束日期<input type="date" data-history-field="filter-to" value="${e(tab.filter.to||'')}"></label><label class="history-checkbox"><input type="checkbox" data-history-field="filter-excludePve" ${tab.filter.excludePve?'checked':''}>排除人机 / 自定义</label>${button('history-filter-clear','清除筛选','','small quiet')}</div>`;}
@@ -100,20 +102,28 @@ export function matchHistorySearchView(state){return `<div class="modal-backdrop
 // identity (the controller replaces them); small detail fields by value.
 const cardCache=new WeakMap(),objectIds=new WeakMap();let nextObjectId=0;
 const objectId=value=>{if(!value||typeof value!=='object')return '';let id=objectIds.get(value);if(id===undefined)objectIds.set(value,id=++nextObjectId);return id;};
-const detailKey=d=>d?JSON.stringify(Object.keys(d).sort().map(key=>[key,key==='game'||key==='timeline'||key==='flight'?objectId(d[key]):d[key]])):'';
-function cachedCard(data,game,d,fullAnalysis,temporary=false){
- const key=[objectId(data),objectId(fullAnalysis),detailKey(d),temporary].join('|'),cached=cardCache.get(game);
+const detailKey=d=>d?.open?JSON.stringify(Object.keys(d).filter(key=>key!=='flight').sort().map(key=>[key,key==='game'||key==='timeline'?objectId(d[key]):d[key]])):'';
+const fallbackScores=new WeakMap();
+function cachedCard(data,game,d,fullAnalysis,visual,temporary=false){
+ let score;
+ if(fullAnalysis?.map&&Object.hasOwn(fullAnalysis.map,game.id))score=historyMatchAkariScore(game,fullAnalysis);
+ else{
+  if(!fallbackScores.has(game))fallbackScores.set(game,historyMatchAkariScore(game));
+  score=fallbackScores.get(game);
+ }
+ const key=[visual,score?num(score.total,2):'',detailKey(d),temporary].join('|'),cached=cardCache.get(game);
  if(cached?.key===key)return cached.html;
- const html=card(data,game,d,fullAnalysis,temporary);cardCache.set(game,{key,html});return html;
+ const html=card(data,game,d,score,temporary);cardCache.set(game,{key,html});return html;
 }
 export function historyCardsView(state,data){
  const tab=state.tabs.find(t=>t.id===state.current),page=tab?.page,games=tab?.visibleGames??filterMatches(page?.games||[],tab?.filter);
- const items=games.map(game=>({id:game.id,html:cachedCard(data,game,tab.details[game.id],page.fullAnalysis)}));
+ const visual=[state.assetGeneration??objectId(data),!!state.streamer].join('|');
+ const items=games.map(game=>({id:game.id,html:cachedCard(data,game,tab.details[game.id],page.fullAnalysis,visual)}));
  const review=tab?.review;
  if(page&&review&&review.ticket===tab.ticket&&!games.some(game=>game.id===review.id)){
   const detail=tab.details[review.id],game=page.games.find(game=>game.id===review.id)||detail?.game;
   const notice=review.outsidePage?'该对局不在当前页，已临时显示':'该对局不符合当前筛选，已临时显示';
-  if(game)items.unshift({id:game.id,html:cachedCard(data,game,detail,page.fullAnalysis,notice)});
+  if(game)items.unshift({id:game.id,html:cachedCard(data,game,detail,page.fullAnalysis,visual,notice)});
  }
  return {tab:tab?.id??0,items,empty:page?.games.length?'已加载对局中没有符合条件的战绩':'客户端返回的战绩为空'};
 }

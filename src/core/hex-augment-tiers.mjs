@@ -2,9 +2,9 @@ import {isCurrentHexData,isReadableHexData} from './hex-data-current.mjs';
 import {hexCatalogDisabled} from './hex-catalog.mjs';
 import {reviewedHexMechanic,ULTIMATE_AUGMENT_IDS} from './hex-mechanics.mjs';
 import {validHexReference} from './builds.mjs';
-import {validHexPoolRecord,validHexAugmentStats} from './hex-pool-evidence.mjs';
+import {hexComboIndex,hexPairKey} from './hex-pool-evidence.mjs';
 import {describeRadarEvidenceScope,getRadarEvidenceAugmentIds,getRadarGameplayNote} from './community-radar.mjs';
-import {inventoryFulfillsItem} from './live-situation.mjs';
+import {inventoryFulfillsItem,situationItemIssue} from './live-situation.mjs';
 import {formatHexPoints} from './hex-format.mjs';
 import communityRoutes from './hex-community-routes.json' with {type:'json'};
 
@@ -48,8 +48,21 @@ function confirmedInventory(liveInventory,inventoryKnown){
  });
 }
 
+// Check candidates against both the confirmed bag and earlier purchases.
+// situationItemIssue allows an item's own ordinary or earned upgrade.
+function compatibleItems(data,candidates,inventory,limit){
+ const planned=[...(inventory||[])],items=[],seen=new Set();
+ for(const item of candidates){
+  if(seen.has(item.id)||situationItemIssue({data,id:item.id,inventory:planned}))continue;
+  seen.add(item.id);items.push(item);planned.push({id:item.id,count:1});
+  if(items.length===limit)break;
+ }
+ return items;
+}
+
 function nextMayhemItem(data,{firstItems,coreBuilds},preferred,communityItems,{inventory,fallbackItems,bootId}){
- const unowned=id=>inventory===null||!inventoryFulfillsItem({data,id:String(id),inventory});
+ const planned=[...(inventory||[]),...fallbackItems.map(({id})=>({id,count:1}))];
+ const unowned=id=>(inventory===null||!inventoryFulfillsItem({data,id,inventory}))&&!situationItemIssue({data,id,inventory:planned});
  const findMatch=items=>items.find(({id})=>firstItems.has(id)&&unowned(id))
   ||items.find(({id})=>coreBuilds.some(build=>build.includes(id))&&unowned(id));
  const match=findMatch(preferred)||findMatch(communityItems);
@@ -155,16 +168,22 @@ function radarItemChoices(plays){
  return plays.flatMap(play=>(play.itemIds||[]).map(id=>({id,reason:`社区套路「${play.title}」装备参考`})));
 }
 
+function heroReference(data,hero){
+ const champion=data?.champions?.find(c=>c.id===hero),ref=data?.hexBuilds?.[hero];
+ return champion&&isReadableHexData(data)&&validHexReference(ref,champion,data)?ref:null;
+}
+
 export function hexHeroAugmentTiers({data,hero,owned=[]}){
+ return heroTiers(data,hero,owned,heroReference(data,hero));
+}
+function heroTiers(data,hero,owned,validRef){
  const empty={hero:null,patch:data?.patch||null,mode:'unavailable',source:null,sourceUrl:null,fetchedAt:null,tiers:{kPrismatic:[],kGold:[],kSilver:[]},all:[],byId:new Map()};
  if(!hero||!isReadableHexData(data))return empty;
  const champion=data.champions.find(c=>c.id===hero);
  if(!champion)return empty;
- const ref=data.hexBuilds?.[hero];
- const validRef=validHexReference(ref,champion,data)?ref:null;
  const opggIds=new Set(validRef?.augmentIds||[]);
- const stats=validRef?validHexAugmentStats(validRef.augmentStats,champion.id,data.patch):null;
- const pool=validRef?validHexPoolRecord(validRef.poolEvidence,champion.id,data.patch):null;
+ // validHexReference already validated both optional evidence records.
+ const stats=validRef?.augmentStats,pool=validRef?.poolEvidence;
  const ownedSet=new Set(owned);
  const catalog=new Map();
  for(const a of data.augments||[])if(!catalog.has(a.id))catalog.set(a.id,a);
@@ -257,49 +276,32 @@ const AUGMENT_ITEM_AFFINITY={
  1353:[3084,3068], // 生命/灼烧坦装：心之钢 + 日炎
 };
 
-function lookupAugmentComboStat({data,hero,offerId,ownedIds,catalog}){
- if(!ownedIds?.length||!offerId||!data?.hexBuilds)return null;
- const ref=data.hexBuilds[hero];
- const champion=data.champions?.find(row=>row.id===hero);
- const heroStats=champion&&isReadableHexData(data)&&validHexReference(ref,champion,data)?validHexAugmentStats(ref.augmentStats,hero,data.patch):null;
- const heroCombos=heroStats?.combos||[];
- const heroMatches=[];
- for(const ownId of ownedIds){
-  if(ownId===offerId)continue;
-  const a=Math.min(ownId,offerId),b=Math.max(ownId,offerId);
-  const hit=heroCombos.find(c=>c.a===a&&c.b===b);
-  if(hit)heroMatches.push({
-   partnerId:ownId,partnerName:catalog.get(ownId)?.name||`#${ownId}`,
-   winRate:hit.winRate,delta:hit.delta,pickRate:hit.pickRate,scope:'hero',heroCount:1,
-  });
- }
- if(heroMatches.length){
-  heroMatches.sort((x,y)=>y.delta-x.delta||y.winRate-x.winRate);
-  return {...heroMatches[0],matches:heroMatches};
- }
- // Layer 2: real same-patch cross-hero aggregate from Mayhem:Meta combos (never fabricated).
- const globalMatches=[];
- for(const ownId of ownedIds){
-  if(ownId===offerId)continue;
-  const a=Math.min(ownId,offerId),b=Math.max(ownId,offerId);
-  let wSum=0,wrSum=0,dSum=0,count=0;
-  for(const [otherHero,otherRef] of Object.entries(data.hexBuilds)){
-   if(!otherRef||otherRef.patch!==data.patch||!otherRef.augmentStats?.combos?.length)continue;
-   const hit=validHexAugmentStats(otherRef.augmentStats,otherHero,data.patch)?.combos?.find(c=>c.a===a&&c.b===b);
-   if(!hit)continue;
-   const w=Math.max(0.15,hit.pickRate||0.2);
-   wSum+=w;wrSum+=hit.winRate*w;dSum+=hit.delta*w;count++;
+function offerComboStats(data,ref,offers,owned,catalog){
+ const results=new Map();
+ if(!owned.length||!data?.hexBuilds)return results;
+ const local=new Map((ref?.augmentStats?.combos||[]).map(c=>[hexPairKey(c.a,c.b),c]));
+ let global;
+ for(const offer of offers){
+  const heroMatches=[],globalMatches=[];
+  for(const partnerId of owned){
+   if(partnerId===offer)continue;
+   const key=hexPairKey(offer,partnerId),hit=local.get(key);
+   const partnerName=catalog.get(partnerId)?.name||'#'+partnerId;
+   if(hit){
+    heroMatches.push({partnerId,partnerName,winRate:hit.winRate,delta:hit.delta,pickRate:hit.pickRate,scope:'hero',heroCount:1});
+   }else if(!heroMatches.length){
+    global??=hexComboIndex(data.hexBuilds,data.patch);
+    const total=global.get(key);
+    if(total&&(total.count>=2||total.weight>=0.8)){
+     globalMatches.push({partnerId,partnerName,winRate:round1(total.wins/total.weight),delta:round1(total.delta/total.weight),pickRate:null,scope:'global',heroCount:total.count});
+    }
+   }
   }
-  if(count>=2||wSum>=0.8){
-   globalMatches.push({
-    partnerId:ownId,partnerName:catalog.get(ownId)?.name||`#${ownId}`,
-    winRate:round1(wrSum/wSum),delta:round1(dSum/wSum),pickRate:null,scope:'global',heroCount:count,
-   });
-  }
+  const matches=heroMatches.length?heroMatches.sort((x,y)=>y.delta-x.delta||y.winRate-x.winRate)
+   :globalMatches.sort((x,y)=>y.heroCount-x.heroCount||y.delta-x.delta);
+  if(matches.length)results.set(offer,{...matches[0],matches});
  }
- if(!globalMatches.length)return null;
- globalMatches.sort((x,y)=>y.heroCount-x.heroCount||y.delta-x.delta);
- return {...globalMatches[0],matches:globalMatches};
+ return results;
 }
 
 export function buildHexOwnedEquipmentPlan({data,hero,owned=[],liveInventory=null,inventoryKnown}={}){
@@ -309,19 +311,18 @@ export function buildHexOwnedEquipmentPlan({data,hero,owned=[],liveInventory=nul
  if(!hero||!isReadableHexData(data))return empty;
  const tierModel=hexHeroAugmentTiers({data,hero,owned});
  if(!tierModel.hero)return empty;
+ // The HUD also accepts equipment-only projections without statistical metadata.
+ const ref=data.hexBuilds?.[hero],validRef=ref?.patch===data.patch?ref:null;
  const catalog=new Map((data.augments||[]).map(a=>[a.id,a]));
- const ref=data.hexBuilds?.[hero];
- const validRef=ref&&ref.patch===data.patch?ref:null;
- const opggCoreIds=(validRef?.core?.[0]?.items||[]).filter(id=>purchasableHexItem(data,id));
+ const itemIds=row=>Array.isArray(row?.items)?row.items.filter(id=>purchasableHexItem(data,id)):[];
+ const opggCoreIds=itemIds(validRef?.core?.[0]);
  const mayhemItems=currentHexItemChoices(data,hero);
  const coreIds=opggCoreIds.length?opggCoreIds:mayhemItems.coreBuilds[0]||[];
- const bootId=(validRef?.boots?.[0]?.items||[]).find(id=>purchasableHexItem(data,id))||null;
- const laterIds=(validRef?.later||[]).flat().flatMap(r=>r?.items||[]).filter(id=>id&&purchasableHexItem(data,id));
+ const bootId=itemIds(validRef?.boots?.[0])[0]||null;
+ const laterIds=Array.isArray(validRef?.later)?validRef.later.flat().flatMap(itemIds):[];
 
  const ownedAugments=[];
  const sigItems=[];
- const seenSig=new Set();
- const matchedReasons=[];
  for(const id of [...new Set((owned||[]).map(Number).filter(n=>Number.isSafeInteger(n)&&n>0))]){
   const entry=tierModel.byId.get(id);
   const raw=catalog.get(id);
@@ -335,55 +336,47 @@ export function buildHexOwnedEquipmentPlan({data,hero,owned=[],liveInventory=nul
    delta:entry?.delta??null,
   });
   const affinity=(AUGMENT_ITEM_AFFINITY[id]||[]).filter(itemId=>purchasableHexItem(data,itemId));
-  if(affinity.length){
-   matchedReasons.push(name);
-   for(const itemId of affinity){
-    if(seenSig.has(itemId))continue;
-    seenSig.add(itemId);
-    sigItems.push({id:itemId,name:data.items[itemId].name,signature:true,fromAugmentName:name});
-   }
+  for(const itemId of affinity){
+   sigItems.push({id:itemId,name:data.items[itemId].name,signature:true,fromAugmentName:name});
   }
  }
- const items=[...sigItems];
- const seen=new Set(items.map(i=>i.id));
- const itemLimit=bootId?5:6;
- for(const itemId of [...coreIds,...laterIds]){
-  if(items.length>=itemLimit)break;
-  if(seen.has(itemId)||itemId===bootId)continue;
-  seen.add(itemId);
-  items.push({id:itemId,name:data.items[itemId].name,signature:false,fromAugmentName:null});
- }
- const boot=bootId&&!seen.has(bootId)?{id:bootId,name:data.items[bootId].name,signature:false,isBoot:true}:null;
+ const candidates=[...sigItems,...[...coreIds,...laterIds].filter(id=>id!==bootId).map(id=>({id,name:data.items[id].name,signature:false,fromAugmentName:null}))];
+ const boot=bootId&&!situationItemIssue({data,id:bootId,inventory:inventory||[]})?{id:bootId,name:data.items[bootId].name,signature:false,isBoot:true}:null;
+ const items=compatibleItems(data,candidates,boot?[...(inventory||[]),{id:bootId,count:1}]:inventory,boot?5:6);
  if(boot)items.push(boot);
+ const signatureItems=items.filter(item=>item.signature);
+ const matchedReasons=[...new Set(signatureItems.map(item=>item.fromAugmentName))];
  const reason=matchedReasons.length
   ?`已按【${matchedReasons.slice(0,2).join('、')}】优先适配`
   :validRef?`当前 ${data.patch} 英雄核心出装`:'';
  const ownedIds=ownedAugments.map(({id})=>id);
  const conflict=ownedIds.includes(1004)?pairInteractions(1004,ownedIds,catalog).conflicts[0]:null;
  const radarPlays=conflict?[]:matchedOwnedRadarPlays(data,hero,ownedIds);
- const signatureChoices=sigItems.map(({id,fromAugmentName})=>({
+ const signatureChoices=signatureItems.map(({id,fromAugmentName})=>({
   id,reason:`适配已选【${fromAugmentName}】`,
  }));
  if(hasLiveInventory){
   for(const item of items)item.owned=inventoryFulfillsItem({data,id:String(item.id),inventory});
  }
- const visibleItems=items.slice(0,6);
  const nextItem=ownedIds.length||hasLiveInventory
   ?nextMayhemItem(data,mayhemItems,signatureChoices,radarItemChoices(radarPlays),{inventory,fallbackItems:items,bootId})
   :null;
  const cue=conflict||radarPlays.map(getRadarGameplayNote).find(Boolean)||null;
- return {hero:tierModel.hero,patch:data.patch,ownedAugments,items:visibleItems,boot,reason,nextItem,cue,inventoryKnown:hasLiveInventory};
+ return {hero:tierModel.hero,patch:data.patch,ownedAugments,items,boot,reason,nextItem,cue,inventoryKnown:hasLiveInventory};
 }
 
 // Strictly current-patch combos by default (no cross-patch stale routes unless opted in).
-export function hexAdaptiveCombos({data,hero,owned=[],options=[],limit=8,allowCrossPatch=false}={}){
+export function hexAdaptiveCombos(args={}){
+ return adaptiveCombos(args,undefined,confirmedInventory(args.liveInventory,args.inventoryKnown));
+}
+function adaptiveCombos({data,hero,owned=[],options=[],limit=8,allowCrossPatch=false},tiers,inventory){
  if(!hero||!isReadableHexData(data)||(!allowCrossPatch&&!isCurrentHexData(data)))return [];
  const champion=data.champions.find(c=>c.id===hero);
  if(!champion)return [];
  const catalog=new Map((data.augments||[]).map(a=>[a.id,a]));
  const ownedSet=new Set(owned),offeredSet=new Set(options);
  const noUltimate=ownedSet.has(1004);
- const tierModel=hexHeroAugmentTiers({data,hero,owned});
+ const tierModel=tiers??hexHeroAugmentTiers({data,hero,owned});
  const community=data.communityHexRoutes||communityRoutes;
  const rawRoutes=(community?.routes||[]).filter(r=>r.hero===hero&&(allowCrossPatch||r.patch===data.patch));
  const seenCore=new Set(),results=[];
@@ -394,7 +387,8 @@ export function hexAdaptiveCombos({data,hero,owned=[],options=[],limit=8,allowCr
   if((noUltimate&&r.requiresUltimate)||hasHexAugmentConflict(r.augment,owned))continue;
   if((r.excludedAugments||[]).some(id=>ownedSet.has(id)))continue;
   const gearGroups=(r.gear||[]).map(([when,ids,why])=>{
-   const items=(ids||[]).filter(id=>purchasableHexItem(data,id)).map(id=>({id,name:data.items[id].name,core:(r.coreItems||[]).includes(id)}));
+   const candidates=(ids||[]).filter(id=>purchasableHexItem(data,id)).map(id=>({id,name:data.items[id].name,core:(r.coreItems||[]).includes(id)}));
+   const items=compatibleItems(data,candidates,inventory,6);
    return items.length?{when,why,items}:null;
   }).filter(Boolean);
   if(!gearGroups.length)continue;
@@ -451,11 +445,10 @@ function historicalComparison({tierModel,cards,catalog,statRows,reference,round}
 export function evaluateHexOffers({data,hero,offers=[],owned=[],round=null,expectedCount=null,liveInventory=null,inventoryKnown}={}){
  owned=[...new Set((owned||[]).map(Number).filter(id=>Number.isSafeInteger(id)&&id>0))];
  const uniqueOffers=[...new Set((offers||[]).map(Number).filter(id=>Number.isSafeInteger(id)&&id>0))].slice(0,4);
- const tierModel=hexHeroAugmentTiers({data,hero,owned});
+ const validRef=heroReference(data,hero);
+ const tierModel=heroTiers(data,hero,owned,validRef);
  const inventory=confirmedInventory(liveInventory,inventoryKnown);
- const combos=hexAdaptiveCombos({data,hero,owned,options:uniqueOffers,limit:12,allowCrossPatch:false});
- const ref=data?.hexBuilds?.[hero];
- const validRef=tierModel.hero&&validHexReference(ref,data.champions.find(c=>c.id===hero),data)?ref:null;
+ const combos=adaptiveCombos({data,hero,owned,options:uniqueOffers,limit:12},tierModel,inventory);
  const mayhemItems=currentHexItemChoices(data,hero);
  const coreItemIds=(validRef?.core?.[0]?.items||[]).filter(id=>purchasableHexItem(data,id));
  const bootId=(validRef?.boots?.[0]?.items||[]).find(id=>purchasableHexItem(data,id));
@@ -463,21 +456,22 @@ export function evaluateHexOffers({data,hero,offers=[],owned=[],round=null,expec
 
  const itemsForAugment=(id,combo)=>{
   const affinity=(AUGMENT_ITEM_AFFINITY[id]||[]).filter(itemId=>purchasableHexItem(data,itemId));
-  const merged=[...new Set([...affinity,...defaultItemIds])].slice(0,4);
+  const merged=[...new Set([...affinity,...defaultItemIds])];
   const items=combo?.items?.length?combo.items.slice(0,4)
    :merged.map(itemId=>({id:itemId,name:data.items[itemId].name,signature:affinity.includes(itemId)}));
-  return items.map(item=>{
+  return compatibleItems(data,items,inventory,4).map(item=>{
    const first=mayhemItems.firstItems.get(item.id);
    return first?{...item,winRate:first.winRate,games:first.games}:item;
   });
  };
 
  const catalog=new Map((data?.augments||[]).map(a=>[a.id,a]));
+ const comboStats=offerComboStats(data,validRef,uniqueOffers,owned,catalog);
  const cards=uniqueOffers.map((id,index)=>{
   const entry=tierModel.byId.get(id);
   const rawAug=catalog.get(id);
   const combo=combos.find(c=>c.augment.id===id)||combos.find(c=>c.optionalAugments.some(o=>o.id===id))||null;
-  const comboStat=lookupAugmentComboStat({data,hero,offerId:id,ownedIds:owned,catalog});
+  const comboStat=comboStats.get(id)??null;
   const matchedOffer=findRadarOffer(data,hero,id,owned);
   const radarMatch=describeRadarOffer(data,matchedOffer);
   const keyItems=itemsForAugment(id,combo);

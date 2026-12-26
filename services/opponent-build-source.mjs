@@ -22,8 +22,8 @@ export function parseOpponentBuildJSON(raw,{champion,role,opponent,data,page,url
  const {matchups,...scoped}=ref;
  return {...scoped,opponent:opponent.id,scope:'specific-opponent',scopeEvidence:OPPONENT_SCOPE_EVIDENCE,roleSamples:null};
 }
-async function readPage(url,fetcher){
- const response=await fetcher(url,{signal:AbortSignal.timeout(25000),redirect:'error'});
+async function readPage(url,fetcher,signal){
+ const response=await fetcher(url,{signal,redirect:'error'});
  if(!response.ok)throw Error('对手配置来源暂不可用');
  if(Number(response.headers.get('content-length'))>4_000_000)throw Error('对手配置来源响应过大');
  let size=0;const chunks=[];
@@ -36,6 +36,11 @@ export async function fetchOpponentBuild(champion,role,opponent,data,{fetcher=fe
  const query=new URLSearchParams({...source,patch:data.patch,type:'ranked',target_champion:opponent.id.toLowerCase()});
  const url=`https://op.gg/lol/champions/${champion.id.toLowerCase()}/build/${BUILD_POSITIONS[role]}?${query}`;
  const api=`https://lol-api-champion.op.gg/api/${source.region}/champions/ranked/${champion.key}/${BUILD_POSITIONS[role]}?${new URLSearchParams({tier:source.tier,version:data.patch,target_champion:opponent.id.toLowerCase()})}`;
- const raw=await readPublicJSON(api,{fetcher}),page=await readPage(url,fetcher);
+ const controller=new AbortController(),signal=AbortSignal.any([controller.signal,AbortSignal.timeout(25000)]);
+ let raw,page;
+ try{
+  [raw,page]=await Promise.all([readPublicJSON(api,{fetcher,signal}),readPage(url,fetcher,signal)]);
+  signal.throwIfAborted();
+ }catch(error){controller.abort();throw error;}
  return parseOpponentBuildJSON(raw,{champion,role,opponent,data,page,url,buildSource:source});
 }

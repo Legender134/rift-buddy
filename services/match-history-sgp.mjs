@@ -7,14 +7,15 @@ for(const [id,name,base,common,region] of [
 export function sgpServerId(auth,locale={}){const r=String(auth.region||locale.region||'').toUpperCase(),p=String(auth.rsoPlatformId||'').toUpperCase();return r==='TENCENT'?(p?'TENCENT_'+p:''):({NA:'NA1',BR:'BR1',TR:'TR1',LAN:'LA1',LAS:'LA2',OCE:'OC1',EUW1:'EUW',JP1:'JP'}[r]||r);}
 const sgpAgent=new https.Agent({keepAlive:true,maxSockets:16,maxFreeSockets:8,timeout:8000});
 const serverCooldowns=new Map();
-export function sgpRequest({server,route,token,method='GET',body,common=false}){
+export function sgpRequest({server,route,token,method='GET',body,common=false,signal}){
  const cooldown=serverCooldowns.get(server);if(cooldown&&Date.now()-cooldown<30000)throw Error('战绩后台暂不可用（冷却中）');
  const config=SGP_SERVERS[server];if(!config||!/^\/(?:match-history-query|summoner-ledge|gsm|challenges-client)\/v[12]\//.test(route)||typeof token!=='string'||!token||/[\r\n]/.test(token))throw Error('战绩后台配置或认证不可用');
  const url=new URL(route,common?config.common:config.base),payload=body===undefined?null:JSON.stringify(body);
  return new Promise((resolve,reject)=>{
-  const req=https.request(url,{method,agent:sgpAgent,timeout:3000,headers:{Accept:'application/json',Authorization:'Bearer '+token,...(payload?{'Content-Type':'application/json','Content-Length':Buffer.byteLength(payload)}:{})}},res=>{
+  const deadline=AbortSignal.timeout(8000);
+  const req=https.request(url,{method,signal:signal?AbortSignal.any([signal,deadline]):deadline,agent:sgpAgent,timeout:3000,headers:{Accept:'application/json',Authorization:'Bearer '+token,...(payload?{'Content-Type':'application/json','Content-Length':Buffer.byteLength(payload)}:{})}},res=>{
    const chunks=[];let size=0;res.on('data',chunk=>{size+=chunk.length;if(size>8_000_000){req.destroy();reject(Error('战绩后台响应过大'));return;}chunks.push(chunk);});res.on('error',()=>reject(Error('战绩后台读取中断')));
    res.on('end',()=>{if(res.statusCode!==200){if(res.statusCode>=500)serverCooldowns.set(server,Date.now());const e=Error(res.statusCode===401||res.statusCode===403?'战绩后台认证失效或不支持此大区':res.statusCode===429?'战绩查询过于频繁，请稍后重试':`战绩后台暂不可用（${res.statusCode}）`);e.status=res.statusCode;return reject(e);}serverCooldowns.delete(server);try{resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));}catch{reject(Error('战绩后台数据格式异常'));}});
-  });req.on('timeout',()=>{serverCooldowns.set(server,Date.now());req.destroy();});req.on('error',()=>{serverCooldowns.set(server,Date.now());reject(Error('无法连接战绩后台，请检查网络或切换客户端数据源'));});if(payload)req.write(payload);req.end();
+  });req.on('timeout',()=>{serverCooldowns.set(server,Date.now());req.destroy();});req.on('error',()=>{if(signal?.aborted)return reject(signal.reason);serverCooldowns.set(server,Date.now());reject(Error('无法连接战绩后台，请检查网络或切换客户端数据源'));});if(payload)req.write(payload);req.end();
  });
 }

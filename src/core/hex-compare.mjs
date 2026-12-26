@@ -45,10 +45,10 @@ const allyHealers=new Set(['Alistar','Bard','Ivern','Janna','Karma','Kayle','Lul
 export function createAugmentComparison({champion,augments=[],patch,mode='hex'}){
  patch??=champion?.combatStatsSource?.patch;
  const kitCurrent=(mode==='hex'?hexChampionReview(champion,patch):mechanicReview(champion,patch))==='current',p=kitCurrent?profile(champion):null,records=new Map(augments.map(a=>[a.id,hexAugmentReference(a,{patch,mode})]));
- return ({options=[],owned=[],buildKey=null}={})=>{
+ return ({options=[],liveOfferIds=options,owned=[],buildKey=null}={})=>{
  const chosen=new Set(owned);
 
- return [...new Set(options)].slice(0,3).map(id=>records.get(id)).filter(Boolean).map(a=>{
+ return [...new Set(liveOfferIds)].slice(0,4).map(id=>records.get(id)).filter(Boolean).map(a=>{
   const categories=augmentCategories(a),reasons=[],cautions=[],interactions=[],reviewed=mode==='hex'&&reviewedHexMechanic(a,patch),hasReviewed=id=>chosen.has(id)&&reviewedHexMechanic(records.get(id),patch);
   const cooldown=cooldownEffect(a);if(cooldown&&mode==='hex'&&hexEffectMatches(a,patch))reasons.push(cooldown.reason);
   const protection=reviewed&&a.id===1141?hexAllyProtection(champion,patch,{ultimateDisabled:hasReviewed(1004)}):null;

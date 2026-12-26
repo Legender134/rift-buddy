@@ -40,6 +40,22 @@ function protectBase(game,inherited){
  managedBases.set(game,identity);
  return game;
 }
+// The loader exclusively owns this freshly parsed, validated JSON object.
+export function manageLoadedSnapshot(game){
+ return protectBase(game);
+}
+export function copyGeneration(data){
+ const next=Object.create(Object.getPrototypeOf(data),Object.getOwnPropertyDescriptors(data));
+ if(managedBases.has(data))managedBases.set(next,managedBases.get(data));
+ return next;
+}
+export function prepareGenerationAssets(bundle){
+ const game=prepareGameSnapshot(bundle.game);
+ for(const key of baseFields)if(!identityFields.includes(key))freezeBase(game[key]);
+ Object.freeze(game);
+ for(const name of DATA_FEED_NAMES)freezeBase(bundle[name]);
+ return Object.freeze({...bundle,game});
+}
 export function prepareGameSnapshot(game){
  const identity=managedBases.get(game);
  if(!identity)return protectBase(pureGameSnapshot(game));

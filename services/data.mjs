@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import {createRequire} from 'node:module';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import {buildAugmentDescriptions,AUGMENT_TOOLTIP_PARSER_REVISION} from './augments.mjs';
@@ -228,6 +229,40 @@ export function validSnapshot(d){
   Array.isArray(d.runes)&&d.runes.length===5&&d.runes.every(t=>Number.isInteger(t.id)&&Array.isArray(t.slots)&&t.slots.length===4&&t.slots.every(s=>Array.isArray(s.runes)&&s.runes.length&&s.runes.every(r=>Number.isInteger(r.id)&&typeof r.name==='string')))&&
   d.spells?.SummonerFlash?.image?.full&&Array.isArray(d.augments)&&d.augments.every(a=>Number.isInteger(a.id)&&typeof a.name==='string')&&d.sources);
 }
+// Only startup consumers share managed bases. Independent readers (including
+// server collection) still receive their own mutable JSON. Never cache failure.
+const startupSnapshots=new Map();
+export async function readStartupSnapshot(root){
+ const file=path.resolve(root,'game.json');
+ try{
+  // Electron fabricates a new inode on every stat inside an ASAR. Observe
+  // the actual archive on disk; unpacked/manual files keep their own identity.
+  const archive=process.versions.electron&&!process.noAsar&&file.match(/^.*?\.asar(?=[\\/])/i)?.[0];
+  const disk=archive?createRequire(import.meta.url)('original-fs').promises:fs;
+  const fingerprint=async()=>{
+   const s=await disk.stat(archive||file,{bigint:true});
+   return [s.dev,s.ino,s.size,s.mtimeNs??s.mtimeMs,s.ctimeNs??s.ctimeMs].join(':');
+  };
+  const stamp=await fingerprint();
+  let entry=startupSnapshots.get(file);
+  if(!entry||entry.stamp!==stamp){
+   const pending=(async()=>{
+    const snapshot=await readValidatedSnapshot(root);
+    if(!snapshot||stamp!==await fingerprint())return null;
+    const {manageLoadedSnapshot}=await import('./data-generation.mjs');
+    return {data:manageLoadedSnapshot(snapshot.data),token:crypto.createHash('sha256').update(snapshot.bytes).digest('hex')};
+   })();
+   entry={stamp,pending};
+   startupSnapshots.set(file,entry);
+   if(startupSnapshots.size>2)startupSnapshots.delete(startupSnapshots.keys().next().value);
+  }
+  const snapshot=await entry.pending;
+  if(!snapshot){if(startupSnapshots.get(file)===entry)startupSnapshots.delete(file);return null;}
+  const {prepareGameSnapshot}=await import('./data-generation.mjs');
+  return {data:prepareGameSnapshot(snapshot.data),token:snapshot.token};
+ }catch{startupSnapshots.delete(file);return null;}
+}
+
 export async function readValidatedSnapshot(root){
   try {
     const bytes=await fs.readFile(path.join(root,'game.json')),data=JSON.parse(bytes);
@@ -247,6 +282,7 @@ export function selectNewestSnapshot(candidates){
 }
 export async function loadSnapshot(root, fallbackRoot) {
   const roots=[root,fallbackRoot].filter(Boolean);
-  const loaded=await Promise.all(roots.map(base=>readValidatedSnapshot(base)));
+  const read=fallbackRoot?readStartupSnapshot:readValidatedSnapshot;
+  const loaded=await Promise.all(roots.map(base=>read(base)));
   return selectNewestSnapshot(loaded.map(item=>item?.data));
 }

@@ -22,8 +22,7 @@ body.postgame-body {
   max-width: 100vw;
   height: 540px;
   max-height: 100vh;
-  backdrop-filter: blur(24px);
-  -webkit-backdrop-filter: blur(24px);
+  backdrop-filter: blur(6px);
   border-radius: 12px;
   display: flex;
   flex-direction: column;
@@ -120,7 +119,7 @@ body.postgame-body {
   padding: 2px 8px;
   border-radius: 4px;
   line-height: 1;
-  transition: all 0.15s ease;
+  transition: color .15s ease, background-color .15s ease, border-color .15s ease, opacity .15s ease, transform .15s ease;
 }
 
 .postgame-close-btn:hover:not(:disabled) {
@@ -190,7 +189,7 @@ body.postgame-body {
   display: flex;
   align-items: center;
   gap: 7px;
-  transition: all 0.15s ease;
+  transition: color .15s ease, background-color .15s ease, border-color .15s ease, opacity .15s ease, transform .15s ease;
 }
 
 .postgame-player-row:hover {
@@ -406,7 +405,7 @@ body.postgame-body {
   font-weight: 600;
   cursor: pointer;
   border: 0;
-  transition: all 0.15s ease;
+  transition: color .15s ease, background-color .15s ease, border-color .15s ease, opacity .15s ease, transform .15s ease;
 }
 
 .postgame-btn.quiet {

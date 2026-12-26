@@ -14,13 +14,14 @@ function disclosures(root){
  }
  return unique;
 }
-const fields=['id','data-action','data-history-chart','data-chart-field','data-value','data-tip-player','data-history-tip','data-tip-id'];
+const fields=['id','data-action','data-replay','data-id','data-history-chart','data-chart-field','data-value','data-tip-player','data-history-tip','data-tip-id'];
 const controlKey=node=>JSON.stringify([node.tagName,...fields.map(field=>node.getAttribute(field))]);
 function tables(root){
- return [...root.querySelectorAll('.history-table-scroll')].flatMap((table,index)=>{
+ const groups=['.history-table-scroll','.history-events','.history-plot'];
+ return groups.flatMap(selector=>[...root.querySelectorAll(selector)].flatMap((table,index)=>{
   const label=table.closest('[role="tabpanel"]')?.getAttribute('aria-labelledby');
-  return label?[[`${label}:${index}`,table]]:[];
- });
+  return label?[[`${label}:${selector}:${index}`,table]]:[];
+ }));
 }
 export const preserveHistoryCard={
  beforeUpdate(root,binding){

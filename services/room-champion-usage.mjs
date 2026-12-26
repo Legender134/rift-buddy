@@ -48,9 +48,13 @@ export function createRoomUsagePublisher({getService,getSummary,getAccount,getMa
   // coalesced to stay below the relay's four-frame/second input allowance.
   if(summary===null||summary===undefined){
    cancelPending();
+   // A public snapshot may already mask revoked data. Clear the service's
+   // private reconnect copy even when no summary is currently visible.
    if(service.clearChampionUsage)service.clearChampionUsage();
    else if(own?.championUsage)flush(binding);
-  }else if(JSON.stringify(own?.championUsage)!==JSON.stringify(summary)&&timer===null){
+  }else if(JSON.stringify(own?.championUsage)===JSON.stringify(summary)){
+   if(timer!==null)cancelPending();
+  }else if(timer===null){
    const scheduledBinding=binding, scheduledTicket=++ticket;
    timer=setTimer(()=>{if(ticket===scheduledTicket&&binding===scheduledBinding)flush(scheduledBinding);},600);
    timer?.unref?.();

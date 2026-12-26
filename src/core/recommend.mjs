@@ -25,7 +25,7 @@ import {roomChampionUsageWeights} from './champion-usage.mjs';
 import {canonicalRoomFamiliarity} from './room-familiarity.mjs';
 import {recommendationFit,meetsRecommendationFit} from './recommendation-policy.mjs';
 import {applicableCommunityCombinations,communityLineups,communityRecommendation,communityFitException} from './recommendation-community.mjs';
-import {strategyTraits,strategySummary,summarizeEnemyTraits,opponentFit} from './strategy.mjs';
+import {strategyTraits,strategySummary,summarizeEnemyTraits,opponentFit,opponentAdjustment} from './strategy.mjs';
 import {
  signature,rememberSearchValue,comboIndex,matchingCombos,fitCatalogIndexes,
  teamAnalysis,analyzeTeam,findTrio,automaticCreativePlan,currentCombo,comboContextKnown,selectedCatalogCombo
@@ -154,10 +154,10 @@ function grade(slots, champions, style, requestedIds=[],roleWeights={},context,s
  const composition=scoreOnly?null:compositionFit(a,context.cooperationGraph);
  let score=ownWeights?20+Object.entries(ownWeights).reduce((sum,[key,weight])=>sum+Math.min(t[key],1)*weight,0):
   scoreOnly?scalarCompositionScore(a,context):composition.rawScore;
- const fit=!scoreOnly||context?.enemyTraits?.count?opponentFit(a,context?.enemyTraits):null;
+ const fit=scoreOnly?null:opponentFit(a,context?.enemyTraits);
  const ranked=context?.rankedMatchup?a.members.map(member=>context.rankedMatchup(member.champion,member.role)).filter(Boolean):null;
  const rankedAdjustment=ranked?.length?ranked.reduce((sum,row)=>sum+row.adjustment,0)/ranked.length:0;
- score+=(fit?.adjustment??0)+rankedAdjustment;
+ score+=(scoreOnly?opponentAdjustment(a,context?.enemyTraits):fit.adjustment)+rankedAdjustment;
  if(a.members.length>=3&&style==='balanced'&&Number.isFinite(a.avgDifficulty))score-=Math.max(0,a.avgDifficulty-6)*2;
  const scope=context?.scope;
  const party=scope==='bot'&&scoreOnly?null:slots.filter(s=>s.party);
@@ -881,10 +881,27 @@ export function mergeClientSession(slots, session, champions, {autoArrange=true,
  const entries=allEntries.filter(p=>byKey.has(Number(p.championId))),placed=new Set();
  const local=allEntries.find(p=>p.cellId===session?.localPlayerCellId);
  if(position.conflictRole&&ownRole===position.conflictRole)ownRole=position.role;
- for(const slot of next)if(Number.isInteger(slot.clientCellId)){slot.champion=null;slot.locked=false;delete slot.clientCellId;delete slot.manualPosition;delete slot.automaticPosition;}
+ // An omitted roster row withdraws public evidence, not an explicit lane.
+ // The binding is released by clearManualPlayerPosition or a new game.
+ for(const slot of next)if(Number.isInteger(slot.clientCellId)){
+  slot.champion=null;slot.locked=false;delete slot.publicIntent;delete slot.automaticPosition;
+  if(slot.manualPosition&&!allEntries.some(p=>p.cellId===slot.clientCellId))continue;
+  delete slot.clientCellId;delete slot.manualPosition;
+ }
  const put=(p,target,manual=false,automatic=false)=>{
   const id=byKey.get(Number(p.championId))?.id;
-  for(const slot of next)if(slot!==target&&slot.champion===id&&!Number.isInteger(slot.clientCellId)&&slot.automaticPosition){slot.champion=null;slot.locked=false;delete slot.automaticPosition;}
+  const same=id&&next.find(slot=>slot!==target&&slot.champion===id);
+  if(Number.isInteger(target.clientCellId)&&target.clientCellId!==p.cellId||Number.isInteger(same?.clientCellId)){
+   // A trade can briefly report one champion in two cells. Keep the second lane reserved.
+   if(manual&&!Number.isInteger(target.clientCellId)){
+    Object.assign(target,{clientCellId:p.cellId,manualPosition:true,champion:null,locked:false});
+   }
+   if(id)unassigned.push({champion:id,cellId:p.cellId,local:p.cellId===session.localPlayerCellId,locked:p.pickState==='locked'});
+   placed.add(p.cellId);return;
+  }
+  if(same){
+   same.champion=null;same.locked=false;delete same.automaticPosition;delete same.publicIntent;
+  }
   if(target.champion&&target.champion!==id)displaced.push(target.champion);
   delete target.manualPosition;delete target.automaticPosition;
   Object.assign(target,{champion:id||null,locked:!!id&&p.pickState==='locked',clientCellId:p.cellId});

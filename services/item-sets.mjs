@@ -85,44 +85,35 @@ async function removeOlderOwnedSets({game,selectedPath,selectedContent,data,io,b
 const maxShopRank=2147483647;
 // Custom sets with priority sort by descending rank in Riot's documented
 // format. Use the game's ordering while leaving every competing set in place.
-async function preferredRank(folders,selected,io){
- let rank=0;
- for(const folder of folders){
-  try{await directory(folder,io);}catch(error){if(error.code==='ENOENT')continue;throw error;}
-  const files=await io.readdir(folder,{withFileTypes:true});if(files.length>512)return maxShopRank;
-  for(const file of files){
-   if(!file.isFile()||!file.name.toLowerCase().endsWith('.json'))continue;
-   const filename=path.join(folder,file.name);let stat;
-   try{stat=await io.lstat(filename);}catch(error){if(error.code==='ENOENT')continue;throw error;}
-   if(!stat.isFile()||stat.isSymbolicLink()||stat.size>50000)continue;
-   let value;try{value=JSON.parse((await io.readFile(filename,'utf8')).replace(/^\uFEFF/,''));}catch{continue;}
-   if(value?.type!=='custom'||value.priority!==true||typeof value.title!=='string'||!Array.isArray(value.blocks)||!value.blocks.length)continue;
-   if(!['any',selected.map].includes(value.map)||!['any',selected.map==='SR'?'CLASSIC':'ARAM'].includes(value.mode))continue;
-   const scoped=(list,expected)=>!Array.isArray(list)||!list.length||list.some(name=>String(name)===String(expected));
-   if(!scoped(value.associatedChampions,selected.associatedChampions?.[0])||!scoped(value.associatedMaps,selected.associatedMaps?.[0]))continue;
-   if(Number.isInteger(value.sortrank)&&value.sortrank>=0&&value.sortrank<=maxShopRank)rank=Math.max(rank,value.sortrank);
-  }
- }
- return rank;
+function shopRank(value,selected){
+ if(value?.type!=='custom'||value.priority!==true||typeof value.title!=='string'||!Array.isArray(value.blocks)||!value.blocks.length)return 0;
+ if(!['any',selected.map].includes(value.map)||!['any',selected.map==='SR'?'CLASSIC':'ARAM'].includes(value.mode))return 0;
+ const scoped=(list,expected)=>!Array.isArray(list)||!list.length||list.some(name=>String(name)===String(expected));
+ if(!scoped(value.associatedChampions,selected.associatedChampions?.[0])||!scoped(value.associatedMaps,selected.associatedMaps?.[0]))return 0;
+ return Number.isInteger(value.sortrank)&&value.sortrank>=0&&value.sortrank<=maxShopRank?value.sortrank:0;
 }
-async function assertNoDuplicateUid(folder,filename,uid,io){
+async function scanItemSets(folder,filename,uid,io,selected=null){
+ let rank=0;
  let files;
- try{files=await io.readdir(folder,{withFileTypes:true});}catch(error){if(error.code==='ENOENT')return;throw error;}
+ try{files=await io.readdir(folder,{withFileTypes:true});}catch(error){if(error.code==='ENOENT')return 0;throw error;}
  // Keep the same upper bound as the ranking scan. An oversized directory
  // cannot provide reliable uniqueness evidence.
  if(files.length>512)throw Error('未能确认装备集 UID 是否重复，已保留原文件；请使用导出 JSON');
  for(const file of files){
   if(!file.isFile()||file.isSymbolicLink()||!file.name.toLowerCase().endsWith('.json'))continue;
   const other=path.join(folder,file.name);
-  if(samePath(other,filename))continue;
+  const self=samePath(other,filename);
+  if(self&&!selected)continue;
   let content,value;
   try{content=await existingFile(other,io);}catch(error){if(error?.code==='ENOENT')continue;throw error;}
   if(!content)continue;
   try{value=JSON.parse(content.toString('utf8').replace(/^\uFEFF/,''));}catch{continue;}
-  if(value?.uid===uid)throw Error('发现相同 UID 的装备集，已保留原文件；请使用导出 JSON');
+  if(selected)rank=Math.max(rank,shopRank(value,selected));
+  if(!self&&value?.uid===uid)throw Error('发现相同 UID 的装备集，已保留原文件；请使用导出 JSON');
  }
+ return rank;
 }
-async function writeItemSet({itemSet,data,installPath='',ownershipRoot},{discover=discoverClient,request=lcuRequest,io=fs,beforeCommit,ownership=createItemSetOwnership(ownershipRoot)}={}){
+async function writeItemSet({itemSet,data,installPath='',ownershipRoot},{discover=discoverClient,request=lcuRequest,io=fs,beforeCommit,assertCurrent,ownership=createItemSetOwnership(ownershipRoot)}={}){
  const selected=validateItemSet(itemSet,data),auth=await discover(installPath);
  if(!auth?.port)throw Error('请先连接英雄联盟客户端；也可以直接导出 JSON');
  const champion=data.champions.find(c=>c.key===selected.associatedChampions[0]);let target,game;
@@ -132,18 +123,18 @@ async function writeItemSet({itemSet,data,installPath='',ownershipRoot},{discove
  }
  const filename=path.join(target,selected.uid+'.json'),task=(async()=>{
   const legacyDirectory=path.join(game,'Config','Global','Recommended'),legacyFilename=path.join(legacyDirectory,selected.uid+'.json');
-  const readLegacy=async()=>{
+  let rank=0;
+  const readLegacy=async(initial=false)=>{
    try{await directory(legacyDirectory,io);}catch(error){if(error.code==='ENOENT')return null;throw error;}
-   await assertNoDuplicateUid(legacyDirectory,legacyFilename,selected.uid,io);
+   rank=Math.max(rank,await scanItemSets(legacyDirectory,legacyFilename,selected.uid,io,initial?selected:null));
    return existingFile(legacyFilename,io);
   };
-  const entries=await ownership.read(),legacy=await readLegacy();
-  await assertNoDuplicateUid(target,filename,selected.uid,io);
+  const entries=await ownership.read(),legacy=await readLegacy(true);
+  rank=Math.max(rank,await scanItemSets(target,filename,selected.uid,io,selected));
   const previous=await existingFile(filename,io);
   for(const [file,bytes] of [[filename,previous],[legacyFilename,legacy]]){
    if(bytes&&(!ownedSet(bytes,path.basename(file),champion)||!ownership.owns(entries,game,file,selected.uid,bytes)))throw preserveCollision();
   }
-  const rank=await preferredRank([target,legacyDirectory],selected,io);
   const sortrank=Math.min(maxShopRank,Math.max(rank+1,Math.floor(Date.now()/1000)));
   const content=Buffer.from(JSON.stringify({...selected,sortrank},null,2)),temporary=filename+'.'+process.pid+'.'+crypto.randomBytes(8).toString('hex')+'.tmp';let created=false;
   try{
@@ -153,13 +144,20 @@ async function writeItemSet({itemSet,data,installPath='',ownershipRoot},{discove
     const currentRecords=await ownership.read();
     if(previous&&!ownership.owns(currentRecords,game,filename,selected.uid,previous)||legacy&&!ownership.owns(currentRecords,game,legacyFilename,selected.uid,legacy))throw preserveCollision();
    }
-   // Check directories and both visible names after the last awaited client
-   // guard. A new filename must be claimed without clobbering a concurrent file.
+   // Repeat collision checks after staging. Reconfirm the selection after
+   // traversal, then verify directory and file identity before claiming a name.
    if(!sameBytes(await readLegacy(),legacy))throw Error('旧版同名文件在写入前发生变化，已保留；请重试或导出 JSON');
    await directory(target,io);
-   await assertNoDuplicateUid(target,filename,selected.uid,io);
+   await scanItemSets(target,filename,selected.uid,io);
+   if(beforeCommit)await beforeCommit();
    await directory(target,io);
+   let legacyPresent=true;
+   try{await directory(legacyDirectory,io);}catch(error){if(error.code!=='ENOENT')throw error;legacyPresent=false;}
+   if(legacyPresent)await scanItemSets(legacyDirectory,legacyFilename,selected.uid,io);
+   await scanItemSets(target,filename,selected.uid,io);
+   if(!sameBytes(legacyPresent?await existingFile(legacyFilename,io):null,legacy))throw preserveCollision();
    if(!sameBytes(await existingFile(temporary,io),content)||!sameBytes(await existingFile(filename,io),previous))throw Error('装备集文件在写入前发生变化，已取消本次更新；请重试或导出 JSON');
+   assertCurrent?.();
    if(previous){
     await io.rename(temporary,filename);created=false;
    }else{

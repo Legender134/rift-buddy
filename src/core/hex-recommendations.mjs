@@ -116,11 +116,11 @@ export function createHexRecommendations({data,hero}){
  // activeRecord historically uses the first duplicate; compare uses the last.
  for(const a of data.augments)if(!records.has(a.id))records.set(a.id,hexAugmentReference(a,{patch:data.patch}));
  const kit=hexChampionReview(champion,data.patch)==='current'?profile(champion):null;
- return ({options=[],owned=[],limit=6}={})=>{
- const ownedIds=new Set(owned),actual=options.length>0;
+ return ({options=[],liveOfferIds=options,owned=[],limit=6}={})=>{
+ const ownedIds=new Set(owned),actual=liveOfferIds.length>0;
  // An independent source shortlist is evidence, not an exhaustive offer pool.
  // Keep reviewed mechanism candidates even when the source omits them.
- const ids=actual?[...new Set(options)].slice(0,3):[...new Set([...sourceIds,...hexMechanicIds])];
+ const ids=actual?[...new Set(liveOfferIds)].slice(0,4):[...new Set([...sourceIds,...hexMechanicIds])];
  const ownedRecords=[...ownedIds].slice(0,HEX_OWNED_LIMIT).map(id=>records.get(id)).filter(Boolean);
  const rows=ids.map(id=>{
   const a=records.get(id);if(!a)return null;

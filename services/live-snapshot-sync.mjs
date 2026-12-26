@@ -76,29 +76,46 @@ async function readAsset(directory, name, file) {
   return JSON.parse(bytes);
 }
 
-async function readOptionalAsset(directory, name, envelope, verify, patch, keys) {
-  if (!envelope) return null;
+const OPTIONAL_RECHECK_MS = 6 * 3_600_000;
+function freshOptional(manifest) {
+  const age = Date.now() - Date.parse(manifest.publishedAt);
+  return age >= -5 * 60_000 && age <= 36 * 3_600_000;
+}
+async function readOptionalAsset(directory, source, meta, patch, keys) {
+  let manifest;
   try {
-    const manifest = verify(envelope, { keys });
-    return manifest.patch === patch ? await readAsset(directory, name, manifest.file) : null;
+    const envelope = meta[source.key];
+    if (!envelope) return null;
+    manifest = source.verify(envelope, { keys });
+    if (manifest.patch !== patch) return null;
+    // Keep the verified sequence floor even after the data expires.
+    if (!freshOptional(manifest)) return { manifest };
+    const raw = await readBounded(path.join(directory, source.name), manifest.file.rawBytes);
+    verifyRaw(raw, manifest.file);
+    const verifiedAt = meta.verifiedAt?.[source.key];
+    return { envelope, manifest, verifiedAt, file: manifest.file, raw, data: JSON.parse(raw) };
   } catch {
-    return null;
+    return manifest ? { manifest } : null;
   }
 }
 
-async function fetchOptionalFeed(game, { fetcher, keys }, { latest, limit, verify, decode }) {
+async function fetchOptionalFeed(game, { fetcher, keys }, { latest, limit, verify, decode }, cached) {
   try {
     const envelope = JSON.parse(await downloadSignedFeed(latest, { fetcher, limit }));
     const manifest = verify(envelope, { keys });
-    const age = Date.now() - Date.parse(manifest.publishedAt);
-    if (manifest.patch !== game.patch || age < -5 * 60_000 || age > 36 * 3_600_000) return null;
+    if (manifest.patch !== game.patch || !freshOptional(manifest)) return null;
+    const prior = cached?.manifest;
+    if (prior && (manifest.sequence < prior.sequence ||
+      Date.parse(manifest.publishedAt) < Date.parse(prior.publishedAt) ||
+      manifest.sequence === prior.sequence && JSON.stringify(manifest) !== JSON.stringify(prior))) return null;
+    if (cached?.data && prior.sequence === manifest.sequence) return { ...cached, verifiedAt: Date.now() };
     const { file } = manifest;
     const packed = await downloadSignedFeed(path.posix.dirname(latest) + '/assets/' + file.file, {
       fetcher, limit: file.bytes,
     });
     const data = await decode(packed, manifest, game);
     const raw = await unzip(packed, { maxOutputLength: file.rawBytes });
-    return { envelope, file, data, raw };
+    return { envelope, manifest, file, data, raw, verifiedAt: Date.now() };
   } catch {
     return null;
   }
@@ -125,16 +142,15 @@ async function readCache(cacheDir, keys) {
     if (meta.schema !== 1 || meta.release !== manifest.release || !CACHE_DIRECTORY.test(meta.directory)) return null;
     const directory = path.join(cacheDir, meta.directory);
     if (!(await fs.lstat(directory)).isDirectory()) return null;
-    const [game, hexBuilds, pairStatistics, hexItemStats] = await Promise.all([
+    const [game, hexBuilds, ...optional] = await Promise.all([
       readAsset(directory, 'game.json', manifest.files.game),
       readAsset(directory, 'hex-builds.json', manifest.files['hex-builds']),
-      readOptionalAsset(directory, 'pair-statistics.json', meta.pairs, verifyPairsEnvelope, manifest.patch, keys),
-      readOptionalAsset(directory, 'hex-items.json', meta.hexItems, verifyHexItemsEnvelope, manifest.patch, keys),
+      ...optionalSources.map(source => readOptionalAsset(directory, source, meta, manifest.patch, keys)),
     ]);
     if (game.patch !== manifest.patch || game.version !== manifest.version || !hexBuilds.entries) return null;
     return {
-      directory, manifest, meta,
-      snapshot: result(game, hexBuilds.entries, pairStatistics, hexItemStats, 'live-cache', manifest.release),
+      directory, manifest, meta, optional,
+      snapshot: result(game, hexBuilds.entries, optional[0]?.data ?? null, optional[1]?.data ?? null, 'live-cache', manifest.release),
     };
   } catch {
     return null;
@@ -172,6 +188,7 @@ async function writeCache(cacheDir, { envelope, manifest, assets, pairs, hexItem
     await atomicJSON(path.join(cacheDir, 'meta.json'), {
       schema: 1, directory: path.basename(directory), release: manifest.release, envelope,
       pairs: pairs?.envelope ?? null, hexItems: hexItems?.envelope ?? null,
+      verifiedAt: { pairs: pairs?.verifiedAt, hexItems: hexItems?.verifiedAt },
     });
   } catch (error) {
     await removeCacheDirectory(directory);
@@ -187,18 +204,25 @@ async function syncCachedSnapshot(cacheDir, fetcher, keys) {
     if (cached && !follows(manifest, cached.manifest)) return cached.snapshot;
     if (cached?.manifest.release === manifest.release) {
       const meta = { ...cached.meta, envelope }, data = { ...cached.snapshot.data };
-      const missing = optionalSources.filter(source => data[source.field] == null);
-      const restored = await Promise.all(missing.map(source => fetchOptionalFeed(data, { fetcher, keys }, source)));
+      meta.verifiedAt = { ...meta.verifiedAt };
+      const restored = await Promise.all(optionalSources.map((source, index) => {
+        const prior = cached.optional[index], elapsed = Date.now() - prior?.verifiedAt;
+        if (prior?.data && elapsed >= 0 && elapsed < OPTIONAL_RECHECK_MS) return null;
+        return fetchOptionalFeed(data, { fetcher, keys }, source, prior);
+      }));
       for (const [index, asset] of restored.entries()) {
         if (!asset) continue;
-        const source = missing[index], target = path.join(cached.directory, source.name);
-        const stage = target + '.' + randomUUID() + '.stage';
-        try {
-          await writeAsset(cached.directory, path.basename(stage), asset.raw, asset.file);
-          await fs.rename(stage, target);
-        } finally {
-          await fs.unlink(stage).catch(() => {});
+        const source = optionalSources[index], target = path.join(cached.directory, source.name);
+        if (asset.raw !== cached.optional[index]?.raw) {
+          const stage = target + '.' + randomUUID() + '.stage';
+          try {
+            await writeAsset(cached.directory, path.basename(stage), asset.raw, asset.file);
+            await fs.rename(stage, target);
+          } finally {
+            await fs.unlink(stage).catch(() => {});
+          }
         }
+        meta.verifiedAt[source.key] = asset.verifiedAt;
         meta[source.key] = asset.envelope;
         data[source.field] = asset.data;
       }
@@ -213,7 +237,11 @@ async function syncCachedSnapshot(cacheDir, fetcher, keys) {
       return [file.sha256, bytes];
     })));
     const bundle = await decodeGenerationAssets(manifest, assets, { allowInvalidEquipment: true });
-    const [pairs, hexItems] = await Promise.all(optionalSources.map(source => fetchOptionalFeed(bundle.game, { fetcher, keys }, source)));
+    const [pairs, hexItems] = await Promise.all(optionalSources.map(async (source, index) => {
+      const prior = cached?.manifest.patch === manifest.patch ? cached.optional[index] : null;
+      const updated = await fetchOptionalFeed(bundle.game, { fetcher, keys }, source, prior);
+      return updated ?? (prior?.data && freshOptional(prior.manifest) ? prior : null);
+    }));
     await writeCache(cacheDir, { envelope, manifest, assets, pairs, hexItems });
     if (cached) await removeCacheDirectory(cached.directory);
     return result(bundle.game, bundle['hex-builds'].entries, pairs?.data ?? null, hexItems?.data ?? null,

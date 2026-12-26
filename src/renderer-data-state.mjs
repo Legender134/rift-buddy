@@ -20,7 +20,11 @@ export function createRendererDataState({getSource,requestSnapshot,beforeApply=(
  let canonical=null,current=null,remoteRevision=-1,generation=0,baseGeneration=0,requiredRevision=-1,recovering=null,disposed=false;
  const pending=new Map(),waiters=new Set();
  const settle=()=>{for(const waiter of waiters)if(remoteRevision>=waiter.revision){waiters.delete(waiter);waiter.resolve();}};
- function fail(error){for(const waiter of waiters)waiter.reject(error);waiters.clear();onError(error);}
+ function fail(error,target){
+  // A failed request cannot decide the outcome for demand that arrived later.
+  for(const waiter of waiters)if(waiter.revision<=target){waiters.delete(waiter);waiter.reject(error);}
+  onError(error);
+ }
  function commit(changes,{replace=false,origin='remote',nextRevision=remoteRevision}={}){
   const keys=Object.keys(changes),has=list=>replace||!current||list.some(key=>Object.hasOwn(changes,key));
   const source=normalizeBuildSource(getSource?.()||current?.buildSource);
@@ -62,15 +66,20 @@ export function createRendererDataState({getSource,requestSnapshot,beforeApply=(
  }
  function recover(){
   if(disposed||!current||recovering||remoteRevision>=requiredRevision)return;
+  let target=requiredRevision;
   recovering=Promise.resolve().then(async()=>{
    if(remoteRevision>=requiredRevision)return;
    if(!requestSnapshot)throw Error('资料更新缺少快照入口，请重新打开窗口');
+   target=requiredRevision;
    const snapshot=await requestSnapshot();
    if(disposed)return;
    if(!revision(snapshot?.revision)||!fields(snapshot.data))throw Error('资料快照格式不正确');
    if(snapshot.revision>remoteRevision)commit(snapshot.data,{replace:true,nextRevision:snapshot.revision});
-   drain();if(remoteRevision<requiredRevision)throw Error('资料快照尚未追上更新，请重试');
-  }).catch(error=>{if(!disposed)fail(error);}).finally(()=>{recovering=null;});
+   drain();if(remoteRevision<target)throw Error('资料快照尚未追上更新，请重试');
+  }).catch(error=>{if(!disposed)fail(error,target);}).finally(()=>{
+   recovering=null;
+   if((requiredRevision>target||waiters.size)&&remoteRevision<requiredRevision)recover();
+  });
  }
  function accept(frame){
   if(disposed||!revision(frame?.revision)||!fields(frame.changes)||frame.revision<=remoteRevision)return false;

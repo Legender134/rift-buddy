@@ -105,10 +105,17 @@ function createAppUpdaterCoordinator({
   scheduleInitialSweep();
  }
 
- async function readPausedForBootstrap() {
+ // Start one speculative disk read while the remaining IPC handlers are
+ // registered. A newer check or transfer always owns its own status.
+ function discoverPaused() {
+  return readPausedForBootstrap(true).catch(() => status);
+ }
+
+ async function readPausedForBootstrap(notify = false) {
   // The startup sweep preserves newer checkpoints, so reading one can overlap it.
   const updateStatus = status;
   const canReadPaused = () =>
+   !isQuitting() &&
    status === updateStatus &&
    updateStatus.phase === 'idle' &&
    !abort &&
@@ -124,6 +131,7 @@ function createAppUpdaterCoordinator({
     kind: paused.kind,
     via: paused.via,
    };
+   if (notify) publishProgress(status);
   }
   return status;
  }
@@ -431,6 +439,7 @@ function createAppUpdaterCoordinator({
   getAbort: () => abort,
   setAbort: next => { abort = next; },
   readPausedForBootstrap,
+  discoverPaused,
   scheduleCleanupRetry,
   scheduleInitialSweep,
  };

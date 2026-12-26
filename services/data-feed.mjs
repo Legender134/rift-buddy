@@ -61,6 +61,56 @@ export function validateFeedBundle(bundle,game,{allowInvalidEquipment=false,requ
  if(requireAllRankings)for(const region of BUILD_REGIONS)for(const tier of BUILD_TIERS)if(!bundle.rankings.entries[rankingKey(game.patch,{region:region.id,tier:tier.id})])throw Error('资料缺少来源榜单');
  return bundle;
 }
+const timeFields=new Set(['fetchedAt','checkedAt','serverCheckedAt']);
+function sameContent(a,b){
+ if(a===b)return true;
+ if(!a||!b||typeof a!=='object'||typeof b!=='object'||Array.isArray(a)!==Array.isArray(b))return false;
+ for(const key of Object.keys(a))if(!timeFields.has(key)&&(!Object.hasOwn(b,key)||!sameContent(a[key],b[key])))return false;
+ for(const key of Object.keys(b))if(!timeFields.has(key)&&!Object.hasOwn(a,key))return false;
+ return true;
+}
+const feedScopes=[['rankings','rankings'],['builds','buildSources'],['hex-builds','hexBuilds']];
+const verifiedRows=new WeakMap();
+function immutable(value){
+ if(value&&typeof value==='object'){
+  for(const child of Object.values(value))immutable(child);
+  Object.freeze(value);
+ }
+ return value;
+}
+// Only decoded, immutable generation assets can retain a reference-equality
+// proof. A later local replacement must independently match the signed content.
+function stampReferences(data,bundle,manifest){
+ const checked=Date.parse(manifest?.checkedAt);
+ if(manifest?.patch!==data.patch||!Number.isFinite(checked))return;
+ const reusable=Object.isFrozen(bundle)&&!!manifest.release;
+ for(const [name,field] of feedScopes){
+  const target=data[field];
+  for(const [key,ref] of Object.entries(bundle[name].entries)){
+   const local=target[key];
+   if(!local||ref.patch!==data.patch||name==='builds'&&(!sameBuildSource(ref,DEFAULT_BUILD_SOURCE)||ref.scope!==undefined||ref.opponent!==undefined))continue;
+   const proven=reusable&&verifiedRows.get(local)===ref;
+   if(!proven&&!sameContent(local,ref))continue;
+   const update=checked>Math.max(Date.parse(local.fetchedAt)||0,Date.parse(local.serverCheckedAt)||0);
+   if(!reusable){
+    if(update)target[key]={...local,serverCheckedAt:manifest.checkedAt};
+    continue;
+   }
+   const content=proven||local===ref?local:immutable(structuredClone(local));
+   const row=update?Object.freeze({...content,serverCheckedAt:manifest.checkedAt}):content;
+   verifiedRows.set(row,ref);
+   target[key]=row;
+  }
+ }
+}
+export function refreshFeedMetadata(data,bundle,manifest){
+ if(!Object.isFrozen(bundle)||!manifest.release||manifest.patch!==data.patch||feedScopes.some(([,field])=>!data[field]))return false;
+ for(const [,field] of feedScopes)data[field]={...data[field]};
+ stampReferences(data,bundle,manifest);
+ selectBuildSource(data,data.buildSource);
+ return true;
+}
+
 // Mutates only reference collections. Saved drafts, accepted loadouts and LCU
 // state are deliberately outside this operation.
 export function applyFeedBundle(data,bundle,manifest=null){
@@ -75,15 +125,9 @@ export function applyFeedBundle(data,bundle,manifest=null){
  }
  // Freshness authority comes only from the verified manifest. An asset may
  // retain other scopes or old patches which this collector never rechecked.
- if(manifest?.patch===data.patch&&Number.isFinite(Date.parse(manifest.checkedAt))){
-  const stable=value=>Array.isArray(value)?value.map(stable):value&&typeof value==='object'?Object.fromEntries(Object.keys(value).sort().filter(key=>!['fetchedAt','checkedAt','serverCheckedAt'].includes(key)).map(key=>[key,stable(value[key])])):value;
-  for(const [name,target] of [['rankings',rankings],['builds',builds],['hex-builds',hex]])for(const [key,ref] of Object.entries(bundle[name].entries)){
-   const local=target[key];if(!local||ref.patch!==data.patch||name==='builds'&&(!sameBuildSource(ref,DEFAULT_BUILD_SOURCE)||ref.scope!==undefined||ref.opponent!==undefined))continue;
-   if(Date.parse(manifest.checkedAt)<=Math.max(Date.parse(local.fetchedAt)||0,Date.parse(local.serverCheckedAt)||0)||JSON.stringify(stable(local))!==JSON.stringify(stable(ref)))continue;
-   target[key]={...local,serverCheckedAt:manifest.checkedAt};
-  }
- }
- data.rankings=rankings;data.buildSources=builds;data.hexBuilds=hex;selectBuildSource(data,data.buildSource);
+ data.rankings=rankings;data.buildSources=builds;data.hexBuilds=hex;
+ stampReferences(data,bundle,manifest);
+ selectBuildSource(data,data.buildSource);
 }
 export function createDataFeedActivationGate({requireIdleConfirmation=false,maxAgeMs=Infinity,clock=()=>performance.now()}={}){
  let idle=!requireIdleConfirmation,observedAt=null,generation=0;
@@ -165,25 +209,46 @@ export function createFeedObservation({clock:timeSource,hasLive=()=>false,helper
  }
  const signed=()=>signedPhase.current()&&!nativeGame&&!(signedOffline&&(nativeClient||helperActive()))&&!liveCurrent()&&!hasLive();
  const manual=()=>manualPhase.current()&&!nativeGame&&!liveCurrent()&&!hasLive();
- function capture(check=signed){
-  const ticket=epoch,elevated=helperActive(),offlinePermit=check===signed&&signedOffline;
-  const manualUpdate=check===manual,withinLifetime=(manualUpdate?manualPhase:signedPhase).capture();
+ function capture(check=signed,options={}){
+  const ticket=epoch,elevated=helperActive();
+  const isManual=options?.kind==='manual'||check===manual;
+  const offlinePermit=!isManual&&signedOffline;
+  const withinLifetime=(isManual?manualPhase:signedPhase).capture();
   const current=()=>ticket===epoch&&elevated===helperActive()&&withinLifetime()&&check();
   // A helper or disconnected event stream leaves a gap between polls.
   // Ask the transport directly after staging, never the outer status() poll.
-  if(elevated||!eventsConnected()||manualUpdate&&initialOffline||offlinePermit)current.refresh=async()=>{
+  if(elevated||!eventsConnected()||isManual&&initialOffline||offlinePermit)current.refresh=async()=>{
    if(!current())return false;
    let client;
    try{client=await readStatus();}catch{}
    if(!current())return false;
-   if(!elevated&&!nativeClient&&(offlinePermit||manualUpdate&&initialOffline)&&offlineAbsentIdle(client))return true;
+   if(!elevated&&!nativeClient&&(offlinePermit||isManual&&initialOffline)&&offlineAbsentIdle(client))return true;
    if(!idleClientPhase(client)){revoke();return false;}
    return current();
   };
   return current;
  }
+ function captureManualSession(){
+  // Collection may outlast a heartbeat, but it must start in an allowed epoch.
+  if(!manual())return null;
+  const ticket=epoch,elevated=helperActive();
+  const valid=()=>ticket===epoch&&elevated===helperActive()&&!nativeGame&&!liveCurrent()&&!hasLive();
+  async function confirmActivation(){
+   if(!valid())return null;
+   let client;
+   try{client=await readStatus();}catch{}
+   if(!valid())return null;
+   const absent=!elevated&&!nativeClient&&initialOffline&&offlineAbsentIdle(client);
+   if(!absent&&!idleClientPhase(client)){revoke();return null;}
+   observe(client,ticket);
+   return valid()&&manual()?capture(manual,{kind:'manual'}):null;
+  }
+  return {valid,confirmActivation};
+ }
  async function recheckManual(){
-  if(manual()||eventsConnected()||nativeGame||liveCurrent()||hasLive())return;
+  // A quiet event stream can outlive its last heartbeat. A revoked stream
+  // must supply a new observation before another session can begin.
+  if(manual()||(!previouslyAllowed&&eventsConnected())||nativeGame||liveCurrent()||hasLive())return;
   const ticket=epoch,elevated=helperActive();
   let client;
   try{client=await readStatus();}catch{return;}
@@ -199,5 +264,5 @@ export function createFeedObservation({clock:timeSource,hasLive=()=>false,helper
   if(idleClientPhase(client)||!elevated&&!nativeClient&&offlineAbsentIdle(client))observe(client,ticket);
   return signed();
  }
- return {epoch:()=>epoch,observe,revoke,native,live,liveCurrent,capture,signed,manual,recheckManual,recheckSigned};
+ return {epoch:()=>epoch,observe,revoke,native,live,liveCurrent,capture,captureManualSession,signed,manual,recheckManual,recheckSigned};
 }

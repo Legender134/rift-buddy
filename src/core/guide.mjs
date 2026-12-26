@@ -72,19 +72,21 @@ export function validateGuideSelection(value){
  if(value.conditions!==undefined&&(!Array.isArray(value.conditions)||value.conditions.length>5||!value.conditions.every(c=>conditions.includes(c))))throw Error('局势选项格式不正确');
  if(value.augmentIds!==undefined&&(!Array.isArray(value.augmentIds)||value.augmentIds.length>5||!value.augmentIds.every(Number.isInteger)))throw Error('强化备选格式不正确');
  for(const [key,max] of [['compareIds',3],['ownedAugmentIds',HEX_OWNED_LIMIT]])if(value[key]!==undefined&&(!Array.isArray(value[key])||(key==='ownedAugmentIds'?new Set(value[key]).size:value[key].length)>max||!value[key].every(Number.isInteger)))throw Error('强化比较格式不正确');
+ const live=value.liveOfferIds;
+ if(live!==undefined&&(!Array.isArray(live)||live.length>4||new Set(live).size!==live.length||![...live].every(id=>Number.isSafeInteger(id)&&id>0)))throw Error('强化比较格式不正确');
  const focus={};for(const key of ['threatId','protectId'])if(value[key]){if(!hero(value[key]))throw Error('局势关注英雄格式不正确');if(value.mode==='rift')focus[key]=value[key];}
  if(value.matchupGameId!==undefined){if(value.mode!=='rift'||!focus.threatId||!/^\d{1,20}$/.test(String(value.matchupGameId))||Number(value.matchupGameId)<=0)throw Error('本局对手上下文格式不正确');focus.matchupGameId=String(value.matchupGameId);}
  if(value.combatFocus!==undefined&&!['lane','teamfight'].includes(value.combatFocus))throw Error('局势关注格式不正确');if(value.mode==='rift'&&value.combatFocus)focus.combatFocus=value.combatFocus;
- return {id:value.id,role:value.role,mode:value.mode,coreIndex:value.coreIndex||0,conditions:[...new Set(value.conditions||[])],...focus,...validateLoadoutSelection(value),augmentIds:value.mode==='hex'?[...new Set(value.augmentIds||[])]:[],...(value.mode==='hex'&&value.compareIds?.length?{compareIds:[...new Set(value.compareIds)]}:{}),...(value.mode==='hex'&&value.ownedAugmentIds?.length?{ownedAugmentIds:[...new Set(value.ownedAugmentIds)]}:{})};
+ return {id:value.id,role:value.role,mode:value.mode,coreIndex:value.coreIndex||0,conditions:[...new Set(value.conditions||[])],...focus,...validateLoadoutSelection(value),augmentIds:value.mode==='hex'?[...new Set(value.augmentIds||[])]:[],...(value.mode==='hex'&&live?.length?{liveOfferIds:[...live]}:{}),...(value.mode==='hex'&&value.compareIds?.length?{compareIds:[...new Set(value.compareIds)]}:{}),...(value.mode==='hex'&&value.ownedAugmentIds?.length?{ownedAugmentIds:[...new Set(value.ownedAugmentIds)]}:{})};
 }
 const sizeOf=b=>Number.isInteger(b?.width)&&b.width>=100&&b.width<=1000&&Number.isInteger(b?.height)&&b.height>=40&&b.height<=1200?{width:b.width,height:b.height}:{};
 const sizeField=b=>Object.keys(sizeOf(b?.size)).length?{size:sizeOf(b.size)}:{};
 export function guideProgressSnapshot(value){
  const s=value?.selection||{};
- return {completedItems:value?.completedItems||[],bottomQuestConfirmed:value?.bottomQuestConfirmed===true,jungleNotes:value?.jungleNotes||null,purchaseTarget:value?.purchaseTarget||null,purchaseTargetKind:value?.purchaseTargetKind||null,stage:value?.stage||null,duelPick:value?.duelPick||null,compareIds:s.compareIds||[],ownedAugmentIds:s.ownedAugmentIds||[],threatId:s.threatId||null,matchupGameId:s.matchupGameId||null,protectId:s.protectId||null,combatFocus:s.combatFocus||null};
+ return {completedItems:value?.completedItems||[],bottomQuestConfirmed:value?.bottomQuestConfirmed===true,jungleNotes:value?.jungleNotes||null,purchaseTarget:value?.purchaseTarget||null,purchaseTargetKind:value?.purchaseTargetKind||null,stage:value?.stage||null,duelPick:value?.duelPick||null,compareIds:s.compareIds||[],...(s.liveOfferIds?.length?{liveOfferIds:s.liveOfferIds}:{}),ownedAugmentIds:s.ownedAugmentIds||[],threatId:s.threatId||null,matchupGameId:s.matchupGameId||null,protectId:s.protectId||null,combatFocus:s.combatFocus||null};
 }
 export function hasGuideProgress(value){
- const p=guideProgressSnapshot(value);return !!(p.completedItems.length||p.bottomQuestConfirmed||validateJungleNotes(p.jungleNotes)||p.purchaseTarget||p.stage||validateDuelPick(p.duelPick)||p.compareIds.length||p.ownedAugmentIds.length||p.threatId||p.matchupGameId||p.protectId||p.combatFocus);
+ const p=guideProgressSnapshot(value);return !!(p.completedItems.length||p.bottomQuestConfirmed||validateJungleNotes(p.jungleNotes)||p.purchaseTarget||p.stage||validateDuelPick(p.duelPick)||p.compareIds.length||p.liveOfferIds?.length||p.ownedAugmentIds.length||p.threatId||p.matchupGameId||p.protectId||p.combatFocus);
 }
 export function validateGuideState(value){
  if(!value)return null;
@@ -106,6 +108,11 @@ export function guideIdentity(selection){
  return [s.id,s.role,s.mode].join(':');
 }
 export function selectGuide(previous,selection){
+ // The manual open-guide action passes the entire hand in compareIds.
+ // Split it only at this live entry point. Stored comparisons stay capped at three.
+ if(selection?.mode==='hex'&&selection.liveOfferIds===undefined&&Array.isArray(selection.compareIds)&&selection.compareIds.length===4){
+  selection={...selection,liveOfferIds:selection.compareIds,compareIds:selection.compareIds.slice(0,3)};
+ }
  const next=validateGuideSelection(selection);
  const same=previous&&guideIdentity(previous.selection)===guideIdentity(next);
  // Reusable preparations omit opponents. Keep an explicitly chosen opponent
@@ -117,7 +124,7 @@ export function selectGuide(previous,selection){
 // the user's selection and window preferences as a reusable reference.
 export function clearUnknownGuideProgress(value){
  const current=validateGuideState(value);if(!current)return null;
- const selection={...current.selection};for(const key of ['compareIds','ownedAugmentIds','threatId','matchupGameId','protectId','combatFocus'])delete selection[key];
+ const selection={...current.selection};for(const key of ['compareIds','liveOfferIds','ownedAugmentIds','threatId','matchupGameId','protectId','combatFocus'])delete selection[key];
  const guide={...current,selection,completedItems:[],bottomQuestConfirmed:false};
  for(const key of ['progressGameUnknown','progressGameId','jungleNotes','purchaseTarget','purchaseTargetKind','stage','duelPick'])delete guide[key];
  if(guide.match){guide.match={...guide.match};for(const key of ['gameId','gameTime','liveAt','entered'])delete guide.match[key];}
@@ -150,7 +157,7 @@ export function reconcileGuide(value,{phase,gameId,enemyIds,live,now=Date.now()}
  if(matchingLive){next.liveAt=live.at;if(Number.isFinite(live.gameTime))next.gameTime=live.gameTime;}
  const focusGame=current.selection.matchupGameId,firstEntry=!!(focusGame&&inGame&&!entered&&!changedGame&&id===before.gameId&&id===focusGame);
  const focusInvalid=!!(focusGame&&(id&&id!==focusGame||knownPhase&&['None','Lobby','Matchmaking','ReadyCheck'].includes(phase)||phase==='ChampSelect'&&Array.isArray(enemyIds)&&!enemyIds.includes(current.selection.threatId)));
- const guide={...current,match:next,...(reset?{completedItems:[],bottomQuestConfirmed:false,jungleNotes:undefined} :{}),...(newSession?{compact:true,clickThrough:true,purchaseTarget:undefined,purchaseTargetKind:undefined,stage:undefined,duelPick:undefined,selection:{...current.selection,compareIds:[],ownedAugmentIds:[],threatId:firstEntry?current.selection.threatId:undefined,matchupGameId:firstEntry?focusGame:undefined,protectId:undefined,combatFocus:undefined}}:{})};
+ const guide={...current,match:next,...(reset?{completedItems:[],bottomQuestConfirmed:false,jungleNotes:undefined} :{}),...(newSession?{compact:true,clickThrough:true,purchaseTarget:undefined,purchaseTargetKind:undefined,stage:undefined,duelPick:undefined,selection:{...current.selection,compareIds:[],liveOfferIds:[],ownedAugmentIds:[],threatId:firstEntry?current.selection.threatId:undefined,matchupGameId:firstEntry?focusGame:undefined,protectId:undefined,combatFocus:undefined}}:{})};
  if(focusInvalid){guide.selection={...guide.selection};delete guide.selection.threatId;delete guide.selection.matchupGameId;}
  return {guide,reset,changed:reset||focusInvalid||next.phase!==before.phase||next.gameId!==before.gameId||next.entered!==before.entered};
 }
@@ -175,21 +182,23 @@ export function createGuideModel(data,value,live=null,current=null){
  };
  const augments=augmentIds.map(augmentRecord).filter(Boolean);
  const ownedAugments=s.mode==='hex'?(s.ownedAugmentIds||[]).map(id=>augmentRecord(id)||{id,name:'未收录强化 #'+id,description:'当前资料未收录，请核对局内强化。',status:'missing'}):[];
- const hexChoices=hexReady?hexDecision({data,hero:s.id,options:s.compareIds,owned:s.ownedAugmentIds}):null;
- const authored=s.mode==='hex'&&(hexReady||hexReadable)?hexPlayerRoutes({data,hero:s.id,owned:s.ownedAugmentIds,options:s.compareIds}):[];
- const synergies=hexItemSynergies({data,hero:s.id,mode:s.mode,owned:s.ownedAugmentIds,options:s.compareIds,preparedItems:preparedRoute,inventory,inventoryKnown}).filter(route=>!authored.some(other=>other.augment.id===route.augment.id));
+ const options=s.liveOfferIds??s.compareIds??[];
+ const hexChoices=hexReady?hexDecision({data,hero:s.id,options,owned:s.ownedAugmentIds}):null;
+ const authored=s.mode==='hex'&&(hexReady||hexReadable)?hexPlayerRoutes({data,hero:s.id,owned:s.ownedAugmentIds,options}):[];
+ const synergies=hexItemSynergies({data,hero:s.id,mode:s.mode,owned:s.ownedAugmentIds,options,preparedItems:preparedRoute,inventory,inventoryKnown}).filter(route=>!authored.some(other=>other.augment.id===route.augment.id));
  const hexRoutes=[...authored,...synergies].sort((a,b)=>Number(b.state==='owned')-Number(a.state==='owned')||Number(b.state==='offered')-Number(a.state==='offered'));
- const paired=hexPairedMicroRoutes({data,hero:s.id,owned:s.ownedAugmentIds,options:s.compareIds,routes:hexRoutes,limit:30});
+ const paired=hexPairedMicroRoutes({data,hero:s.id,owned:s.ownedAugmentIds,options,routes:hexRoutes,limit:30});
  const remaining=paired.some(r=>r.kind==='item-synergy')&&paired.length<3?hexMicroFallback({data,hero:s.id,items:preparedRoute.filter(i=>!paired.some(r=>r.items.some(p=>String(p.id)===String(i.id)))),augments:ownedAugments.filter(a=>!paired.some(r=>r.augments.some(p=>p.id===a.id))).map(a=>({...a,owned:true}))}):[];
- const actualAugments=[...ownedAugments.map(a=>({...a,owned:true})),...(s.compareIds||[]).map(augmentRecord).filter(Boolean).map(a=>({...a,offered:true}))];
+ const actualAugments=[...ownedAugments.map(a=>({...a,owned:true})),...options.map(augmentRecord).filter(Boolean).map(a=>({...a,offered:true}))];
  const microRoutes=(paired.length?[...paired,...remaining].slice(0,30):hexReady?hexMicroFallback({data,hero:s.id,items:preparedRoute,augments:[...ownedAugments.map(a=>({...a,owned:true})),...augments]}):hexReadable?hexMicroFallback({data,hero:s.id,items:preparedRoute,augments:actualAugments,reference:build.reference,build}):[]).map(route=>({
   ...route,
   card:hexRouteCard(route,build),
   augments:route.augments.map(augment=>({...augment,rarity:data.augments.find(entry=>entry.id===augment.id)?.rarity}))
  }));
  const formalRole=current?.formalRole||(['top','jungle','mid','bottom','support'].includes(matched&&live?.position)?live.position:null);
- const bottomQuestEligible=live?.queueId!==480&&(!formalRole||formalRole==='bottom');
- const bottomQuestReason=!bottomQuestEligible?live?.queueId===480?'当前快速模式不提供普通峡谷下路任务额外装备位。':`本局客户端分路为${ROLES.find(r=>r.id===formalRole)?.name}，手动方案位置不会授予下路任务额外装备位。`:'先确认本局正式下路任务已完成，鞋子已移入任务位，再使用额外装备位。';
+ const swiftplay=matched&&live.queueId===480;
+ const bottomQuestEligible=!swiftplay&&(!formalRole||formalRole==='bottom');
+ const bottomQuestReason=!bottomQuestEligible?swiftplay?'当前快速模式不提供普通峡谷下路任务额外装备位。':`本局客户端分路为${ROLES.find(r=>r.id===formalRole)?.name}，手动方案位置不会授予下路任务额外装备位。`:'先确认本局正式下路任务已完成，鞋子已移入任务位，再使用额外装备位。';
  const bottomQuestConfirmed=guide.bottomQuestConfirmed===true&&!mismatch&&bottomQuestEligible;
  const situation=assessSituation({data,champion:champion.id,build,selection:s,live:matched?{...live,inventory}:null,enabled:guide.liveAdvice});
  // Current raw/source readiness does not renew the old situation rules.
@@ -304,7 +313,7 @@ export function createGuideModel(data,value,live=null,current=null){
   runes:build.runePage?.selectedPerkIds.map(id=>({id,name:runeNames.get(id)||SHARDS[id]}))||[],
   title:build.title,sourceOpponentName:s.sourceOpponent?(data.champions.find(c=>c.id===s.sourceOpponent)?.name||s.sourceOpponent):null,runeTitle:build.selectedRune?.name||null,combo:build.combo,comboConfirmed:current?.comboKnown===true&&!mismatch,selectionWarnings:build.selectionWarnings,tips:build.tips,adjustments:build.adjustments,source:build.source,sourceNote:build.sourceNote,configurationNote:build.configurationNote,configurationSources:build.configurationSources,sourceUrl:build.reference?.sourceUrl||null,fetchedAt:build.reference?.fetchedAt||null,
   buildOrigin:{label:build.reference?'OP.GG':build.sharedEquipment?'队友出装':build.source==='资料待更新'?build.source:'人工参考',patch:build.displayRulesPatch==='来源版本未单独记录'?null:build.displayRulesPatch||build.rulesPatch,stale:build.referenceStale||build.stale},
-  rulesDate:build.rulesDate,stale:build.stale,status:dataStatus(data,build),stage:guide.stage||'auto',stageHint:comboStage(build.combo,liveModel,guide.stage||'auto'),support:build.support,augments,ownedAugments,hexMicroRoutes:microRoutes,hexMicroPending:!hexReady?HEX_DATA_PENDING:'该英雄的配套路线尚待核对；可在主界面查看单项强化与装备来源。',hexRoutes,augmentKind:s.augmentIds.length?'我的强化备选':'英雄强化参考',hexDecision:hexChoices?{reroll:hexChoices.reroll,set:hexChoices.set}:null,comparison:hexChoices?.rows||(s.mode==='hex'&&!hexReady?[]:compareAugments({champion,options:s.compareIds,owned:s.ownedAugmentIds,augments:data.augments,buildKey:build.key,patch:data.patch,mode:s.mode})),
+  rulesDate:build.rulesDate,stale:build.stale,status:dataStatus(data,build),stage:guide.stage||'auto',stageHint:comboStage(build.combo,liveModel,guide.stage||'auto'),support:build.support,augments,ownedAugments,hexMicroRoutes:microRoutes,hexMicroPending:!hexReady?HEX_DATA_PENDING:'该英雄的配套路线尚待核对；可在主界面查看单项强化与装备来源。',hexRoutes,augmentKind:s.augmentIds.length?'我的强化备选':'英雄强化参考',hexDecision:hexChoices?{reroll:hexChoices.reroll,set:hexChoices.set}:null,comparison:hexChoices?.rows||(s.mode==='hex'&&!hexReady?[]:compareAugments({champion,options,owned:s.ownedAugmentIds,augments:data.augments,buildKey:build.key,patch:data.patch,mode:s.mode})),
   collapsed:guide.collapsed,clickThrough:guide.clickThrough,opacity:guide.opacity,imageOverrides:data.imageOverrides||{}};
 }
 export function currentPlayerSelection(session,champions,slots=[]){

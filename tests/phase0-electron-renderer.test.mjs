@@ -153,7 +153,7 @@ test('main saves the HUD position in both guide states and republishes changes t
       return {publishPresentation() { moves++; }, resetHudPlacement: recover => { resets++; return recover(); }};
     }
   });
-  vm.runInContext(section(mainProcessSource, 'let synchronizeSavedState=', 'app.setName(') +
+  vm.runInContext(section(mainProcessSource, 'let synchronizeSavedState=', 'const mainPeek=') +
     section(mainProcessSource, ' const guideFeatureSignature=', ' const {createPairStatisticsCache}') +
     section(mainProcessSource, ' const withHudOffset=', " guard('hex-scan',"), context);
 
@@ -289,7 +289,7 @@ test('cancel preselection supersedes stage requests awaiting status or the save 
       synchronizeSavedState() {}, observeRoomPreferences() {}, publishWindows() {},
       guard: (name, handler) => requests.set(name, handler)
     });
-    const save = section(mainProcessSource, 'function saveCurrentState(', "app.setName(");
+    const save = section(mainProcessSource, 'function saveCurrentState(', "const mainPeek=");
     const guards = section(mainProcessSource, " guard('stage-selection',", " guard('authorize-client',");
     vm.runInContext('let stagedSelectionParty, stagedSourceBinding;\n' + save + guards, context);
     const cancel = requests.get('cancel-preselection');
@@ -321,7 +321,7 @@ test('a rejected lobby change preserves the saved preselection and both of its b
     synchronizeSavedState() {}, observeRoomPreferences() {}, publishWindows() {},
     guard: (name, handler) => requests.set(name, handler),
   });
-  vm.runInContext(section(mainProcessSource, 'function saveCurrentState(', 'app.setName(') +
+  vm.runInContext(section(mainProcessSource, 'function saveCurrentState(', 'const mainPeek=') +
     section(mainProcessSource, " guard('stage-selection',", " guard('cancel-preselection',"), context);
   const stage = requests.get('stage-selection');
   await stage({role: 'bottom', champion: 'Ashe'}, {sender: firstWindow});
@@ -482,7 +482,7 @@ test('committed preference changes refresh the open postgame privacy view only o
     storage: {saveState: async () => {}}, observeRoomPreferences() {}, publishWindows() {},
     synchronizeSavedState: null, postgame: {refreshPrivacy: () => observed.push(context.state.preferences.ongoing.streamer)}
   });
-  const save = section(mainProcessSource, 'function saveCurrentState(', "app.setName(");
+  const save = section(mainProcessSource, 'function saveCurrentState(', "const mainPeek=");
   const synchronize = section(mainProcessSource, ' const guideFeatureSignature=', ' const {createPairStatisticsCache}');
   const saveCurrentState = vm.runInContext(save + synchronize + 'saveCurrentState', context);
   await saveCurrentState(state => { state.preferences.ongoing.streamer = true; return state; });
@@ -611,7 +611,6 @@ function wave2HexHarness(getPresentation, windowOptions, {realHudLayout = false,
     resize: ({width, height}) => image(width, height), toPNG: () => null, toBitmap: () => null
   });
   Object.assign(fixture.electron, {
-    nativeImage: {createFromPath: path => { fileReads.push(path); return image(); }},
     desktopCapturer: {getSources: async () => { captures++; await captureStarted();return [{display_id: 'display', thumbnail: image()}]; }}
   });
   const dependencies = {
@@ -646,6 +645,7 @@ function wave2HexHarness(getPresentation, windowOptions, {realHudLayout = false,
     .replace(' function destroy(){', ' globalThis.testOverlay = {showOverlay, refreshScanOwned, dropDependencies: () => { depsCache = null; }};\n function destroy(){');
   vm.runInNewContext(scannerCode, sandbox);
   const scanner = module.exports({
+    readDiagnosticImage: async path => { fileReads.push(path); return image(); },
     root: process.cwd(), getData: () => ({version: 'test', champions: [{id: 'Ashe', name: '寒冰射手'}, {id: 'Jinx', name: '暴走萝莉'}], augments: []}),
     getHero: () => 'Ashe', getOwned: () => owned, getRecordedId: () => recordedId, getGameBounds: () => fixture.area, getPresentation,
     getCaptureBounds: scannerOptions.getGameBounds || (() => fixture.area),
@@ -2278,7 +2278,11 @@ async function replayControllerFixture(){
 
 test('concurrent replays poll each game independently and discard superseded actions and status replies',async()=>{
   const {controller,tab,timers,actions,statuses}=await replayControllerFixture();
-  const first=controller.replay(1,'download'),second=controller.replay(2,'download'),newFirst=controller.replay(1,'download');
+  const first=controller.replay(1,'status'),second=controller.replay(2,'download');
+  assert.equal(await controller.replay(1,'status'),false);
+  const newFirst=controller.replay(1,'download');
+  assert.equal(await controller.replay(1,'download'),false);
+  assert.deepEqual(actions.map(a=>a.id),[1,2,1]);
   actions[1].resolve({state:'downloading'});await second;
   actions[2].resolve({state:'checking'});await newFirst;
   actions[0].resolve({state:'watch'});await first;

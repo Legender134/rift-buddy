@@ -63,7 +63,7 @@ function canonicalSummary(game){
 
 function completeRoster(game){
   if(!game.completeTeams||!Array.isArray(game.participants)||game.participants.length>30)return false;
-  const ids=game.participants.map(p=>p.id);
+  const ids=game.participants.map(p=>p?.id);
   if(ids.some(id=>!Number.isSafeInteger(id)||id<=0)||new Set(ids).size!==ids.length)return false;
   if(game.arena){
     const teams=new Map();
@@ -115,7 +115,9 @@ function canonicalTimeline(timeline,game){
   })),events:[]}));
   const events=Array.isArray(timeline.events)?timeline.events:[],eventCount=Number.isSafeInteger(timeline.eventCount)?timeline.eventCount:events.length;
   if(eventCount>15000)return null;
-   let objectiveTeams=true,eventTimes=Array.isArray(timeline.events)&&sourceFrames.every(frame=>frame.eventsKnown!==false),killIdentities=true,killPositions=true,soloObjectives=true;
+  let objectiveTeams=true,soloObjectives=true;
+  // A late gap cannot invalidate kills measured in the first four minutes.
+  let eventTimes=Array.isArray(timeline.events),invalidKill=Infinity,missingPosition=Infinity;
   for(const event of events){
     if(!['CHAMPION_KILL','ELITE_MONSTER_KILL'].includes(event.type))continue;
     if(!known(event.timestamp)||event.timestamp<0){eventTimes=false;continue;}
@@ -126,24 +128,31 @@ function canonicalTimeline(timeline,game){
     if(event.type==='ELITE_MONSTER_KILL'){
       if(!killerTeamId||explicit!==null&&killer&&explicit!==killer.teamId)objectiveTeams=false;
       if(!event.monster)objectiveTeams=false;
-       if(!Array.isArray(event.assists)||event.assistsKnown===false)soloObjectives=false;
+      if(!killer||!Array.isArray(event.assists)||event.assistsKnown===false||assists.length!==event.assists.length)soloObjectives=false;
     }else{
-       if(!roster.has(event.victimId)||event.killerId!==0&&!killer||!Array.isArray(event.assists)||event.assistsKnown===false||(event.assists||[]).some(id=>!roster.has(id)))killIdentities=false;
-      if((event.killerId===game.self.id||assists.includes(game.self.id))&&event.timestamp<=14*60000&&!normalized.position)killPositions=false;
+      if(!roster.has(event.victimId)||event.killerId!==0&&!killer||!Array.isArray(event.assists)||event.assistsKnown===false||assists.length!==event.assists.length)invalidKill=Math.min(invalidKill,event.timestamp);
+      if((event.killerId===game.self.id||assists.includes(game.self.id))&&!normalized.position)missingPosition=Math.min(missingPosition,event.timestamp);
     }
     const index=findFrameIndex(frames,event.timestamp);
     frames[index].events.push(normalized);
   }
-  const minuteFrames=sourceFrames.every((frame,index)=>Math.abs(frame.timestamp-index*60000)<=1500);
-  const coversEnd=known(game.duration)&&game.duration>0&&sourceFrames.at(-1).timestamp>=game.duration*1000-90000;
-  const sampled=sourceFrames.slice(1,15),selfFrame=frame=>(frame?.players||[]).find(p=>p.id===game.self.id);
-  const positions=sampled.length>0&&sampled.every(frame=>coordinate(selfFrame(frame)?.position));
+  const end=sourceFrames.at(-1).timestamp;
+  const aligned=index=>!!sourceFrames[index]&&Math.abs(sourceFrames[index].timestamp-index*60000)<=1500;
+  const selfFrame=frame=>frame?.players?.find(p=>p.id===game.self.id);
+  const firstCamp=aligned(1)&&!!coordinate(selfFrame(sourceFrames[1])?.position);
+  const minuteFrames=sourceFrames.length>=15&&sourceFrames.slice(0,15).every((_,index)=>aligned(index));
+  const positions=minuteFrames&&sourceFrames.slice(1,15).every(frame=>coordinate(selfFrame(frame)?.position));
   const at3=selfFrame(sourceFrames[3]),at4=selfFrame(sourceFrames[4]);
-  const earlyGank=minuteFrames&&known(at3?.cs)&&known(at3?.level)&&!!at4&&killPositions&&killIdentities&&eventTimes;
-  const earlyDeaths=eventTimes&&killIdentities&&sourceFrames.at(-1).timestamp>=Math.min(game.duration*1000,15*60000)-1500;
+  const coversEnd=known(game.duration)&&game.duration>0&&end>=game.duration*1000-90000;
+  const eventsKnown=sourceFrames.every(frame=>frame.eventsKnown!==false);
+  const killsThrough=ms=>end>=ms-1500&&eventTimes&&invalidKill>ms&&
+    sourceFrames.every((frame,i)=>frame.eventsKnown!==false||i>0&&sourceFrames[i-1].timestamp>=ms);
+  const earlyGank=aligned(3)&&aligned(4)&&known(at3?.cs)&&known(at3?.level)&&!!at4&&missingPosition>240000&&killsThrough(240000);
+  const earlyDeaths=killsThrough(Math.min(game.duration*1000,15*60000));
+  const killPositions=missingPosition>14*60000&&killsThrough(14*60000);
   return {details:{source:'sgp',gameId:game.id,data:{json:{frames}}},availability:{
-    frames:frames.length,events:eventCount,objectives:objectiveTeams&&eventTimes&&coversEnd,
-    soloObjectives,earlyDeaths,positions:!!positions&&minuteFrames,killPositions:killPositions&&killIdentities&&eventTimes&&coversEnd,
+    frames:frames.length,events:eventCount,objectives:objectiveTeams&&eventsKnown&&eventTimes&&coversEnd,
+    soloObjectives,earlyDeaths,positions,killPositions,firstCamp,
     earlyGank,minuteFrames,coversEnd,csSplit:false
   }};
 }
@@ -152,7 +161,9 @@ function metricDependencies(game){
   const p=game.self,team=game.participants.filter(q=>q.team===p.team),all=game.participants;
   const self=key=>known(p[key]),every=(list,key)=>list.every(q=>known(q[key]));
   const duration=known(game.duration)&&game.duration>0,kda=self('kills')&&self('deaths')&&self('assists');
-  const out={teamParticipantCount:true,win:true,kda,killParticipation:self('kills')&&self('assists')&&every(team,'kills'),damageGoldEfficiency:self('damage')&&self('gold'),killDamageEfficiency:self('kills')&&every(team,'kills')&&every(team,'damage'),healingRatioToTeamAverageDamageTaken:self('heal')&&every(team,'damageTaken'),championDamagePerMinute:self('damage')&&duration,csPerMinute:self('cs')&&duration};
+  // The engine intentionally returns 1 when either team total is zero.
+  const definedDamageRatio=p.damage>0||team.every(q=>q.damage===0)||team.every(q=>q.kills===0);
+  const out={teamParticipantCount:true,win:true,kda,killParticipation:self('kills')&&self('assists')&&every(team,'kills'),damageGoldEfficiency:self('damage')&&self('gold'),killDamageEfficiency:definedDamageRatio&&self('kills')&&every(team,'kills')&&every(team,'damage'),healingRatioToTeamAverageDamageTaken:self('heal')&&every(team,'damageTaken'),championDamagePerMinute:self('damage')&&duration,csPerMinute:self('cs')&&duration};
   for(const [prefix,key] of [['championDamage','damage'],['damageTaken','damageTaken'],['gold','gold'],['cs','cs'],['towerDamage','towerDamage'],['visionScore','vision'],['totalDamageShieldedOnTeammates','shield']]){
     out[`${prefix}RatioToTeamMax`]=every(team,key);
     out[`${prefix}RatioToExpectedContribution`]=every(team,key);
@@ -182,7 +193,7 @@ function aggregateAvailability(output,rows){
     else if(key==='avgPings')test=row=>PINGS.every(field=>known(row.game.self.pings?.[field]));
     else {const field=key.startsWith('avg')?key[3].toLowerCase()+key.slice(4):key;test=row=>row.metrics[field]===true;}
     summary[key]=samples(test);
-    if(!all(test))output.summary[key]=null;
+    if(!all(test)||key==='avgKillDamageEfficiency'&&!known(output.summary[key]))output.summary[key]=null;
   }
   for(const [key,fields] of Object.entries(SCORE_DEPS)){
     const test=row=>fields.every(field=>row.metrics[field]);score[key]=samples(test);
@@ -216,7 +227,7 @@ function gateTimeline(single,row){
     jungle.gankPositions=null;
   }
   if(!available.positions)jungle.minutePositions=null;
-  if(!available.minuteFrames)jungle.startCamp=null;
+  if(!available.firstCamp)jungle.startCamp=null;
   if(!available.earlyGank){jungle.level3GankDetected=null;jungle.level4GankDetected=null;jungle.level3KillPositions=null;jungle.level4KillPositions=null;}
 }
 
@@ -233,7 +244,7 @@ function gateJungle(output,rows){
     for(const key of Object.keys(output.earlyGank))if(key!=='byTeam')output.earlyGank[key]=null;
     for(const key of Object.keys(output.earlyGank.byTeam))if(!key.endsWith('Games'))output.earlyGank.byTeam[key]=null;
   }
-  if(!all(a=>a.minuteFrames))output.firstClearCamp=null;
+  if(!all(a=>a.firstCamp))output.firstClearCamp=null;
 }
 
 /** Original AggregatedAnalysis shape, with conservative nulls when any metric dependency is absent. */
@@ -252,6 +263,7 @@ export function analyzeAkariHistory(games,{timelines={}}={}){
   if(!rows.length)return null;
   rows.sort((a,b)=>(b.game.created??0)-(a.game.created??0)||b.game.id-a.game.id);
   const output=analyzeGames(rows.map(row=>({gameId:row.game.id,summary:row.summary,...(row.timeline?{details:row.timeline.details}:{})})),target);
+  for(const row of rows)if(!known(output.map[row.game.id].summary.killDamageEfficiency))row.metrics.killDamageEfficiency=false;
   const availability=aggregateAvailability(output,rows);
   // Run all upstream aggregates before mutating the cached single results.
   const byChampion=new Map();

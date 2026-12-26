@@ -246,7 +246,8 @@ export function combatWindow(attacker,defender,level,agg,defAgg,points=null,extr
  const asRate=Math.max(0.1,Math.min(10,Number(agg?.atkSpeed)||statAtLevel(attacker.stats,level).atkSpeed));
  if(!specific){
   const auto=agg.ad*(1+Math.max(0,Math.min(1,agg.crit||0))*((agg.critDamage||1.75)-1));
-  for(let t=1/asRate;t<=seconds;t+=1/asRate)events.push({at:t,kind:'autos',onHit:true,parts:[{type:'physical',amount:auto}]});
+  const count=Math.floor(seconds*asRate+1e-9);
+  for(let n=1;n<=count;n++)events.push({at:n/asRate,kind:'autos',onHit:true,parts:[{type:'physical',amount:auto}]});
  }
  if(!specific&&reviewed){
   const base=statAtLevel(attacker.stats,level),bases={ad:base.ad,armor:base.armor,mr:base.mr};

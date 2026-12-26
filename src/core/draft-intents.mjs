@@ -36,9 +36,16 @@ export function clientRecommendationDraft(slots,session,champions,{includePresel
   const role=localRole(player)||assigned(player);
   return canHover(player,role);
  });
- const picked=candidates.filter(player=>confirmed(player)||candidates.filter(other=>visible(other)===visible(player)).length===1);
+ // A completed action can duplicate a traded pick. Prefer the cell already holding it on the board.
+ const confirmedByHero=new Map();
+ for(const player of candidates)if(confirmed(player)){
+  const id=hero(player);
+  if(!confirmedByHero.has(id)||slots.some(slot=>slot.champion===id&&slot.clientCellId===player.cellId))confirmedByHero.set(id,player);
+ }
+ const picked=candidates.filter(player=>confirmed(player)?confirmedByHero.get(hero(player))===player:
+  candidates.filter(other=>visible(other)===visible(player)).length===1);
  const placements=new Map();
- const unplaced=[],active=new Set(picked.filter(confirmed));
+ const unplaced=[],active=new Set(confirmedByHero.values());
  const candidateSlot=(player,slot)=>slot&&!placements.has(slot.role)&&(!Number.isInteger(slot.clientCellId)||slot.clientCellId===player.cellId)&&
   (!own(player)||!draftRoleOwnedByOther(slots,session,slot.role,player.cellId))&&(confirmed(player)||canHover(player,slot.role));
  for(const player of [...picked].sort((a,b)=>Number(confirmed(b))-Number(confirmed(a))||Number(slots.some(slot=>slot.clientCellId===b.cellId))-Number(slots.some(slot=>slot.clientCellId===a.cellId)))){

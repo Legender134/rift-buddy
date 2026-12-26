@@ -1,6 +1,6 @@
 import snapshot from './hex-statistics-16.22.json' with {type:'json'};
 import {isReadableHexData} from './hex-data-current.mjs';
-import {validHexAugmentStats} from './hex-pool-evidence.mjs';
+import {validHexAugmentStats,eligibleMayhemRow} from './hex-pool-evidence.mjs';
 
 const metadata={
  patch:snapshot.patch,source:snapshot.source,sourceUrl:snapshot.sourceUrl,licenseUrl:snapshot.licenseUrl,
@@ -16,7 +16,7 @@ function liveMayhemHeroStats(data){
  for(const hero of data.champions){
   const stats=validHexAugmentStats(data.hexBuilds[hero.id]?.augmentStats,hero.id,data.patch);
   if(!stats)continue;
-  const active=stats.rows.filter(r=>r.games>0&&typeof r.baselineWinRate==='number');
+  const active=stats.rows.filter(eligibleMayhemRow);
   if(!active.length)continue;
   const weightSum=active.reduce((sum,r)=>sum+r.games,0);
   if(!weightSum)continue;

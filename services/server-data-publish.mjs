@@ -1,3 +1,4 @@
+import {requiredDataInterrupted} from './server-data-fetch.mjs';
 import fs from 'node:fs/promises';
 import {renameSync,unlinkSync} from 'node:fs';
 import path from 'node:path';
@@ -157,7 +158,7 @@ export async function publishServerData({root,publicRoot,keyFile,keyId='data-202
  const candidate=await loadServerData(root);if(!candidate)throw Error('没有可发布的资料');
  const status=JSON.parse(await fs.readFile(path.join(root,'status.json'),'utf8'));
  const full=status.state==='ok',partial=generations&&status.state==='partial'&&status.publishableV3===true;
- if((!full&&!partial)||status.limited||status.generationError||status.release!==candidate.pointer.release||Object.keys(status.network?.blocked||{}).length||status.interruption||Object.values(status.datasets||{}).some(dataset=>dataset.interruption)||status.datasets?.game&&status.datasets.game.state!=='ok')throw Error('本轮采集未完整完成，保留已发布资料');
+ if((!full&&!partial)||status.limited||status.generationError||status.release!==candidate.pointer.release||requiredDataInterrupted(status)||status.datasets?.game&&status.datasets.game.state!=='ok')throw Error('本轮采集未完整完成，保留已发布资料');
  const privateKey=await readServerDataSigningKey(keyFile,expectedPublicKey);
  const keys={[keyId]:createPublicKey(privateKey).export({type:'spki',format:'pem'})};
  const legacy=full?await prepareLegacy(candidate,status,root,publicRoot,privateKey,keyId,keys,clock):null;

@@ -348,12 +348,12 @@ test('Hex capture bounds fullscreen thumbnails and crops windowed games against 
  const electron={
   screen:{getDisplayMatching:()=>display,getPrimaryDisplay:()=>display},
   desktopCapturer:{getSources:async input=>{request=input;return [{display_id:'other'},{display_id:'8',thumbnail:full}];}},
-  nativeImage:{createFromPath:path=>{assert.equal(path,'selected.png');return selected;}},
   ipcMain:{handle(){},removeHandler(){}}
  };
  const context={module,require:name=>name==='electron'?electron:{},clearTimeout,clearInterval};
  vm.runInNewContext(source.replace(' async function recognizeFallbackIconSlots',' globalThis.capture=captureGameImage;\n async function recognizeFallbackIconSlots'),context);
- const scanner=module.exports({getGameBounds:()=>game,getCaptureBounds:()=>game,isQuitting:()=>false});
+ const scanner=module.exports({getGameBounds:()=>game,getCaptureBounds:()=>game,isQuitting:()=>false,
+  readDiagnosticImage:async path=>{assert.equal(path,'selected.png');return selected;}});
  try{
   for(const [width,height,scaleFactor,window,expectedSize,shownSize,expectedCrop] of [
    [3840,2160,1,[0,0,3840,2160],[1920,1080],[1920,1080],[0,0,1920,1080]],
@@ -458,7 +458,7 @@ test('Hex micro pointer polling sleeps when inactive or folded and deduplicates 
  const f=await microPerfFixture();
  try{
   assert.equal(f.rate(),0);assert.equal(f.tick(25),0);
-  f.micro.show();const [win]=f.windows;assert.equal(f.rate(),25);
+  f.micro.show();const [win]=f.windows;assert.equal(f.rate(),0,'no polling until the window is ready and visible');
   const point=()=>({x:win.bounds.x+8,y:win.bounds.y+8});
   f.setCursor(point());f.tick();assert.deepEqual(win.pointer,[]);assert.deepEqual(win.ignore,[true]);
   win.emit('ready-to-show');assert.equal(f.rate(),25);
@@ -492,7 +492,7 @@ test('Hex micro pointer polling sleeps when inactive or folded and deduplicates 
  assert.equal(f.rate(),0);
 });
 
-test('Hex economy resumes pointer polling when live data arrives before a silent showInactive',async()=>{
+test('Hex economy restores visibility and polling on data recovery even when showInactive emits no event',async()=>{
  const f=await microPerfFixture();
  try{
   f.micro.show();const [win]=f.windows;
@@ -503,12 +503,13 @@ test('Hex economy resumes pointer polling when live data arrives before a silent
   assert.equal(f.rate(),0);
   assert.equal(f.tick(),0);
 
-  win.showInactive=()=>{win.visible=true;};
+  let shows=0;
+  win.showInactive=()=>{shows++;win.visible=true;};
   f.micro.publish();
-  assert.equal(win.isVisible(),false);
-  assert.equal(f.rate(),25);
-  win.showInactive();
   assert.equal(win.isVisible(),true);
+  assert.equal(f.rate(),25);
+  f.micro.publish();
+  assert.equal(shows,1);
   f.tick();assert.deepEqual(win.pointer,[null]);
   f.setCursor({x:win.bounds.x+8,y:win.bounds.y+28});
   f.tick();

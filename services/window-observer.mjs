@@ -66,15 +66,35 @@ export function startWindowObserver({executable,onSnapshot,onError=()=>{},spawnC
   }
   child=worker;
   let buffer='',discardLine=false,failed=false,watchdog,heartbeatAt=startedAt;
-  const fail=(message,{exited=false}={})=>{
+  // A signal being accepted isn't proof of exit. Keep exactly one bounded-backoff
+  // timer until exit/close (or the ChildProcess status) confirms termination.
+  let terminationDelay=INITIAL_RETRY_MS;
+  const finish=()=>{
    if(child!==worker)return;
    cancelWatchdog();
-   if(!failed&&!stopped){
-    failed=true;
-    try{onError(message);}catch{}
-    if(!exited&&worker.pid!==undefined)worker.kill();
-   }
-   if(exited||worker.pid===undefined){child=null;scheduleRestart();}
+   child=null;
+   scheduleRestart();
+  };
+  const terminate=()=>{
+   if(child!==worker||stopped)return;
+   if(worker.exitCode!=null||worker.signalCode!=null)return finish();
+   let sent=false;
+   try{sent=worker.kill();}catch{}
+   if(child!==worker||stopped)return;
+   if(!sent)try{worker.stdin?.end();}catch{}
+   if(child!==worker||stopped)return;
+   watchdog=timers.setTimeout(terminate,terminationDelay);
+   watchdog.unref?.();
+   terminationDelay=Math.min(MAX_RETRY_MS,terminationDelay*2);
+  };
+  const fail=(message,{exited=false}={})=>{
+   if(child!==worker)return;
+   if(failed||stopped){if(exited)finish();return;}
+   failed=true;
+   cancelWatchdog();
+   try{onError(message);}catch{}
+   if(exited||worker.pid===undefined)finish();
+   else terminate();
   };
   const expire=()=>fail('窗口定位超过 5 秒未响应，可手动移动助手');
   cancelWatchdog=()=>timers.clearTimeout(watchdog);
@@ -85,6 +105,7 @@ export function startWindowObserver({executable,onSnapshot,onError=()=>{},spawnC
   };
   armWatchdog();
   worker.stdin?.on?.('error',()=>{});
+  worker.stdout.on('error',()=>fail('窗口定位暂不可用，可手动移动助手'));
   worker.stdout.setEncoding('utf8');
   worker.stdout.on('data',chunk=>{
    if(stopped||failed||child!==worker)return;
@@ -121,8 +142,11 @@ export function startWindowObserver({executable,onSnapshot,onError=()=>{},spawnC
   cancelWatchdog();
   const worker=child;
   if(!worker)return;
-  worker.stdin?.end();
-  const timer=timers.setTimeout(()=>{if(worker.exitCode===null&&worker.signalCode===null)worker.kill();},2000);
+  try{worker.stdin?.end();}catch{}
+  const timer=timers.setTimeout(()=>{
+   if(child!==worker||worker.exitCode!=null||worker.signalCode!=null)return;
+   try{if(!worker.kill())worker.unref?.();}catch{worker.unref?.();}
+  },2000);
   timer.unref?.();
   worker.once('close',()=>timers.clearTimeout(timer));
  }};

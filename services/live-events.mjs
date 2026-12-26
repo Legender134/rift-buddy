@@ -1,3 +1,14 @@
+// The event log is supplemental. Bound even transports that ignore cancellation.
+export function readOptionalEvents(request){
+ const controller=new AbortController();
+ let timer;
+ const expired=new Promise(resolve=>{
+  timer=setTimeout(()=>{controller.abort();resolve(null);},450);
+ });
+ const result=Promise.resolve().then(()=>request('/liveclientdata/eventdata',{signal:controller.signal})).catch(()=>null);
+ return Promise.race([result,expired]).finally(()=>clearTimeout(timer));
+}
+
 // Names are used only to resolve a public event's team and are never retained.
 const kinds=new Set(['GameStart','DragonKill','BaronKill','HeraldKill','HordeKill','TurretKilled','AtakhanKill']);
 const dragons=new Set(['Air','Earth','Fire','Water','Hextech','Chemtech','Elder']);

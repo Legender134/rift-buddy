@@ -19,10 +19,24 @@ export function matchResult(end,s){
  return s.win===true?'win':s.win===false?'loss':'unknown';
 }
 const METRICS={damage:'totalDamageDealtToChampions',physicalDamage:'physicalDamageDealtToChampions',magicDamage:'magicDamageDealtToChampions',trueDamage:'trueDamageDealtToChampions',damageTaken:'totalDamageTaken',physicalTaken:'physicalDamageTaken',magicTaken:'magicDamageTaken',trueTaken:'trueDamageTaken',gold:'goldEarned',goldSpent:'goldSpent',heal:'totalHeal',vision:'visionScore',towerDamage:'damageDealtToTurrets',cc:'timeCCingOthers',shield:'totalDamageShieldedOnTeammates',allyHeal:'totalHealsOnTeammates',soloKills:'soloKills',doubleKills:'doubleKills',tripleKills:'tripleKills',quadraKills:'quadraKills',pentaKills:'pentaKills',wardsPlaced:'wardsPlaced',wardsKilled:'wardsKilled',controlWards:'visionWardsBoughtInGame',timeDead:'totalTimeSpentDead'};
+const record=value=>value!==null&&typeof value==='object'&&!Array.isArray(value);
+function records(rows){
+ if(!Array.isArray(rows))return false;
+ for(const row of rows)if(!record(row))return false;
+ return true;
+}
 export function normalizeMatch(raw,source='lcu',puuid=''){
  const d=source==='sgp'?raw?.json:raw;if(!d||!Number.isSafeInteger(d.gameId)||d.gameId<=0)return null;
- const arena=d.gameMode==='CHERRY',identities=Array.isArray(d.participantIdentities)?d.participantIdentities:[];
- const participants=(Array.isArray(d.participants)?d.participants:[]).slice(0,30).map(p=>{
+ // Akari reads the corresponding source index after normalization. Reject
+ // malformed games as a unit so fields cannot shift onto another player.
+ // An empty participant list is a summary stub awaiting a detail fetch.
+ if(!records(d.participants)||d.participants.length>30)return null;
+ if(source!=='sgp'&&d.participants.some(p=>p.stats!==undefined&&!record(p.stats)))return null;
+ const identities=d.participantIdentities??[],teamRows=d.teams??[];
+ if(!records(identities)||identities.some(i=>i.player!==undefined&&!record(i.player)))return null;
+ if(!records(teamRows)||teamRows.some(t=>t.bans!==undefined&&!records(t.bans)))return null;
+ const arena=d.gameMode==='CHERRY';
+ const participants=d.participants.map(p=>{
   const s=source==='sgp'?p:p.stats||{},identity=source==='sgp'?p:identities.find(i=>i.participantId===p.participantId)?.player||{};
   const name=text(identity.riotIdGameName||identity.gameName||identity.summonerName),tag=text(identity.riotIdTagline||identity.tagLine),id=validPuuid(identity.puuid)?identity.puuid:'';
   const styles=source==='sgp'?[0,1].map(index=>{
@@ -39,7 +53,7 @@ export function normalizeMatch(raw,source='lcu',puuid=''){
  const arenaSize=d.queueId===1750?3:2;
  const completeTeams=arena?arenaTeams>=2&&participants.length===arenaTeams*arenaSize&&participants.every(p=>p.placement>0&&!p.team.endsWith('unknown')&&participants.filter(q=>q.team===p.team).length===arenaSize):participants.length===10&&[100,200].every(id=>participants.filter(p=>p.teamId===id).length===5);
  for(const p of participants){if(arena&&arenaTeams>1&&p.placement>0&&!['abort','remake'].includes(p.result))p.result=p.placement<=Math.floor(arenaTeams/2)?'win':'loss';const team=participants.filter(t=>t.team===p.team);p.kda=p.kills!==null&&p.assists!==null&&p.deaths!==null?(p.kills+p.assists)/Math.max(1,p.deaths):null;p.kp=completeTeams?ratio(p.kills===null||p.assists===null?null:p.kills+p.assists,sum(team.map(t=>t.kills))):null;p.damageShare=completeTeams?ratio(p.damage,sum(team.map(t=>t.damage))):null;p.csPerMinute=ratio(p.cs,number(d.gameDuration)===null?null:d.gameDuration/60);p.damagePerMinute=ratio(p.damage,number(d.gameDuration)===null?null:d.gameDuration/60);}
- const teams=[...new Set(participants.map(p=>p.team))].map(key=>{const members=participants.filter(p=>p.team===key),info=(d.teams||[]).find(t=>`TEAM-${t.teamId}`===key);return {key,result:members[0]?.result||'unknown',placement:members[0]?.placement??null,kills:sum(members.map(p=>p.kills)),gold:sum(members.map(p=>p.gold)),damage:sum(members.map(p=>p.damage)),bans:(info?.bans||[]).slice(0,10).map(b=>number(b.championId)).filter(Boolean),objectives:source==='sgp'?Object.fromEntries(['baron','dragon','tower','inhibitor','riftHerald','horde','atakhan'].map(k=>[k,number(info?.objectives?.[k]?.kills)])):Object.fromEntries(['baron','dragon','tower','inhibitor','riftHerald','horde'].map(k=>[k,number(info?.[k+'Kills'])]))};});
+ const teams=[...new Set(participants.map(p=>p.team))].map(key=>{const members=participants.filter(p=>p.team===key),info=teamRows.find(t=>`TEAM-${t.teamId}`===key);return {key,result:members[0]?.result||'unknown',placement:members[0]?.placement??null,kills:sum(members.map(p=>p.kills)),gold:sum(members.map(p=>p.gold)),damage:sum(members.map(p=>p.damage)),bans:(info?.bans||[]).slice(0,10).map(b=>number(b.championId)).filter(Boolean),objectives:source==='sgp'?Object.fromEntries(['baron','dragon','tower','inhibitor','riftHerald','horde','atakhan'].map(k=>[k,number(info?.objectives?.[k]?.kills)])):Object.fromEntries(['baron','dragon','tower','inhibitor','riftHerald','horde'].map(k=>[k,number(info?.[k+'Kills'])]))};});
  return {id:d.gameId,source,created:number(d.gameCreation),duration:number(d.gameDuration),version:text(d.gameVersion),gameType:text(d.gameType),queue:number(d.queueId),mode:text(d.gameMode),map:number(d.mapId),arena,completeTeams,pve:PVE.has(d.queueId)||!!d.gameType&&d.gameType!=='MATCHED_GAME',participants,teams,self:participants.find(p=>p.puuid&&p.puuid===puuid)||null};
 }
 const EVENT_FIELDS=['timestamp','participantId','creatorId','killerId','victimId','itemId','beforeId','afterId','skillSlot','teamId','killerTeamId','level','bounty','shutdownBounty','multiKillLength'];

@@ -1,7 +1,7 @@
 const path=require('node:path');const {pathToFileURL}=require('node:url');
 const {skillWidgetPlacement,skillWidgetOffset,guideWindowLimits}=require('../src/core/guide-placement.mjs');
 module.exports=function createSkillWindow({root,getState,setState,getPayload,getPresentation=()=>getPayload()?.presentation,getArea,getGameBounds,getScale,isQuitting,onChange,diagnostic,isActive=()=>getState()?.selection?.mode!=='hex',idleReleaseMs=45000}){
- const {BrowserWindow,ipcMain}=require('electron');let win=null,moving=false,timer,releaseTimer=null,last='',requested=false,placed=null;
+ const {BrowserWindow,ipcMain}=require('electron');let flushing=false,win=null,moving=false,timer,releaseTimer=null,last='',requested=false,placed=null;
  let shape=null;
  const cancelRelease=()=>{clearTimeout(releaseTimer);releaseTimer=null;};
  function scheduleRelease(){
@@ -52,7 +52,7 @@ module.exports=function createSkillWindow({root,getState,setState,getPayload,get
   win.once('ready-to-show',()=>{if(win!==created||created.isDestroyed())return;if(requested&&isActive())created.showInactive();publish();});
   win.on('blur',()=>{if(win===created&&!created.isDestroyed()&&created.isFocusable())created.setFocusable(false);});
   win.on('resize',()=>{if(!moving&&win===created&&!created.isDestroyed())applyShape(created.getBounds(),guideWindowLimits('skill',getArea(),getScale()).minHeight);});
-  win.on('move',()=>{if(moving||resize.active())return;clearTimeout(timer);timer=setTimeout(remember,350);});
+  win.on('move',()=>{if(moving||resize.active()||flushing)return;clearTimeout(timer);timer=setTimeout(remember,350);});
   win.on('close',event=>{if(!isQuitting()){event.preventDefault();close().catch(error=>diagnostic('skill close failed '+error.message));}});
   win.on('closed',()=>{if(win!==created)return;cancelRelease();peek.destroy();resize.cancel();clearTimeout(timer);timer=null;win=null;placed=null;shape=null;last='';});win.loadFile(path.join(root,'src/skill.html'));
  }
@@ -65,5 +65,5 @@ module.exports=function createSkillWindow({root,getState,setState,getPayload,get
  }
  function guard(name,handler){ipcMain.handle(name,(event,...args)=>{if(!win||event.sender!==win.webContents||event.senderFrame!==win.webContents.mainFrame)throw Error('不允许此操作');return handler(...args);});}
  guard('skill-bootstrap',getPayload);guard('skill-control',async(action,value)=>{if(!isActive())throw Error('当前模式不使用此窗口');if(action==='fold'){resize.cancel();peek.fold();return true;}if(['resize-start','resize','resize-end','resize-key'].includes(action))return resize.control(action,value);if(action==='hide'){await close();return true;}if(action==='details')throw Error('详情窗口已移除');throw Error('不支持此操作');});
- return {show,activate,hide,fit,reset:()=>{peek.unfold();resize.cancel();clearTimeout(timer);timer=null;fit();},publish,visible,destroy:()=>{cancelRelease();peek.destroy();resize.cancel();clearTimeout(timer);if(win&&!win.isDestroyed())win.destroy();win=null;placed=null;shape=null;last='';for(const name of ['skill-bootstrap','skill-control'])ipcMain.removeHandler?.(name);},info:()=>win&&!win.isDestroyed()?{bounds:win.getBounds(),visible:win.isVisible(),enabled:getState()?.skillWidget?.enabled!==false}:null};
+ return {show,activate,hide,fit,flushPendingPlacement:()=>{flushing=true;return timer||resize.active()?remember():undefined;},reset:()=>{peek.unfold();resize.cancel();clearTimeout(timer);timer=null;fit();},publish,visible,destroy:()=>{cancelRelease();peek.destroy();resize.cancel();clearTimeout(timer);if(win&&!win.isDestroyed())win.destroy();win=null;placed=null;shape=null;last='';for(const name of ['skill-bootstrap','skill-control'])ipcMain.removeHandler?.(name);},info:()=>win&&!win.isDestroyed()?{bounds:win.getBounds(),visible:win.isVisible(),enabled:getState()?.skillWidget?.enabled!==false}:null};
 };

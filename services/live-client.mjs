@@ -2,7 +2,7 @@ import https from 'node:https';
 import {types} from 'node:util';
 import {identifyMode} from '../src/core/game-mode.mjs';
 import {championAttackType} from '../src/core/combat-models.mjs';
-import {sanitizePublicEvents} from './live-events.mjs';
+import {sanitizePublicEvents,readOptionalEvents} from './live-events.mjs';
 const routes=new Set(['/liveclientdata/activeplayer','/liveclientdata/playerlist','/liveclientdata/gamestats','/liveclientdata/eventdata']);
 // The HTTPS agent unreferences free sockets and references them again on reuse.
 const liveAgent=new https.Agent({keepAlive:true,maxSockets:4,maxFreeSockets:4,keepAliveMsecs:15000,scheduling:'lifo'});
@@ -11,10 +11,10 @@ const liveInFlight=new WeakMap();
 const gameContextFields=['gameId','queueId','mapId','mapNumber','gameMode','modeConflict'];
 const POSITIONS={TOP:'top',JUNGLE:'jungle',MIDDLE:'mid',BOTTOM:'bottom',UTILITY:'support'};
 const RAW_CHAMPION_PREFIX='game_character_displayname_';
-export function liveRequest(route){
+export function liveRequest(route,{signal}={}){
  if(!routes.has(route))throw Error('不支持此局内读取');
  return new Promise((resolve,reject)=>{
-  const request=https.get({hostname:'127.0.0.1',port:2999,path:route,agent:liveAgent,rejectUnauthorized:false,timeout:1800,headers:{Accept:'application/json'}},response=>{
+  const request=https.get({hostname:'127.0.0.1',port:2999,path:route,agent:liveAgent,signal,rejectUnauthorized:false,timeout:1800,headers:{Accept:'application/json'}},response=>{
    const chunks=[];let size=0;response.on('error',()=>reject(Error('局内读取已中断')));response.on('data',chunk=>{size+=chunk.length;if(size>1_000_000)request.destroy(new Error('局内数据过大'));else chunks.push(chunk);});
    response.on('end',()=>{if(response.statusCode!==200)return reject(Error('局内接口暂不可用'));const raw=Buffer.concat(chunks).toString('utf8');try{resolve(JSON.parse(raw));}catch{reject(Error('局内数据格式异常'));}});
   });request.on('timeout',()=>request.destroy(Error('局内读取超时')));request.on('error',()=>reject(Error('局内接口暂不可用')));
@@ -168,7 +168,14 @@ export function sanitizeLive(active,players,stats,champions,game={},events=null)
   enemies:enemiesFromPlayers(own,players,champions),allies:alliesFromPlayers(own,players,champions)};
 }
 async function readLiveSnapshot(champions,game,request){
- try{const [active,players,stats,events]=await Promise.all([...['/liveclientdata/activeplayer','/liveclientdata/playerlist','/liveclientdata/gamestats'].map(route=>request(route)),Promise.resolve().then(()=>request('/liveclientdata/eventdata')).catch(()=>null)]);return sanitizeLive(active,players,stats,champions,game,events);}
+ try{
+  const events=readOptionalEvents(request);
+  const [active,players,stats]=await Promise.all(['/liveclientdata/activeplayer','/liveclientdata/playerlist','/liveclientdata/gamestats'].map(route=>request(route)));
+  const at=Date.now();
+  const snapshot=sanitizeLive(active,players,stats,champions,game,await events);
+  if(snapshot.available)snapshot.at=at;
+  return snapshot;
+ }
  catch{return {available:false,reason:'尚未进入游戏，或国服局内接口不可用'};}
 }
 function captureGameContext(game){

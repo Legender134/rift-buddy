@@ -5,6 +5,9 @@ module.exports = function createPostgameWindow({root, onOpenHistory, onDismiss =
   const {BrowserWindow, ipcMain, screen} = electron;
   let win = null;
   let currentReport = null;
+  let generation = 0;
+  const owner = () => currentReport && {gameId:currentReport.gameId, generation};
+  const ownsReport = value => !!currentReport && value?.generation === generation && value.gameId === currentReport.gameId;
   let ready = false;
   let releaseTimer = null;
 
@@ -121,7 +124,7 @@ module.exports = function createPostgameWindow({root, onOpenHistory, onDismiss =
   function publish(report) {
     if (!win || win.isDestroyed()) return;
     try {
-      win.webContents.send('postgame-update', report === undefined ? reportForRenderer() : report);
+      win.webContents.send('postgame-update', report === undefined ? reportForRenderer() : report, owner());
     } catch {
       diagnostic('postgame update could not be sent');
     }
@@ -129,6 +132,7 @@ module.exports = function createPostgameWindow({root, onOpenHistory, onDismiss =
 
   function show(report) {
     cancelRelease();
+    generation++;
     currentReport = report;
     if (!win || win.isDestroyed()) {
       create();
@@ -171,12 +175,15 @@ module.exports = function createPostgameWindow({root, onOpenHistory, onDismiss =
     });
   }
 
-  guard('postgame-bootstrap', reportForRenderer);
-  guard('postgame-reset', () => {
-    currentReport = null;
+  guard('postgame-bootstrap', withOwner => withOwner ? {report:reportForRenderer(), owner:owner()} : reportForRenderer());
+  guard('postgame-reset', value => {
+    if (!currentReport) return true;
+    if (!ownsReport(value)) return false;
+    hide();
     return true;
   });
-  guard('postgame-close', () => {
+  guard('postgame-close', value => {
+    if (!ownsReport(value)) return false;
     if (currentReport) onDismiss(currentReport.gameId);
     hide();
     return true;

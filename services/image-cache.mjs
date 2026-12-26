@@ -53,6 +53,22 @@ async function mapConcurrent(values,limit,task){
  let cursor=0;const workers=Array.from({length:Math.min(limit,values.length)},async()=>{while(cursor<values.length)await task(values[cursor++]);});
  await Promise.all(workers);
 }
+const verifiedPngs=new Map();
+async function validPng(filename,minBytes){
+ const stat=await fs.stat(filename);
+ if(!stat.isFile()||stat.size<minBytes)return false;
+ const prior=verifiedPngs.get(filename);
+ if(prior?.size===stat.size&&prior.mtimeMs===stat.mtimeMs&&prior.ctimeMs===stat.ctimeMs)return true;
+ verifiedPngs.delete(filename);
+ const file=await fs.open(filename,'r');
+ try{
+  const signature=Buffer.alloc(pngSignature.length);
+  if((await file.read(signature,0,signature.length,0)).bytesRead!==signature.length||!signature.equals(pngSignature))return false;
+ }finally{await file.close();}
+ if(verifiedPngs.size>=8192)verifiedPngs.delete(verifiedPngs.keys().next().value);
+ verifiedPngs.set(filename,{size:stat.size,mtimeMs:stat.mtimeMs,ctimeMs:stat.ctimeMs});
+ return true;
+}
 async function validImageKeys(baseDir,{found,unreadableKinds},entries,allowed,minBytes=101){
  const valid=new Set();
  if(!found.size&&!unreadableKinds.size)return valid;
@@ -62,7 +78,7 @@ async function validImageKeys(baseDir,{found,unreadableKinds},entries,allowed,mi
   if(found.has(diskKey(key))||unreadableKinds.size&&unreadableKinds.has(key.slice(0,key.indexOf('/'))))keys.add(key);
  }
  await mapConcurrent([...keys],32,async key=>{
-  try{const stat=await fs.stat(path.join(baseDir,key+'.png'));if(stat.isFile()&&stat.size>=minBytes)valid.add(key);}catch{}
+  try{if(await validPng(path.resolve(baseDir,key+'.png'),minBytes))valid.add(key);}catch{}
  });
  return valid;
 }
@@ -102,7 +118,10 @@ export async function cacheMissingImages({root,bundleRoot,data,progress=()=>{},f
    const filename=path.join(root,`${key}.png`),temporary=`${filename}.${crypto.randomBytes(6).toString('hex')}.tmp`;
    try{
     const response=await fetchImage(url,{signal:AbortSignal.timeout(Math.max(1,Math.min(8000,deadline-Date.now())))});
-    if(!response.ok||Number(response.headers.get('content-length'))>2_000_000)throw Error('图片不可用');
+    if(!response.ok||Number(response.headers.get('content-length'))>2_000_000){
+     try{await response.body?.cancel();}catch{}
+     throw Error('图片不可用');
+    }
     const reader=response.body.getReader(),chunks=[];let size=0;
     while(true){const chunk=await reader.read();if(chunk.done)break;size+=chunk.value.byteLength;if(size>2_000_000){await reader.cancel();throw Error('图片过大');}chunks.push(chunk.value);}
     const bytes=Buffer.concat(chunks);

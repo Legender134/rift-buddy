@@ -3,12 +3,19 @@ import {compileHistoryFilter} from './core/match-history/filters.mjs';
 export function createHistoryController({request,onChange=()=>{},analyze=null,setTimer=setInterval,clearTimer=clearInterval}){
  const state={tabs:[],current:null,query:'',source:'auto',server:'',servers:[],error:'',searchResults:[],searching:false};let next=0,searchTicket=0,observedName='',observedSession='',observedConnected=false,autoSession='',reviewRequest=null;
  const current=()=>state.tabs.find(t=>t.id===state.current);
+ // The IPC operation outlives a polling timer or a temporary review card.
+ const dispatches=new WeakMap();
+ const replayKey=(tab,id,handle)=>JSON.stringify([tab.ticket,String(id),handle]);
+ function setReplayPending(detail,run){
+  detail.replayPending=!!run;
+  detail.replayChecking=run?.action==='status';
+ }
  const replayTimers=new Map(),priorReviewDetails=new WeakMap(),pageLoads=new WeakMap(),collections=new WeakMap();
  function cancelReplay(tab,key){
   const games=replayTimers.get(tab);if(!games)return;
   for(const [id,run] of games){
    if(key!==undefined&&id!==key)continue;
-   if(run.timer===null)run.detail.loading=false;
+   if(run.timer===null)setReplayPending(run.detail,null);
    else clearTimer(run.timer);
    games.delete(id);
   }
@@ -58,7 +65,8 @@ export function createHistoryController({request,onChange=()=>{},analyze=null,se
    const pendingPage=Promise.withResolvers();
    pageLoads.set(tab,pendingPage.promise);
    let page;
-   try{onChange();try{page=await request('page',tab.options);}catch(error){if(!alive(tab,ticket))return;if(tab.options.handle&&/账号|会话/.test(message(error))){cancelReplay(tab);tab.options={...tab.options,handle:undefined,start:0};tab.page=null;tab.profile=null;tab.details={};onChange();page=await request('page',tab.options);}else throw error;}if(!alive(tab,ticket))return;
+   const changed=()=>onChange({type:'loading',tabId:tab.id});
+   try{changed();try{page=await request('page',tab.options);}catch(error){if(!alive(tab,ticket))return;if(tab.options.handle&&/账号|会话/.test(message(error))){cancelReplay(tab);tab.options={...tab.options,handle:undefined,start:0};tab.page=null;tab.profile=null;tab.details={};changed();page=await request('page',tab.options);}else throw error;}if(!alive(tab,ticket))return;
    const accountChanged=page.session&&state.session&&page.session!==state.session;
    if(accountChanged){
     clearReview();resetAccountSearch();
@@ -68,8 +76,8 @@ export function createHistoryController({request,onChange=()=>{},analyze=null,se
    }
    if(page.session)state.session=page.session;
    const games=append&&!accountChanged?[...new Map([...(tab.page?.games||[]),...page.games].map(g=>[g.id,g])).values()]:page.games;
-    cancelReplay(tab);tab.page={...page,games};tab.options={...tab.options,handle:page.handle};tab.details={};tab.timelines={};recalculate(tab);state.servers=page.servers||state.servers;tab.loading=false;onChange(accountChanged?{type:'account-reset'}:undefined);
-  }catch(error){if(alive(tab,ticket)){tab.error=message(error);tab.loading=false;onChange();}return;}
+    cancelReplay(tab);tab.page={...page,games};tab.options={...tab.options,handle:page.handle};tab.details={};tab.timelines={};recalculate(tab);state.servers=page.servers||state.servers;tab.loading=false;if(accountChanged)onChange({type:'account-reset'});else changed();
+  }catch(error){if(alive(tab,ticket)){tab.error=message(error);tab.loading=false;changed();}return;}
   finally{
    if(pageLoads.get(tab)===pendingPage.promise)pageLoads.delete(tab);
    pendingPage.resolve();
@@ -94,7 +102,7 @@ export function createHistoryController({request,onChange=()=>{},analyze=null,se
   }
   const tab={id:++next,ticket:0,options:{source:state.source,server,...query},page:null,filter:{excludePve:true},details:{},profile:null,loading:false,error:''};state.tabs.push(tab);if(!background||state.current===null)selectTab(tab.id);if(state.tabs.length>10)close(state.tabs[0].id);await load(tab);return tab;}
  async function search(){clearReview();const query=state.query.trim();if(query.includes('#'))return open({query});if(looksLikePuuid(query))return open({puuid:query});const ticket=++searchTicket;state.searching=true;state.error='';state.searchResults=[];onChange();try{const result=await request('search',{query,server:state.server,source:state.source});if(ticket!==searchTicket)return;state.servers=result.servers||state.servers;state.searchResults=result.players;if(!result.players.length)state.error='没有找到匹配玩家，请输入完整游戏 ID';}catch(error){if(ticket===searchTicket)state.error=message(error);}finally{if(ticket===searchTicket){state.searching=false;onChange();}}}
- function close(id){const tab=state.tabs.find(t=>t.id===id);if(tab){if(tab===current())clearReview();discardCollection(tab);tab.ticket++;cancelReplay(tab);}state.tabs=state.tabs.filter(t=>t.id!==id);if(state.current===id)state.current=state.tabs.at(-1)?.id??null;onChange();}
+ function close(id){const tab=state.tabs.find(t=>t.id===id);if(tab){if(tab===current())clearReview();discardCollection(tab);tab.ticket++;cancelReplay(tab);}state.tabs=state.tabs.filter(t=>t.id!==id);if(state.current===id)state.current=state.tabs.at(-1)?.id??null;onChange({type:'tabs',closed:id});}
  function clearReview(closed=false){
   reviewRequest=null;
   const tab=current(),review=tab?.review;
@@ -102,7 +110,11 @@ export function createHistoryController({request,onChange=()=>{},analyze=null,se
   delete tab.review;
   const key=String(review.id),previous=priorReviewDetails.get(review);
   if(replayTimers.get(tab)?.get(key)?.detail===tab.details[key])cancelReplay(tab,key);
-  if(previous){if(closed)previous.open=false;tab.details[key]=previous;}
+  if(previous){
+   if(closed)previous.open=false;
+   setReplayPending(previous,dispatches.get(tab)?.get(replayKey(tab,key,tab.page?.handle)));
+   tab.details[key]=previous;
+  }
   else delete tab.details[key];
  }
  function beginReview(){const tab=current();return reviewRequest={tab,ticket:tab?.ticket};}
@@ -122,6 +134,7 @@ export function createHistoryController({request,onChange=()=>{},analyze=null,se
   priorReviewDetails.set(review,previous);
   const {flight,...cached}=previous||initialDetail(listed||game);
   tab.details[id]={...cached,loading:false};
+  setReplayPending(tab.details[id],dispatches.get(tab)?.get(replayKey(tab,id,review.handle)));
   return tab.review=review;
  }
  const ownsDetail=(tab,ticket,id,d,review)=>alive(tab,ticket)&&tab.details[id]===d&&(!review||reviewFor(tab,id)===review);
@@ -144,7 +157,7 @@ export function createHistoryController({request,onChange=()=>{},analyze=null,se
    }).catch(()=>{}).finally(()=>{prefetching=false;delete d.flight;finish();});
   }
   async function detail(id,section='summary'){
-   const tab=current();if(!tab?.page)return;let analysisChanged=false;const changed=()=>onChange({type:'detail',tabId:tab.id,id,...(analysisChanged?{analysisChanged:true}:{})});let d=tab.details[id];if(d&&section==='toggle'){d.open=!d.open;if(!d.open&&tab.review?.id===id)clearReview(true);changed();return;}
+   const tab=current();if(!tab?.page)return;reviewRequest=null;let analysisChanged=false;const changed=()=>onChange({type:'detail',tabId:tab.id,id,...(analysisChanged?{analysisChanged:true}:{})});let d=tab.details[id];if(d&&section==='toggle'){d.open=!d.open;if(!d.open&&tab.review?.id===id)clearReview(true);changed();return;}
    if(!d){d=initialDetail(tab.page.games.find(g=>g.id===id));tab.details[id]=d;}d.open=true;d.section=section==='toggle'?'summary':section;
    const needsTimeline=['timeline','events','builds','analysis'].includes(d.section);
    if(d.complete&&(!needsTimeline||d.timeline)&&!d.flight){d.loading=false;d.error='';changed();prefetchTimeline(tab,id,d);return;}
@@ -173,7 +186,7 @@ export function createHistoryController({request,onChange=()=>{},analyze=null,se
  function finishCollection(tab,run,accept){
   if(!alive(tab,run.ticket)||collections.get(tab)!==run)return;
   discardCollection(tab);
-  if(!accept){tab.collectionResult=run.previousSummary;onChange();return;}
+  if(!accept){tab.collectionResult=run.previousSummary;onChange({type:'loading',tabId:tab.id});return;}
   if(run.page!==tab.page){
    if(run.fromStart){clearReview();cancelReplay(tab);}
    // Detail requests can update the visible page while a later page is
@@ -201,10 +214,11 @@ export function createHistoryController({request,onChange=()=>{},analyze=null,se
    recalculate(tab);
   }
   if(run.filtered)tab.collectionResult={scanned:run.scanned,matched:run.page.games.length,limit:500};
-  onChange();
+  onChange({type:'loading',tabId:tab.id});
  }
  async function collect({champion,position,expectedCount=500,useFilters=false,scanFromStart=false}={}){
    const tab=current();if(!tab?.page||tab.loading||tab.page.games.length>=500&&!scanFromStart)return;
+   reviewRequest=null;
    const explicit={champion:Number(champion)||null,position:String(position??'').trim().toUpperCase()};
    for(const [key,value] of Object.entries({champion,position})){
     if(value===undefined)continue;
@@ -223,7 +237,7 @@ export function createHistoryController({request,onChange=()=>{},analyze=null,se
    if(scanFromStart)delete options.handle;
    const enough=()=>filterMatches(run.page.games,selectedFilter).length>=expected;
    const owns=()=>alive(tab,run.ticket)&&collections.get(tab)===run;
-   collections.set(tab,run);tab.collecting=true;tab.loading=true;tab.error='';tab.collectionResult=useFilters?{scanned:0,matched:0,limit:500}:null;onChange();
+   collections.set(tab,run);tab.collecting=true;tab.loading=true;tab.error='';tab.collectionResult=useFilters?{scanned:0,matched:0,limit:500}:null;onChange({type:'loading',tabId:tab.id});
    let start=scanFromStart?0:run.page.start+run.page.count,completed=false;
    try{
     for(let n=0;n<50&&owns()&&run.page.hasMore&&!enough()&&run.scanned<500;n++){
@@ -246,13 +260,21 @@ export function createHistoryController({request,onChange=()=>{},analyze=null,se
  }
  async function replay(id,action){
   const tab=current(),d=tab?.details[id];if(!tab?.page||!d)return;
-  const key=String(id),ticket=tab.ticket,handle=reviewFor(tab,id)?.handle??tab.page.handle,run={timer:null,detail:d};
+  const key=String(id),ticket=tab.ticket,handle=reviewFor(tab,id)?.handle??tab.page.handle,run={timer:null,detail:d,action};
+  const dispatch=replayKey(tab,id,handle);
+  if(!dispatches.has(tab))dispatches.set(tab,new Map());
+  const pendingActions=dispatches.get(tab),prior=pendingActions.get(dispatch);
+  // A read-only status check can yield to an explicit action. Never dispatch
+  // a second download or launch while the first IPC is still pending.
+  if(prior&&(prior.action!=='status'||action==='status'))return false;
+  pendingActions.set(dispatch,run);
+  const changed=()=>onChange({type:'replay',tabId:tab.id,id});
   cancelReplay(tab,key);
   if(!replayTimers.has(tab))replayTimers.set(tab,new Map());
   replayTimers.get(tab).set(key,run);
   const active=()=>alive(tab,ticket)&&replayTimers.get(tab)?.get(key)===run;
   const polling=state=>['checking','download','downloading'].includes(state);
-  d.loading=true;d.error='';onChange();
+  setReplayPending(d,run);d.replayError='';changed();
   try{
    const value=await request('replay',{handle,id,action});if(!active())return;
    d.replay=value;
@@ -267,20 +289,32 @@ export function createHistoryController({request,onChange=()=>{},analyze=null,se
       const paused=reads>=120&&polling(next.state);
       d.replay=paused?{...next,pollingPaused:true}:next;
       if(paused||!polling(next.state))cancelReplay(tab,key);
-      onChange();
+      changed();
      }catch(error){
-      if(active()){d.error=message(error);cancelReplay(tab,key);onChange();}
+      if(active()){d.replayError=message(error);cancelReplay(tab,key);changed();}
      }finally{pending=false;}
     },2000);
     run.timer?.unref?.();
    }
-  }catch(error){if(active())d.error=message(error);}
-  finally{if(active()){d.loading=false;if(run.timer===null)cancelReplay(tab,key);onChange();}}
+  }catch(error){if(active())d.replayError=message(error);}
+  finally{
+   if(pendingActions.get(dispatch)===run){
+    pendingActions.delete(dispatch);
+    // A review may have mounted a separate card for the same replay during dispatch.
+    const visible=alive(tab,ticket)&&tab.details[id]?.replayPending&&(reviewFor(tab,id)?.handle??tab.page?.handle)===handle;
+    if(visible)setReplayPending(tab.details[id],null);
+    if(active()){
+     setReplayPending(d,null);
+     if(run.timer===null)cancelReplay(tab,key);
+     changed();
+    }else if(visible)changed();
+   }
+  }
  }
  async function loadAnalysisDetails(limit=20){
   const tab=current();if(!tab?.page||tab.loading||tab.analysisLoading)return;
   const ticket=tab.ticket,handle=tab.page.handle;
-  tab.analysisLoading=true;tab.analysisError='';tab.timelines||={};onChange();
+  tab.analysisLoading=true;tab.analysisError='';tab.timelines||={};onChange({type:'analysis',tabId:tab.id});
   let unpainted=0,dirty=false,paintedFirstSample=false;
   try{
    for(const game of filterMatches(tab.page.games,tab.filter).slice(0,Math.min(50,limit))){
@@ -299,17 +333,17 @@ export function createHistoryController({request,onChange=()=>{},analyze=null,se
     if(++unpainted===4||dirty&&!paintedFirstSample){
      unpainted=0;
      if(dirty){recalculate(tab);dirty=false;paintedFirstSample=true;}
-     onChange();
+     onChange({type:'analysis',tabId:tab.id});
     }
    }
   }finally{
    if(alive(tab,ticket)){
     if(dirty)recalculate(tab);
-    tab.analysisLoading=false;onChange();
+    tab.analysisLoading=false;onChange({type:'analysis',tabId:tab.id});
    }
   }
  }
- async function challenges(){const tab=current();if(!tab?.page||tab.challengesLoading)return;const ticket=tab.ticket;tab.challengesLoading=true;onChange();try{const value=await request('challenges',{handle:tab.page.handle});if(alive(tab,ticket)){tab.challenges=value;tab.challengesError='';}}catch(error){if(alive(tab,ticket))tab.challengesError=message(error);}finally{if(alive(tab,ticket)){tab.challengesLoading=false;onChange();}}}
+ async function challenges(){const tab=current();if(!tab?.page||tab.challengesLoading)return;const ticket=tab.ticket;tab.challengesLoading=true;onChange({type:'challenges',tabId:tab.id});try{const value=await request('challenges',{handle:tab.page.handle});if(alive(tab,ticket)){tab.challenges=value;tab.challengesError='';}}catch(error){if(alive(tab,ticket))tab.challengesError=message(error);}finally{if(alive(tab,ticket)){tab.challengesLoading=false;onChange({type:'challenges',tabId:tab.id});}}}
  function resetAccountSearch(){autoSession='';searchTicket++;state.query='';state.error='';state.searchResults=[];state.searching=false;}
  function clear(){clearReview();for(const tab of state.tabs){discardCollection(tab);tab.ticket++;cancelReplay(tab);}state.tabs=[];state.current=null;state.session='';resetAccountSearch();onChange({type:'account-reset'});}
  function observeClient(client){
@@ -325,12 +359,15 @@ export function createHistoryController({request,onChange=()=>{},analyze=null,se
   if(!Number.isSafeInteger(Number(id))||Number(id)<=0)throw Error('对局编号不正确');
   clearReview();
   const existing=state.tabs.find(tab=>!tab.options.query&&!tab.options.puuid&&!tab.options.server);
-  const tab=existing||await open({source:'auto',server:''});
-  if(!tab)return;
-  if(existing){selectTab(tab.id);await load(tab,{source:'auto',server:'',handle:undefined,start:0});}
-  if(current()!==tab||!tab.page||tab.error)return;
-  tab.filter={excludePve:true};
-  if(!tab.page.games.some(game=>game.id===Number(id))){tab.error='本局战绩尚未同步，请稍后刷新';onChange();return;}
+  // Both operations select the tab and register its page synchronously.
+  // The optional profile may still be loading when the review is ready.
+  if(existing){selectTab(existing.id);void load(existing,{source:'auto',server:'',handle:undefined,start:0});}
+  else void open({source:'auto',server:''});
+  const review=beginReview(),tab=review.tab;
+  await pageLoads.get(tab);
+  if(!ownsReview(review)||!tab.page||tab.error)return;
+  tab.filter={excludePve:true};recalculate(tab);
+  if(!tab.page.games.some(game=>game.id===Number(id))){tab.error='本局战绩尚未同步，请稍后刷新';onChange({type:'loading',tabId:tab.id});return;}
   await detail(Number(id),'summary');
  }
  function autoLoadOwn(client,summary){
@@ -347,5 +384,5 @@ export function createHistoryController({request,onChange=()=>{},analyze=null,se
   const source=state.source==='auto'&&summary.status!=='loading'&&!summary.cached?summary.source||'auto':state.source;
   return open({source,server:'',background:true});
  }
-  return {state,current,open,openOwnGame,search,load,close,detail,beginReview,ownsReview,showReview,clearReview,collect,replay,loadAnalysisDetails,challenges,clear,observeClient,autoLoadOwn,cancelSearch:()=>{searchTicket++;state.searching=false;state.searchResults=[];onChange();},select:id=>{if(state.current!==id)clearReview();selectTab(id);onChange();},stop:()=>{const tab=current(),run=collections.get(tab);if(run)finishCollection(tab,run,!run.fromStart);},filter:(key,value)=>{const tab=current();if(tab){tab.filter={...tab.filter,[key]:value};recalculate(tab);onChange();}},visible:()=>{const tab=current();return filterMatches(tab?.page?.games||[],tab?.filter);}};
+  return {state,current,open,openOwnGame,search,load,close,detail,beginReview,ownsReview,showReview,clearReview,collect,replay,loadAnalysisDetails,challenges,clear,observeClient,autoLoadOwn,cancelSearch:()=>{searchTicket++;state.searching=false;state.searchResults=[];onChange();},select:id=>{if(state.current!==id)clearReview();selectTab(id);onChange();},stop:()=>{const tab=current(),run=collections.get(tab);if(run)finishCollection(tab,run,!run.fromStart);},filter:(key,value)=>{reviewRequest=null;const tab=current();if(tab){tab.filter={...tab.filter,[key]:value};recalculate(tab);onChange();}},visible:()=>{const tab=current();return filterMatches(tab?.page?.games||[],tab?.filter);}};
 }

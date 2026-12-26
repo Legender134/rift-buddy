@@ -33,7 +33,7 @@
 
 /* Top Navigation Tabs */
 .history-tabs{margin-bottom:14px;padding-bottom:6px;gap:6px;display:flex;align-items:center}
-.history-tabs button{padding:6px 12px;font-size:12px;font-weight:550;border-radius:6px;transition:all 0.15s ease}
+.history-tabs button{padding:6px 12px;font-size:12px;font-weight:550;border-radius:6px;transition:color .15s ease,background-color .15s ease,border-color .15s ease,opacity .15s ease,transform .15s ease}
 .history-tabs>div{background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.06);border-radius:7px;display:flex;align-items:center;padding:2px 4px}
 .history-tabs>div.active{background:rgba(255,255,255,0.1);border-color:rgba(255,255,255,0.16);box-shadow:0 2px 6px rgba(0,0,0,0.25)}
 
@@ -288,7 +288,7 @@
 /* ==========================================================================
    Hover Detail Popover (Glassmorphism & Crisp Depth)
    ========================================================================== */
-.history-hover{position:fixed;inset:auto;margin:0;padding:14px 16px;width:360px;max-width:calc(100vw - 16px);max-height:calc(100vh - 16px);box-sizing:border-box;overflow:auto;background:var(--rb-panel);backdrop-filter:blur(16px);color:var(--rb-ink);border:1px solid rgba(255,255,255,0.14);border-radius:8px;box-shadow:0 16px 40px rgba(0,0,0,0.65);font:12px/1.55 var(--font-sans,"Segoe UI","Microsoft YaHei",sans-serif);font-variant-numeric:tabular-nums;overscroll-behavior:contain}
+.history-hover{position:fixed;inset:auto;margin:0;padding:14px 16px;width:360px;max-width:calc(100vw - 16px);max-height:calc(100vh - 16px);box-sizing:border-box;overflow:auto;background:var(--rb-panel);color:var(--rb-ink);border:1px solid rgba(255,255,255,0.14);border-radius:8px;box-shadow:0 16px 40px rgba(0,0,0,0.65);font:12px/1.55 var(--font-sans,"Segoe UI","Microsoft YaHei",sans-serif);font-variant-numeric:tabular-nums;overscroll-behavior:contain}
 .history-hover::backdrop{background:transparent;pointer-events:none}
 .history-hover header{display:flex;gap:10px;align-items:center;margin-bottom:8px}
 .history-hover h3{font-size:13.5px;line-height:1.4;margin:0;font-weight:700;color:var(--rb-ink)}

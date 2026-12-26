@@ -37,7 +37,7 @@ function heroButton(hero,withPortrait=false){
  return `<button type="button" class="btn quiet small" data-action="hex-rank-pick-hero" data-id="${e(hero.id)}" aria-label="查看${e(hero.name)}的选卡参考" title="${e(hero.name)}">${withPortrait?portrait(hero,'sm'):'看选卡'}</button>`;
 }
 
-export function renderHexChampionsRanking({data,query='',sort='winRate'}){
+export function renderHexChampionsRanking({data,resultsOnly=false,query='',sort='winRate'}){
  const rankings=(data.hexRankings?.patch===data.patch?data.hexRankings:null)||deriveLocalHexRankings(data);
  if(!rankings||rankings.patch!==data.patch)return pending();
  const heroes=new Map(data.champions.map(hero=>[hero.id,hero]));
@@ -46,9 +46,11 @@ export function renderHexChampionsRanking({data,query='',sort='winRate'}){
  if(sort==='sampleGames')rows.sort((a,b)=>b.sampleGames-a.sampleGames||b.winRate-a.winRate);
  const controls=`<div class="hex-rank-bar">${search('hex-rank-search',query,'搜索英雄')}
   <div class="hex-rank-controls">${chip('hex-rank-sort','sort','winRate','胜率',sort==='winRate')}${chip('hex-rank-sort','sort','sampleGames','样本量',sort==='sampleGames')}</div></div>`;
+ let found=0;
  const list=rows.map((row,index)=>{
   const hero=heroes.get(row.champion);
   if(!hero||!matchesSearch(hero,query))return '';
+  found++;
   const signatures=row.topAugments.map(({id})=>augments.get(id)).filter(Boolean).map(augmentChip).join('');
   return `<li class="hex-rank-row">
    <span class="hex-rank-number">#${index+1}</span>
@@ -58,11 +60,13 @@ export function renderHexChampionsRanking({data,query='',sort='winRate'}){
    <div class="hex-rank-aug-chips">${signatures}</div>${heroButton(hero)}
   </li>`;
  }).join('');
- return provenance(data,rankings)+controls+`<ul class="hex-rank-list hex-rank-champions" aria-label="英雄强度榜">${list}</ul>`+
+ const results=`<small class="hex-rank-count" role="status">匹配 ${found} 项</small><ul class="hex-rank-list hex-rank-champions" aria-label="英雄强度榜">${list}</ul>`+
   (list?'':query.trim()?empty('没有匹配的英雄。'):pending());
+ if(resultsOnly)return results;
+ return provenance(data,rankings)+controls+`<div data-hex-results>${results}</div>`;
 }
 
-export function renderHexAugmentsRanking({data,rarity='all',sort='winRate',query='',showCombos=false}){
+export function renderHexAugmentsRanking({data,resultsOnly=false,rarity='all',sort='winRate',query='',showCombos=false}){
  const rankings=(data.hexRankings?.patch===data.patch?data.hexRankings:null)||deriveLocalHexRankings(data);
  if(!rankings||rankings.patch!==data.patch)return pending();
  const heroes=new Map(data.champions.map(hero=>[hero.id,hero]));
@@ -76,9 +80,11 @@ export function renderHexAugmentsRanking({data,rarity='all',sort='winRate',query
   <div class="hex-rank-controls">${Object.entries(rarityNames).map(([id,label])=>chip('hex-aug-rarity','rarity',id,label,rarity===id)).join('')}</div>
   <div class="hex-rank-controls">${Object.entries({winRate:'胜率',avgDelta:'胜率增量',totalGames:'热度'}).map(([id,label])=>chip('hex-aug-sort','sort',id,label,sort===id)).join('')}
   ${chip('hex-aug-combos','','','热门组合',showCombos)}</div></div>`;
+ let found=0;
  const list=rows.map(row=>{
   const augment=augments.get(row.id);
   if(!matches(augment))return '';
+  found++;
   const bestFits=row.topChampions.map(({champion})=>heroes.get(champion)).filter(Boolean).map(hero=>heroButton(hero,true)).join('');
   return `<li class="hex-rank-row">
    ${augmentChip(augment)}<span class="hex-tier-badge hex-rarity-${row.rarity}">${rarityNames[row.rarity]}</span>
@@ -87,9 +93,11 @@ export function renderHexAugmentsRanking({data,rarity='all',sort='winRate',query
    <div class="hex-rank-champ-icons" aria-label="适配英雄">${bestFits}</div>
   </li>`;
  }).join('');
- const combos=showCombos?renderCombos(rankings.combos,heroes,augments):'';
- return provenance(data,rankings)+controls+combos+`<ul class="hex-rank-list hex-rank-augments" aria-label="符文胜率榜">${list}</ul>`+
+ const combos=!resultsOnly&&showCombos?renderCombos(rankings.combos,heroes,augments):'';
+ const results=`<small class="hex-rank-count" role="status">匹配 ${found} 项</small><ul class="hex-rank-list hex-rank-augments" aria-label="符文胜率榜">${list}</ul>`+
   (list?'':needle||rarity!=='all'?empty('没有匹配的强化。'):pending());
+ if(resultsOnly)return results;
+ return provenance(data,rankings)+controls+combos+`<div data-hex-results>${results}</div>`;
 }
 
 function renderCombos(combos,heroes,augments){

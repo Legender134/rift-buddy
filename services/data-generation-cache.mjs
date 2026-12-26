@@ -4,9 +4,9 @@ import {randomUUID} from 'node:crypto';
 import path from 'node:path';
 import {atomicJSON} from './data.mjs';
 import {DATA_FEED_KEYS} from './data-feed.mjs';
-import {readOptionalStatistics} from './game-data-prepare.mjs';
+import {readOptionalStatistics,refreshGameData} from './game-data-prepare.mjs';
 import {downloadSignedFeed} from './signed-feed-download.mjs';
-import {GENERATION_NAMES,GENERATION_MAX_MANIFEST,compareGenerationVersions,verifyGenerationEnvelope,decodeGenerationAssets,generationBaseIdentity,prepareGameSnapshot} from './data-generation.mjs';
+import {GENERATION_NAMES,GENERATION_MAX_MANIFEST,compareGenerationVersions,verifyGenerationEnvelope,decodeGenerationAssets,generationBaseIdentity,prepareGenerationAssets} from './data-generation.mjs';
 
 export async function downloadDataGeneration(relative,{limit,fetcher=fetch,signal}={}){
  if(!/^\/v[23]\/(?:latest\.json|assets\/[a-f0-9]{64}\.json\.gz)$/.test(relative)||!Number.isSafeInteger(limit)||limit<1||limit>8*1024*1024)throw Error('整套资料下载地址或限制无效');
@@ -39,11 +39,25 @@ export async function createDataGenerationCache({root,getData,prepare,replace,ge
  function prepared(next,value){if(!next||generationBaseIdentity(next)!==generationBaseIdentity(value.bundle.game))throw Error('准备的整套资料基础身份不一致');return next;}
  function pendingStatus(){return pending?{phase:'pending',availableVersion:pending.manifest.version,release:pending.manifest.release,...protocolStatus(pending.manifest),reason:manualConflict(pending)?'manual-base':'idle',message:manualConflict(pending)?'已有手动资料，可选择采用服务器资料':'整套新资料将在空闲时启用'}:{};}
  function matchesActive(manifest){
-  return active&&activeData===getData()&&JSON.stringify(manifest)===JSON.stringify(active.manifest)&&generationBaseIdentity(activeData)===generationBaseIdentity(active.bundle.game);
+  return active&&activeData===getData()&&manifest.sequence===active.manifest.sequence&&JSON.stringify(manifest)===JSON.stringify(active.manifest)&&generationBaseIdentity(activeData)===generationBaseIdentity(active.bundle.game);
+ }
+ // The verified release commits the recipe, coverage, version and all file
+ // descriptors. Reuse only assets validated in this cache instance.
+ const sameRelease=(candidate,manifest)=>candidate?.manifest.schema===manifest.schema&&candidate.manifest.release===manifest.release;
+ const serializedAssets=new WeakMap();
+ async function stageRecord(file,record){
+  if(write!==atomicJSON)return write(file,record);
+  // These files already have unique staging names. Reuse the serialized
+  // immutable assets instead of stringifying megabytes twice per check.
+  let bytes=serializedAssets.get(record.assets);
+  if(!bytes){bytes=Buffer.from(JSON.stringify(record.assets));serializedAssets.set(record.assets,bytes);}
+  const {assets,...header}=record;
+  await fs.mkdir(root,{recursive:true});
+  await fs.writeFile(file,[Buffer.from(JSON.stringify(header).slice(0,-1)+',"assets":'),bytes,Buffer.from('}')],{flag:'wx'});
  }
  async function unpack(manifest,assets){
   const bundle=await decodeAssets(manifest,assets,{allowInvalidEquipment:true});
-  return {...bundle,game:prepareGameSnapshot(bundle.game)};
+  return prepareGenerationAssets(bundle);
  }
  async function decode(record,file){
   if(record?.schema!==1||Object.keys(record).sort().join(',')!=='assets,checkedAt,envelope,manualToken,schema'||record.manualToken!==null&&!/^[a-f0-9]{64}$/.test(record.manualToken||'')||!Number.isFinite(Date.parse(record.checkedAt)))throw Error('整套资料缓存格式无效');
@@ -52,6 +66,7 @@ export async function createDataGenerationCache({root,getData,prepare,replace,ge
   const wanted=new Set(GENERATION_NAMES.map(name=>manifest.files[name].sha256));
   if(!record.assets||Object.keys(record.assets).length!==wanted.size||Object.keys(record.assets).some(key=>!wanted.has(key)))throw Error('整套资料缓存资产不完整');
   const assets={};for(const hash of wanted){const encoded=record.assets[hash],file=Object.values(manifest.files).find(file=>file.sha256===hash);if(typeof encoded!=='string'||encoded.length!==Math.ceil(file.bytes/3)*4)throw Error('整套资料缓存大小无效');const bytes=Buffer.from(encoded,'base64');if(bytes.toString('base64')!==encoded)throw Error('整套资料缓存编码无效');assets[hash]=bytes;}
+  Object.freeze(record.assets);
   return {record,manifest,bundle:await unpack(manifest,assets),file};
  }
  async function read(file){try{const stat=await fs.stat(file);if(stat.size>36*1024*1024)throw Error('整套资料缓存过大');return await decode(JSON.parse(await fs.readFile(file,'utf8')),file);}catch(error){if(error.code!=='ENOENT')status={...status,phase:'offline',message:'使用内置或本地有效资料'};return null;}}
@@ -84,8 +99,10 @@ export async function createDataGenerationCache({root,getData,prepare,replace,ge
   activation=(async()=>{
    try{
     currentVersion(selected.manifest,selected.bundle.game);
-    const next=prepared(await prepare(selected.bundle,selected.manifest,{current:original,restore:false}),selected);
-    const record={...selected.record,manualToken:manualContext?.token||null};await write(stage,record);
+    const metadataOnly=original===activeData&&selected.bundle===active?.bundle&&sameRelease(active,selected.manifest);
+    const refreshed=metadataOnly&&refreshGameData(original,selected.bundle,selected.manifest);
+    const next=prepared(refreshed||await prepare(selected.bundle,selected.manifest,{current:original,restore:false}),selected);
+    const record={...selected.record,manualToken:manualContext?.token||null};await stageRecord(stage,record);
     if(!optionalCurrent()){
      if(!permit())return false;
      optionalCurrent=captureOptional();
@@ -141,12 +158,24 @@ export async function createDataGenerationCache({root,getData,prepare,replace,ge
       publish({checkedAt,...pendingStatus()});await activate({retry:force});break;
      }
      const assets={},record={schema:1,envelope,assets:{},checkedAt,manualToken:manualContext?.token||null};
-     for(const name of GENERATION_NAMES){const file=manifest.files[name],cached=pending?.record.assets[file.sha256]||active?.record.assets[file.sha256];assets[file.sha256]=cached?Buffer.from(cached,'base64'):await download('/v'+protocol+'/assets/'+file.file,{limit:file.bytes});record.assets[file.sha256]=assets[file.sha256].toString('base64');}
-     const bundle=await unpack(manifest,assets);
+     const reusable=[pending,active].find(value=>sameRelease(value,manifest));
+     let bundle;
+     if(reusable){
+      bundle=reusable.bundle;
+      record.assets=reusable.record.assets;
+     }else{
+      for(const name of GENERATION_NAMES){
+       const file=manifest.files[name],cached=pending?.record.assets[file.sha256]||active?.record.assets[file.sha256];
+       assets[file.sha256]=cached?Buffer.from(cached,'base64'):await download('/v'+protocol+'/assets/'+file.file,{limit:file.bytes});
+       record.assets[file.sha256]=cached||assets[file.sha256].toString('base64');
+      }
+      bundle=await unpack(manifest,assets);
+      Object.freeze(record.assets);
+     }
      currentVersion(manifest,bundle.game);
      if(getData()!==original||manual!==manualContext)throw Error('基础资料已变化');
      const stage=pendingFile+'.'+process.pid+'-'+randomUUID()+'.stage';
-     try{await write(stage,record);if(getData()!==original||manual!==manualContext)throw Error('基础资料已变化');promote(stage,pendingFile);pending={record,manifest,bundle,file:pendingFile};failure=null;}
+     try{await stageRecord(stage,record);if(getData()!==original||manual!==manualContext)throw Error('基础资料已变化');promote(stage,pendingFile);pending={record,manifest,bundle,file:pendingFile};failure=null;}
      finally{await fs.unlink(stage).catch(()=>{});}
      retryInterval=CHECK_INTERVAL;
      publish({checkedAt:record.checkedAt,...pendingStatus()});if(!activation)await activate();break;

@@ -21,8 +21,14 @@ export function validateFeedback(input){
  if(input?.version!==1||typeof input.appVersion!=='string'||!/^\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(input.appVersion)||!Array.isArray(input.images)||input.images.length>L.images)throw fault('invalid feedback');
  let total=0;const images=input.images.map(image=>{
   if(image?.type!=='image/png'||typeof image.data!=='string'||image.data.length>Math.ceil(L.imageBytes/3)*4||!image.data.length||image.data.length%4||!/^[A-Za-z0-9+/]+={0,2}$/.test(image.data))throw fault('invalid image');
-  const bytes=Buffer.from(image.data,'base64');total+=bytes.length;if(total>L.imageBytes)throw fault('too large',413);validateFeedbackPng(bytes);
-  return {type:'image/png',data:bytes.toString('base64')};
+  const padding=image.data.endsWith('==')?2:image.data.endsWith('=')?1:0;
+  total+=image.data.length/4*3-padding;
+  if(total>L.imageBytes)throw fault('too large',413);
+  const bytes=Buffer.from(image.data,'base64');
+  validateFeedbackPng(bytes);
+  // Preserve canonical receipt hashes even if the last quartet has unused bits.
+  const tail=padding?bytes.toString('base64',bytes.length-(3-padding)):'';
+  return {type:'image/png',data:image.data.endsWith(tail)?image.data:image.data.slice(0,-4)+tail};
  });
  if(!text&&!images.length)throw fault('empty feedback');return {version:1,appVersion:input.appVersion,text,images};
 }
@@ -71,7 +77,8 @@ export async function createFeedbackStore(directory,{now=Date.now,maxCount=200,m
  const save=(value,{key,admit}={})=>serialize(async()=>{
   if(key!==undefined&&!validKey(key))throw fault('invalid idempotency key');
   const live=await inventory(),id=key??randomUUID(),name=`${id}.json`,file=path.join(root,name);
-  const contentHash=key?createHash('sha256').update(JSON.stringify(value)).digest('hex'):undefined;
+  const payload=JSON.stringify(value);
+  const contentHash=key?createHash('sha256').update(payload).digest('hex'):undefined;
   if(key&&live.rows.has(name)){
    const stat=await fs.lstat(file);
    if(!stat.isFile()||stat.size>L.bodyBytes+1024||live.time-stat.mtimeMs>TTL)throw fault('feedback unavailable',503);
@@ -83,7 +90,9 @@ export async function createFeedbackStore(directory,{now=Date.now,maxCount=200,m
    return {id};
   }
   if(admit&&!admit())throw fault('rate limited',429);
-  const body=Buffer.from(JSON.stringify({id,receivedAt:new Date(live.time).toISOString(),...value,contentHash}));
+  // Reuse the exact bytes hashed above. Only the receipt fields are new.
+  const header=JSON.stringify({id,receivedAt:new Date(live.time).toISOString(),contentHash});
+  const body=Buffer.from(header.slice(0,-1)+','+payload.slice(1));
   if(live.uncertain||live.rows.has(name)||live.rows.size>=maxCount||live.bytes+body.length>maxBytes)throw fault('feedback full',503);
   const target=await fs.lstat(file).catch(error=>{if(error.code==='ENOENT')return null;throw error;});
   if(target)throw fault('feedback unavailable',503);
@@ -141,7 +150,7 @@ export async function createFeedbackServer({directory,now=Date.now,storeOptions=
   req.on('end',async()=>{
    if(done)return;saving=true;
    let value;
-   try{value=validateFeedback(JSON.parse(Buffer.concat(chunks)));}catch(error){
+   try{value=validateFeedback(JSON.parse(chunks.length===1?chunks[0]:Buffer.concat(chunks,total)));}catch(error){
     rejectBody(error.status||400,'invalid feedback');return;
    }
    chunks=[];

@@ -58,5 +58,10 @@ export function createFeedbackUI({overlay,api}){
   }catch(error){if(serial!==epoch||!active())return;state.error=feedbackError(error);if(name==='feedback-send')await readCooldown(serial);}
   finally{if(serial===epoch&&active()){state.busy=false;render(returnFocus);}}
  }
- return {action};
+ function reset(){
+  epoch++;
+  clearTimeout(cooldownTimer);
+  state={};
+ }
+ return {action,reset};
 }

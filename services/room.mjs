@@ -127,7 +127,9 @@ const needsPacked=frame=>Buffer.byteLength(JSON.stringify(frame))+1>MAX_FRAME;
 const shareBody=share=>({lineup:share.lineup,pick:share.pick,at:share.at,...(share.mode!==undefined?{mode:share.mode}:{}),...(share.configurations!==undefined?{configurations:share.configurations}:{}),...(share.strategy?{strategy:share.strategy}:{}),...(share.ballot?{ballot:share.ballot}:{}),...(share.intent?{intent:share.intent}:{}),...(share.championUsage!==undefined?{championUsage:share.championUsage}:{})});
 const sendLine=(socket,line)=>{if(!line||socket.destroyed)return false;if(socket.writableLength>MAX_FRAME*8){socket.destroy();return false;}try{socket.write(line);return true;}catch{socket.destroy();return false;}};
 const send=(socket,frame)=>sendLine(socket,encodeFrame(frame));
-const frameBudget=()=>{let start=Date.now(),count=0;return n=>{const now=Date.now();if(now-start>=1000){start=now;count=0;}count+=n;return count<=60;};};
+const LAN_SENDER_LIMIT=60;
+const LAN_RECEIVER_LIMIT=MAX_MEMBERS*LAN_SENDER_LIMIT+MAX_MEMBERS+1;
+const frameBudget=(limit=LAN_SENDER_LIMIT)=>{let start=Date.now(),count=0;return n=>{const now=Date.now();if(now-start>=1000){start=now;count=0;}count+=n;return count<=limit;};};
 
 export function createRoomService({nick='队友',onUpdate=()=>{},diagnostic=()=>{},now=Date.now,announceMs=ANNOUNCE_MS,handshakeTimeoutMs=HANDSHAKE_TIMEOUT_MS,listenHost='0.0.0.0',discovery=true,
  allowChampionUsage=()=>true,
@@ -339,9 +341,9 @@ export function createRoomService({nick='队友',onUpdate=()=>{},diagnostic=()=>
   mode='client';transport='lan';ownMemberId=makeMemberId();
   try{
    const socket=net.connect(targetPort,target);
-   upstream={host:target,socket};
+   upstream={host:target,socket,helloSent:false,welcomed:false};
    room=targetCode;pin=targetSecret;port=targetPort;
-   let decoder=new StringDecoder('utf8'),buffer='',welcomed=false,dead=false,failReason=null,settled=false;const budget=frameBudget();
+   let decoder=new StringDecoder('utf8'),buffer='',welcomed=false,dead=false,failReason=null,settled=false;const budget=frameBudget(LAN_RECEIVER_LIMIT);
    let settleOk=()=>{},settleFail=()=>{};
    const handshake=new Promise((resolve,reject)=>{
     settleOk=()=>{if(!settled){settled=true;resolve();}};
@@ -362,7 +364,9 @@ export function createRoomService({nick='队友',onUpdate=()=>{},diagnostic=()=>
    socket.on('connect',()=>{
     if(session!==joinSession){socket.destroy();return;}
     const hello=encodeFrame({kind:'hello',v:ROOM_PROTOCOL,room:targetCode,pin:targetSecret,nick,memberId:ownMemberId,packedStates:PACKED_STATES_VERSION});
-    if(hello)socket.write(hello);else socket.destroy();
+    if(!hello||upstream?.socket!==socket)return socket.destroy();
+    upstream.helloSent=true;
+    socket.write(hello);
     // A wall-clock deadline: a chatty peer that never welcomes must not reset
     // it (socket.setTimeout is an inactivity timer and would).
     clearTimeout(deadline);
@@ -380,7 +384,8 @@ export function createRoomService({nick='队友',onUpdate=()=>{},diagnostic=()=>
      if(!frame)continue;
      if(!welcomed){
       const welcome=validateWelcome(frame);
-      if(welcome&&welcome.room===room){
+      if(welcome&&welcome.room===room&&upstream?.socket===socket&&upstream.helloSent){
+       upstream.welcomed=true;
        welcomed=true;ballots=welcome.ballots===1;multiVotes=welcome.multiVotes===1;adoptions=welcome.adoptions===1;packedStates=welcome.packedStates===PACKED_STATES_VERSION;championUsage=welcome.championUsage===CHAMPION_USAGE_VERSION;clearTimeout(deadline);
        // Seed the member list from the welcome so presence shows before any
        // share arrives (welcome.members are sanitized display names).
@@ -820,7 +825,7 @@ export function createRoomService({nick='队友',onUpdate=()=>{},diagnostic=()=>
    if(relayLink==='failed')throw Error('中继连接已失败，请重新加入');
    if(relayLink==='connected'&&!relaySend(clean))throw Error('分享失败：中继连接不可用');
   }
-  else if(!upstream||!sendLine(upstream.socket,encoded))throw Error('分享失败：房间连接不可用');
+  else if(!upstream?.welcomed||!sendLine(upstream.socket,encoded))throw Error('分享失败：房间连接不可用');
   ownShare=shareBody(clean);
   emit();
   return snapshot();
@@ -846,7 +851,7 @@ export function createRoomService({nick='队友',onUpdate=()=>{},diagnostic=()=>
 
  function leave(){
   // teardown sends the leave frame and closes for a relay socket.
-  if(mode==='client'&&transport!=='relay'&&upstream&&!upstream.socket.destroyed){
+  if(mode==='client'&&transport!=='relay'&&upstream?.welcomed&&!upstream.socket.destroyed){
    try{upstream.socket.write(encodeFrame({kind:'leave',v:ROOM_PROTOCOL,from:nick,...(ownMemberId?{memberId:ownMemberId}:{})}));}catch{}
   }
   if(mode==='host')broadcast({kind:'leave',v:ROOM_PROTOCOL,from:nick,...(ownMemberId?{memberId:ownMemberId}:{})});

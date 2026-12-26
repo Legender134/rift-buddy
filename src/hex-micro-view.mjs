@@ -13,13 +13,14 @@ function groupHints(route){
 // The values are public inventory prices, never anyone's unspent gold.
 export function hexEconomyCells(equipment,side){
  const players=equipment?.available?equipment[side]?.players||[]:[];
- const rows=players.filter(p=>p&&typeof p.id==='string').slice(0,5);
+ const rows=players.flatMap((p,index)=>p&&typeof p.id==='string'?[{...p,index}]:[]).slice(0,5);
  return Array.from({length:5},(_,i)=>{
   const p=rows[i];
-  return p?{id:p.id,name:p.name,self:p.self===true,value:p.known&&Number.isFinite(p.value)&&p.value>=0?Math.floor(p.value):null}:null;
+  return p?{id:p.id,index:p.index,name:p.name,self:p.self===true,value:p.known&&Number.isFinite(p.value)&&p.value>=0?Math.floor(p.value):null}:null;
  });
 }
 
+const economyIdentity=p=>p?' data-economy-index="'+p.index+'" data-economy-id="'+e(p.id)+'"':'';
 const goldNumber=new Intl.NumberFormat('zh-CN',{maximumFractionDigits:0});
 const formatGold=value=>Number.isFinite(value)?goldNumber.format(value):'—';
 const shortGold=value=>Number.isFinite(value)&&value>=10000?(value/1000).toFixed(1)+'k':formatGold(value);
@@ -47,8 +48,8 @@ const emptyIcon='<span class="hex-micro-empty" aria-label="英雄尚未读取"><
 export function hexEconomyView(equipment,image){
  const rows=side=>{
   const cells=hexEconomyCells(equipment,side);
-  const portraits=cells.map(p=>p?'<span'+(p.self?' class="is-self"':'')+' data-micro-hint="'+e(p.name+' · 公开装备价值')+'">'+image('champion',p.id,p.name)+'</span>':emptyIcon).join('');
-  const prices=cells.map(p=>'<span data-micro-hint="'+e(p?playerHint(p):'尚未读取')+'">'+(p?.value??'—')+'</span>').join('');
+  const portraits=cells.map(p=>p?'<span'+economyIdentity(p)+(p.self?' class="is-self"':'')+' data-micro-hint="'+e(p.name+' · 公开装备价值')+'">'+image('champion',p.id,p.name)+'</span>':emptyIcon).join('');
+  const prices=cells.map(p=>'<span'+economyIdentity(p)+' data-micro-hint="'+e(p?playerHint(p):'尚未读取')+'">'+(p?.value??'—')+'</span>').join('');
   return '<div class="hex-economy-team"><div class="hex-economy-icons '+side+'" aria-label="'+(side==='ally'?'我方':'敌方')+'英雄">'+portraits+'</div>'+
    '<div class="hex-economy-values '+side+'" aria-label="公开装备标价估算">'+prices+'</div></div>';
  };
@@ -58,7 +59,7 @@ export function hexEconomyView(equipment,image){
 function hexEconomyLineView(equipment,image){
  const rows=['ally','enemy'].map(side=>{
   const cells=hexEconomyCells(equipment,side).map(p=>p
-   ?'<span'+(p.self?' class="is-self"':'')+' data-micro-hint="'+e(playerHint(p))+'">'+image('champion',p.id,p.name)+'<small>'+(p.value??'—')+'</small></span>'
+   ?'<span'+economyIdentity(p)+(p.self?' class="is-self"':'')+' data-micro-hint="'+e(playerHint(p))+'">'+image('champion',p.id,p.name)+'<small>'+(p.value??'—')+'</small></span>'
    :emptyIcon).join('');
   return '<div class="'+side+'">'+cells+'</div>';
  }).join('');
@@ -68,12 +69,12 @@ function hexEconomyLineView(equipment,image){
 const rarityClass=Object.freeze({kPrismatic:'is-prismatic',kGold:'is-gold',kSilver:'is-silver'});
 const rarity=entry=>rarityClass[entry?.rarity]||'';
 const routeRarity=route=>rarity(route.augments.find(augment=>augment.core)||route.augments[0]);
-function routeContents(route,image){
+function routeContents(route,image,lazy=false){
  const conditional=route.kind==='item-synergy';
  const icons=(entries,kind)=>entries.map(entry=>{
   const label=(entry.required?'玩法必需 · ':conditional?'联动条件 · ':entry.core?'核心 · ':'备选 · ')+entry.name;
   const classes=['hex-micro-icon',entry.core?'is-core':'',kind==='augment'?rarity(entry):''].filter(Boolean).join(' ');
-  return '<button type="button" class="'+classes+'" data-micro-kind="'+kind+'" data-micro-id="'+e(entry.id)+'" aria-label="'+e(label)+'">'+image(kind,entry.id,entry.name)+'</button>';
+  return '<button type="button" class="'+classes+'" data-micro-kind="'+kind+'" data-micro-id="'+e(entry.id)+'" aria-label="'+e(label)+'">'+image(kind,entry.id,entry.name,lazy)+'</button>';
  }).join('');
  return '<div class="hex-micro-augments">'+icons(route.augments,'augment')+'</div>'+
   '<div class="hex-micro-items">'+icons(route.items,'item')+groupHints(route)+'</div>'+
@@ -92,9 +93,10 @@ export function hexMicroRoutesView(routes,image,{expanded=false}={}){
  const cards=routes.slice(0,30).map((route,index)=>{
   const edge=routeRarity(route);
   const pin=expanded?'<button type="button" class="hex-micro-pin" data-action="pin" data-id="'+e(route.id)+'" aria-label="置顶 '+e(route.title)+'" title="置顶" '+(index===0?'disabled':'')+'>↑</button>':'';
-  return '<section class="hex-micro-route" data-rarity="'+edge+'" data-micro-route="'+e(route.id)+'" aria-label="'+e(route.title)+'"'+(!expanded&&index>=3?' hidden':'')+'>'+pin+routeContents(route,image)+'</section>';
+  const belowFold=index>=3;
+  return '<section class="hex-micro-route" data-rarity="'+edge+'" data-micro-route="'+e(route.id)+'" aria-label="'+e(route.title)+'"'+(!expanded&&belowFold?' hidden':'')+'>'+pin+routeContents(route,image,belowFold)+'</section>';
  }).join('');
- const label=expanded?'收起':'更多配置';
+ const label=expanded?'收起':`更多配置（共 ${routes.length} 套）`;
  const toggle=routes.length>3?'<button type="button" class="hex-micro-expand" data-action="expand" aria-expanded="'+expanded+'" aria-label="'+label+'" title="'+label+'">'+(expanded?'⌃':'⌄')+'</button>':'';
  return '<div class="hex-micro-routes hud-surface '+(expanded?'is-expanded':'')+'" aria-label="海克斯路线"><div class="hex-micro-route-list hud-scroll">'+cards+'</div>'+toggle+'</div>';
 }

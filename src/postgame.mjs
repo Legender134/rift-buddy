@@ -39,11 +39,11 @@ function renderScore(p) {
   </div>`;
 }
 
-function renderPlayerRow(p, streamer, isRemake) {
+function renderPlayerRow(p, streamer, isRemake, ordinal) {
   const badges = isRemake ? [] : p.badges || [];
   const isSelf = !!p.isSelf;
   const avatarKey = p.championKey || p.championId;
-  const name = e(p.summonerName || p.championName || '玩家');
+  const name = e((!streamer && p.summonerName) || p.championName || (ordinal ? `玩家 ${ordinal}` : '玩家'));
   const displayName = isSelf ? streamer ? '你' : `你 (${name})` : name;
 
   return `<div class="postgame-player-row ${isSelf ? 'is-self' : ''}">
@@ -65,7 +65,7 @@ function renderPlayerRow(p, streamer, isRemake) {
   </div>`;
 }
 
-function renderTeamCard(team, streamer, isAram, isRemake) {
+function renderTeamCard(team, streamer, isAram, isRemake, start) {
   const teamClass = isRemake ? 'remake-team' : team.isWin ? 'win-team' : 'loss-team';
   const teamName = team.teamId === 100 ? '蓝色方' : '红色方';
   const resultText = isRemake ? '重开' : team.isWin ? '胜方' : '败方';
@@ -81,12 +81,13 @@ function renderTeamCard(team, streamer, isAram, isRemake) {
       <span class="team-objectives">${objectives}</span>
     </div>
     <div class="postgame-player-list">
-      ${(team.players || []).map(p => renderPlayerRow(p, streamer, isRemake)).join('')}
+      ${(team.players || []).map((p, i) => renderPlayerRow(p, streamer, isRemake, start + i)).join('')}
     </div>
   </div>`;
 }
 
 export function render(report) {
+  stopScoreTracking();
   if (!report || !report.teams || report.teams.length < 2) {
     root.innerHTML = `<div class="postgame-loading">
       <div class="postgame-spinner"></div>
@@ -103,6 +104,7 @@ export function render(report) {
   const queueLabel = report.queueName || report.gameMode || '对局';
   const durationText = time(report.gameDuration);
   const streamer = report.streamer === true;
+  let playerIndex = 1;
 
   const teams = isRemake ? report.teams : [...report.teams].sort((a, b) => Number(b.isWin) - Number(a.isWin));
 
@@ -118,7 +120,11 @@ export function render(report) {
       </div>
     </header>
     <main class="postgame-content hud-scroll">
-      ${teams.map(team => renderTeamCard(team, streamer, isAram, isRemake)).join('')}
+      ${teams.map(team => {
+        const start = playerIndex;
+        playerIndex += team.players?.length || 0;
+        return renderTeamCard(team, streamer, isAram, isRemake, start);
+      }).join('')}
     </main>
     <footer class="postgame-footer">
       <span class="postgame-footer-hint rb-honest-pill">${isRemake ? '重开不计分 · Esc 关闭' : '本地规则评分 · 非官方评分 · Esc 关闭'}</span>
@@ -139,21 +145,55 @@ function positionScoreDetail(box) {
   const gap = 8;
   const above = Math.max(0, anchor.top - bounds.top - gap);
   const below = Math.max(0, bounds.bottom - anchor.bottom - gap);
-  box.dataset.detailSide = above > below ? 'above' : 'below';
-  box.style.setProperty('--detail-height', Math.floor(Math.max(above, below)) + 'px');
-  box.style.setProperty('--detail-width', Math.max(0, Math.floor(anchor.right - bounds.left)) + 'px');
+  const side = above > below ? 'above' : 'below';
+  const height = Math.floor(Math.max(above, below));
+  const width = Math.max(0, Math.floor(anchor.right - bounds.left));
+  const signature = [side, height, width].join(':');
+  if (scoreSizes.get(box) === signature) return;
+  return () => {
+    scoreSizes.set(box, signature);
+    box.dataset.detailSide = side;
+    box.style.setProperty('--detail-height', height + 'px');
+    box.style.setProperty('--detail-width', width + 'px');
+  };
 }
 
-for (const type of ['pointerover', 'focusin']) {
-  root.addEventListener(type, event => positionScoreDetail(event.target.closest?.('.postgame-score-box')));
+let scoreFrame = null, tracking = false;
+const scoreSizes = new WeakMap();
+function stopScoreTracking() {
+  if (!tracking) return;
+  tracking = false;
+  root.removeEventListener('scroll', scheduleScores, true);
+  window.removeEventListener('resize', scheduleScores);
+  if (scoreFrame !== null) window.cancelAnimationFrame(scoreFrame);
+  scoreFrame = null;
 }
 function repositionVisibleScores() {
-  root.querySelectorAll('.postgame-score-box:hover, .postgame-score-box:focus-within').forEach(positionScoreDetail);
+  scoreFrame = null;
+  const boxes = [...root.querySelectorAll('.postgame-score-box:hover, .postgame-score-box:focus-within')];
+  if (!boxes.length) return stopScoreTracking();
+  const writes = boxes.map(positionScoreDetail);
+  for (const write of writes) write?.();
 }
-root.addEventListener('scroll', event => {
-  if (event.target.matches?.('.postgame-content')) repositionVisibleScores();
-}, true);
-window.addEventListener('resize', repositionVisibleScores);
+function scheduleScores() {
+  if (scoreFrame !== null) return;
+  if (window.requestAnimationFrame) scoreFrame = window.requestAnimationFrame(repositionVisibleScores);
+  else repositionVisibleScores();
+}
+for (const type of ['pointerover', 'focusin']) {
+  root.addEventListener(type, event => {
+    if (!event.target.closest?.('.postgame-score-box')) return;
+    if (!tracking) {
+      root.addEventListener('scroll', scheduleScores, true);
+      window.addEventListener('resize', scheduleScores);
+      tracking = true;
+    }
+    scheduleScores();
+  });
+}
+for (const type of ['pointerout', 'focusout']) {
+  root.addEventListener(type, () => { if (tracking) scheduleScores(); });
+}
 
 // CSP-safe image fallback: capture phase interception, no inline onerror
 root.addEventListener('error', event => {
