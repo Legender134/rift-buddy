@@ -13,6 +13,16 @@ export function createHexRoundStore({newToken=()=>crypto.randomUUID()}={}){
  const validHero=(hero,data)=>data.champions.some(c=>c.id===hero);
  return {
   snapshot,
+  setDecisionContext(hero,gameId,context){
+   if(!live)return false;
+   const next=live.hero===hero&&live.gameId===gameId?context:null;
+   if(JSON.stringify(live.decisionContext??null)===JSON.stringify(next))return false;
+   if(next)live.decisionContext=next;
+   else delete live.decisionContext;
+   // Inventory and team changes refresh views without invalidating a pending note edit.
+   revision++;
+   return true;
+  },
   observe({connected,phase,mode,gameId,hero,continuesUnknownGame=false},data){
    if(!connected)return false; // A transient disconnect is not a new game.
    const active=['ChampSelect','GameStart','InProgress','Reconnect'].includes(phase);
@@ -42,6 +52,7 @@ export function createHexRoundStore({newToken=()=>crypto.randomUUID()}={}){
    const record=[live,manual].find(row=>row&&row.context===value?.context);
    if(!record||record.revision!==value?.revision)throw Error('本局强化记录已变化，请按当前页面重试');
    record.context=newToken();record.revision++;record.options=[];record.owned=[];revision++;
+   delete record.expectedCount;
    delete record.recordedId;
    trackedOffers.delete(record);
    return structuredClone(record);
@@ -54,11 +65,12 @@ export function createHexRoundStore({newToken=()=>crypto.randomUUID()}={}){
    if(!record)return false;
    trackedOffers.delete(record);
    delete record.recordedId;
+   delete record.expectedCount;
    record.options=[];
    touch(record);
    return true;
   },
-  replaceOptions(hero,augmentIds,data,{trackOffer=false,gameId}={}){
+  replaceOptions(hero,augmentIds,data,{trackOffer=false,gameId,expectedCount}={}){
    if(!validHero(hero,data))throw Error('当前资料没有这位英雄');
    if(!Array.isArray(augmentIds))throw Error('强化操作不正确');
    if(!isCurrentHexData(data)&&!isReadableHexData(data))throw Error(HEX_DATA_PENDING);
@@ -74,6 +86,8 @@ export function createHexRoundStore({newToken=()=>crypto.randomUUID()}={}){
    const record=current||make(hero);
    if(record.recordedId!==undefined)return snapshot();
    if(trackOffer)trackedOffers.set(record,{gameId:gameId===undefined?record.gameId:gameId});
+   if(expectedCount===3||expectedCount===4)record.expectedCount=expectedCount;
+   else delete record.expectedCount;
    record.options=options;
    if(!current)manual=record;
    return touch(record);
@@ -90,7 +104,7 @@ export function createHexRoundStore({newToken=()=>crypto.randomUUID()}={}){
    if(op==='compare'){
     if(record.options.includes(id))record.options=record.options.filter(x=>x!==id);
     else{if(record.options.length>=4)throw Error('最多比较 4 个实际选项，请先移出一个');record.options.push(id);}
-   }else if(op==='clear')record.options=[];
+   }else if(op==='clear'){record.options=[];delete record.expectedCount;}
    else if(op==='own'){
     if(record.owned.includes(id))return snapshot();
     if(record.owned.length>=HEX_OWNED_LIMIT)throw Error(`本局最多记录 ${HEX_OWNED_LIMIT} 个不同强化，请先移除误记项`);
@@ -118,6 +132,11 @@ export function createHexRoundStore({newToken=()=>crypto.randomUUID()}={}){
 
 export function hexRoundForHero(snapshot,hero){
  return [snapshot?.live,snapshot?.manual].find(row=>row?.hero===hero)||null;
+}
+// A manual route may inform previews, but must not change a live scanner verdict.
+export function hexOfferContext(record,hero,manual){
+ if(record?.gameId&&record.hero===hero&&record.decisionContext)return record.decisionContext;
+ return {...manual,round:record?.round??(Number.isInteger(record)?record:null)};
 }
 export function hexRoundSelection(selection,record){
  if(selection?.mode!=='hex')return selection;

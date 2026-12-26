@@ -162,6 +162,7 @@ export function sanitizeLive(active,players,stats,champions,game={},events=null)
   level:Number.isInteger(active.level)&&active.level>=1&&active.level<=30?active.level:null,
   skills:{Q:skillLevel(ab?.Q),W:skillLevel(ab?.W),E:skillLevel(ab?.E),R:skillLevel(ab?.R)},
   attackType:championAttackType(champion,active.level,ab?.Q?.id),
+  ...(mode==='hex'&&[1,2,3,4].includes(stats?.round)?{round:stats.round}:{}),
   scores:scores(own),roster,teamKnown,teamSide:own.team==='ORDER'?'blue':own.team==='CHAOS'?'red':null,position:positionOf(own),queueId:Number.isInteger(game?.queueId)?game.queueId:null,
   gameTime:Number.isFinite(stats?.gameTime)&&stats.gameTime>=0?stats.gameTime:null,mapId,mode,at:Date.now(),stats:panelStats(active.championStats),
   objectives:sanitizePublicEvents(events,players,own,stats?.gameTime),

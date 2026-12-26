@@ -50,7 +50,9 @@ self.onmessage=({data})=>{
   }
   if(!factory||data.factoryToken!==factoryToken)throw Error('推荐资料已变化，请重新推荐');
   const input={...factory,...data.input};
-  const options={...input,minimumFitScore:60,stylePolicy:true};
+  // Only ordinary candidates use the floor. Personal choices are qualified
+  // against actual pick/position compatibility inside the search.
+  const options={...input,minimumFitScore:60,stylePolicy:true,recommendationMode:input.recommendationMode??input.play?.recommendationMode};
   if(input.replace){invalidateDraft();self.postMessage({requestId,results:orderRecommendationPage(replaceMember(input.replace.result,input.replace.role,options))});return;}
   const identity=recommendationConditionsKey(input),continuing=input.continueSearch===true;
   const matches=continuing&&session&&session.identity===identity&&input.searchHandle===session.handle&&input.searchStep===session.step;

@@ -60,7 +60,8 @@ export function createBuildCache({root,getData,fetchRift=fetchChampionBuild,fetc
    if(role!=='hex'&&!sameBuildSource(ref,selected))throw Error('来源地域或段位不一致，已保留本地方案');
    const entries=role==='hex'?null:collectBuildSources(current);
    const existing=role==='hex'?current.hexBuilds?.[id]:projectBuildSources(entries,selected,current.patch)[key];
-   if(existing&&(compareBuildPatches(existing.patch,ref.patch)>0||existing.patch===ref.patch&&!preferBuildReference(ref,existing)))return existing;
+   const observationsOnly=role==='hex'&&existing?.observationsOnly===true;
+   if(existing&&(compareBuildPatches(existing.patch,ref.patch)>0||existing.patch===ref.patch&&!observationsOnly&&!preferBuildReference(ref,existing)))return existing;
    if(role==='hex'){
     const previous=current.hexBuilds,next={...previous,[id]:mergeHexPoolEvidence(ref,existing)};
     await commitReferenceCache(path.join(root,'hex-builds.json'),{schema:1,entries:next},{write,current:()=>request.current()&&current.hexBuilds===previous,commit:()=>{current.hexBuilds=next;}});

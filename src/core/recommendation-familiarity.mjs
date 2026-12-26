@@ -15,7 +15,15 @@ export function canonicalFamiliarity(value={}){
 }
 
 export function localChampionFamiliarity({client,slots,scope,ownRole,playerPosition,summary,mass}){
- if(!client?.connected||!summary?.session||!['loading','ready','partial'].includes(summary.status)||!summary.usage?.sampled)return {};
+ if(!summary?.session||!summary.usage?.sampled)return {};
+ if(!client?.connected){
+  // Offline research requires an explicit lane and a previously loaded
+  // account-scoped summary. Do not infer ownership from a lone party mark.
+  if(summary.cached!==true||!/^[a-f0-9]{32}$/.test(summary.session)||!['offline','ready','partial','loading'].includes(summary.status)||
+     !roles.includes(ownRole)||!slots.some(s=>s.role===ownRole))return {};
+  return {[ownRole]:{member:'offline:'+summary.session,mass:familiarMass(mass),usage:cleanChampionUsage(summary.usage)}};
+ }
+ if(!['loading','ready','partial'].includes(summary.status))return {};
  const cell=client.session?.localPlayerCellId,bound=Number.isInteger(cell)?slots.filter(slot=>slot.clientCellId===cell):[];
  if(Number.isInteger(cell)&&client.session?.myTeam?.filter(player=>player.cellId===cell).length>1)return {};
  const planned=slots.filter(slot=>slot.party),single=['party','context'].includes(scope)&&Number.isInteger(cell)&&cell>=0&&cell<30&&client.session?.myTeam?.filter(player=>player.cellId===cell).length===1&&planned.length===1&&!planned[0].locked&&(!Number.isInteger(planned[0].clientCellId)||planned[0].clientCellId===cell)?planned[0].role:'';

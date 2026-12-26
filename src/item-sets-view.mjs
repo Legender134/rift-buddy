@@ -1,8 +1,11 @@
+import {resolveEquipmentPlan} from './core/equipment-plan.mjs';
 import {createItemSet} from './core/item-sets.mjs';
 import {escape as e,button} from './ui.mjs';
 export function itemSetControls(champion,build,data,{view='drawer',statuses=new Map(),readOnly=false}={}){
  let itemSet;try{itemSet=createItemSet(champion,build,data);}catch(error){return `<p class="item-set-status" role="status">${e(error.message)}</p>`;}
+ const {route}=resolveEquipmentPlan({data,build,enabled:false});
+ const preview=route.map(i=>`<p class="item-set-hint"><b>${e(i.name)}</b> · ${e(i.reason)}</p>`).join('');
  const fingerprint=JSON.stringify(itemSet),status=statuses.get(fingerprint),plan=[champion.id,build.role,build.mode].join(':');
  const extra=`data-itemset-view="${e(view)}" data-plan="${e(plan)}"`;
- return `<div class="item-set-controls" data-itemset-fingerprint="${e(fingerprint)}"><div class="item-set-actions">${button('import-item-set','导入商店装备集','upload','primary small',extra+(readOnly?' disabled title="队友配置仅供查看"':''))}${button('export-item-set','导出 JSON','download','small',extra)}${status?.needsAuthorization?button('authorize-item-set','确认权限并导入','link','small',extra):''}</div><details class="item-set-help"><summary>使用说明</summary><p class="item-set-hint">只留当前一套开黑搭子配装，自建装备集保留。下局在商店「装备集」查看。</p><p class="item-set-hint">导出的 JSON 可在客户端“藏品 → 装备”中导入。</p></details><p class="item-set-status ${status?.error?'text-gold':''}" role="status" aria-live="polite">${e(status?.text||'')}</p></div>`;
+ return `<div class="item-set-controls" data-itemset-fingerprint="${e(fingerprint)}"><div class="item-set-actions">${button('import-item-set','导入商店装备集','upload','primary small',extra+(readOnly?' disabled title="队友配置仅供查看"':''))}${button('export-item-set','导出 JSON','download','small',extra)}${status?.needsAuthorization?button('authorize-item-set','确认权限并导入','link','small',extra):''}</div><details class="item-set-help"><summary>装备方案与使用说明</summary>${preview}<p class="item-set-hint">只留当前一套开黑搭子配装，自建装备集保留。下局在商店「装备集」查看。</p><p class="item-set-hint">导出的 JSON 可在客户端“藏品 → 装备”中导入。</p></details><p class="item-set-status ${status?.error?'text-gold':''}" role="status" aria-live="polite">${e(status?.text||'')}</p></div>`;
 }

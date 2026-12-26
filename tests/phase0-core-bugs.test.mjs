@@ -34,7 +34,7 @@ test('only a conflicting pick by the local cell breaks a locked pick across a ro
   assert.equal(tracker.flashSlot(), undefined);
 });
 
-const ultimateIds = [1011,1088,1112,1194,1211,1344,1349,1413,2118,2134];
+const ultimateIds = [1011,1088,1112,1194,1211,1344,1349,1413,2118,3055,3118];
 const hex = {
   patch:'16.22', version:'16.22.1',
   sources:{
@@ -48,7 +48,7 @@ const hex = {
   items:{},
 };
 
-test('Back to Basics conflicts with all ten ultimate augments in offers and community evidence', () => {
+test('Back to Basics conflicts with known ultimate augments in offers and community evidence', () => {
   const candidate = {mode:'hex', source:'bilibili', hero:'Ahri', title:'Hex build',
     url:'https://www.bilibili.com/video/BV12vWG6gEY9', publishedAt:'2026-11-28T12:00:00Z'};
   const offers = ids => evaluateHexOffers({data:hex, hero:'Ahri', owned:[1004], offers:ids});
@@ -63,7 +63,7 @@ test('Back to Basics conflicts with all ten ultimate augments in offers and comm
     const radar = verifyCommunityCandidate({...candidate, augmentIds:[1004,id]}, hex, {now:Date.parse(candidate.publishedAt)});
     assert.equal(radar.evidenceTier, 'conflict-warning', String(id));
   }
-  const allConflict = offers([1349,1413,2134]);
+  const allConflict = offers([1349,1413,3118]);
   assert.equal(allConflict.bestId, null);
   assert.equal(allConflict.rerollSuggested, true);
   const unverified=evaluateHexOffers({data:hex, hero:'Ahri', owned:[1004,1047], offers:[1011,1048,1058]});

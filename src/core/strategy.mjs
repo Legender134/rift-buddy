@@ -2,11 +2,19 @@ import {profile} from './rules.mjs';
 import {COOPERATION_SKILLS} from './cooperation-skills.mjs';
 
 export const TEMPOS={early:'抓人节奏',teamfight:'团战连招',protect:'保护核心',poke:'控制消耗',growth:'发育与会合'};
+export const saturation=count=>1-Math.exp(-1.1*count);
 export function strategyTraits(analysis,combo){
  const t=analysis.traits,control=Array.isArray(analysis.members)?analysis.members.some(m=>COOPERATION_SKILLS[m.champion]?.[3]):t.engage>0;
  // Sustain describes output, not ally protection. An area spell or a dash
  // alone cannot establish a reviewed control opener either.
- const values={early:control?t.engage*2:0,teamfight:t.aoe*2+(control?t.engage:0),protect:t.peel?t.peel*3+t.sustain:0,poke:t.poke*3,growth:control?1:4+t.sustain*2+t.aoe};
+ const setup=control?saturation(t.engage):0,roam=saturation(Math.min(t.mobility||0,t.burst||0));
+ const values={
+  early:Math.max(4*setup,4*roam)+saturation(t.cleanup||0),
+  teamfight:3*saturation(t.aoe)+Math.max(setup,2*saturation(t.zone||0)),
+  protect:t.peel?4*saturation(t.peel)+2*saturation(t.sustain):0,
+  poke:5*saturation(t.poke),
+  growth:control?1:2+2*saturation(t.sustain),
+ };
  if(Object.hasOwn(values,combo?.tempo))values[combo.tempo]+=6;
  return values;
 }

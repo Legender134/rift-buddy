@@ -19,7 +19,8 @@ export function hexOverlayState(result){
    notes.push(`【${badge}】${match.title} · ${match.evidenceScope}`);
   }
   const synergy=card.synergies.find(note=>note!==`社区套路成型「${match?.title}」`);
-  if(synergy&&!conflict)notes.push(synergy);
+  const reason=synergy||card.why?.find(note=>note.includes('第 2 轮'))||card.why?.[0];
+  if(reason&&!conflict)notes.push(reason);
   const field=conflict?'conflicts':'synergies';
   return {...card,[field]:[notes.join(' · '),...card[field].slice(1)]};
  });

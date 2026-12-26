@@ -73,6 +73,13 @@ function enemyPressures(enemy){
  if(p.damage==='ap')tags.add('magic');
  return tags;
 }
+// Smooth evidence from small source rows without treating a mechanism match
+// as a win-rate comparison or a sample of games against this enemy.
+const confidence=samples=>samples>0?samples/(samples+200):0;
+function weightedChoice(row){
+ const weight=confidence(row.option.samples);
+ return {...row,confidence:weight,score:row.score*(.65+.35*weight)};
+}
 function matchingRule(rules,eligible,tags,role){return rules.filter(r=>(!r.role||r.role===role)&&r.tags.some(t=>tags.has(t))&&eligible(r)).sort((a,b)=>b.score-a.score)[0];}
 // Live draft suggestions are a separate preview. They neither select a
 // highest-probability enemy as the actual lane opponent nor mutate any saved
@@ -88,11 +95,11 @@ export function contextualPreparationChoices({data,selection,build,enemies=[]}={
  };
  const suggestions=[];
  const currentRune=evaluate(runeRules,rule=>has(build.runePage,rule.perk));
- const runes=build.runeOptions.filter(option=>option.source==='OP.GG'&&option.samples>=Math.max(200,(build.runeOptions[0]?.samples||0)*.05)&&validateRunePage(option.page,data.runes)).map(option=>({option,...evaluate(runeRules,rule=>has(option.page,rule.perk))})).sort((a,b)=>b.score-a.score||b.option.samples-a.option.samples);
- const rune=runes[0];if(rune&&rune.option.id!==build.selectedRuneId&&rune.score>currentRune.score+2)suggestions.push({kind:'rune',id:rune.option.id,name:rune.hits[0].rule.title,page:rune.option.page,samples:rune.option.samples,hits:rune.hits.map(({enemy,rule})=>({enemy:enemy.champion,why:rule.why,cost:rule.cost})),fields:{runeId:rune.option.id,customRunePage:undefined}});
+ const runes=build.runeOptions.filter(option=>option.source==='OP.GG'&&option.samples>0&&validateRunePage(option.page,data.runes)).map(option=>({option,...evaluate(runeRules,rule=>has(option.page,rule.perk))})).map(weightedChoice).sort((a,b)=>b.score-a.score||b.option.samples-a.option.samples);
+ const rune=runes[0];if(rune&&rune.option.id!==build.selectedRuneId&&rune.score>currentRune.score+2)suggestions.push({kind:'rune',id:rune.option.id,name:rune.hits[0].rule.title,page:rune.option.page,samples:rune.option.samples,confidence:rune.confidence,hits:rune.hits.map(({enemy,rule})=>({enemy:enemy.champion,why:rule.why,cost:rule.cost})),fields:{runeId:rune.option.id,customRunePage:undefined}});
  const currentCore=build.reference.core[build.selectedCoreIndex].items.filter(id=>build.items.some(item=>Number(item.id)===id)),currentEquipment=evaluate(coreRules,rule=>rule.ids.some(id=>currentCore.includes(id)));
- const cores=build.reference.core.map((option,index)=>({option,index,...evaluate(coreRules,rule=>rule.ids.some(id=>option.items.includes(id)))})).filter(row=>!build.unavailableCoreRoutes?.[row.index]&&row.option.samples>=Math.max(200,(build.reference.core[0]?.samples||0)*.05)).sort((a,b)=>b.score-a.score||b.option.samples-a.option.samples);
- const core=cores[0];if(core&&core.index!==build.selectedCoreIndex&&core.score>currentEquipment.score+2)suggestions.push({kind:'core',id:'core-'+core.option.items.join('-'),name:core.hits[0].rule.title,items:core.option.items,samples:core.option.samples,hits:core.hits.map(({enemy,rule})=>({enemy:enemy.champion,why:rule.why,cost:rule.cost})),fields:{coreId:'core-'+core.option.items.join('-'),coreIndex:core.index,coreAuto:undefined}});
+ const cores=build.reference.core.map((option,index)=>({option,index,...evaluate(coreRules,rule=>rule.ids.some(id=>option.items.includes(id)))})).filter(row=>!build.unavailableCoreRoutes?.[row.index]&&row.option.samples>0).map(weightedChoice).sort((a,b)=>b.score-a.score||b.option.samples-a.option.samples);
+ const core=cores[0];if(core&&core.index!==build.selectedCoreIndex&&core.score>currentEquipment.score+2)suggestions.push({kind:'core',id:'core-'+core.option.items.join('-'),name:core.hits[0].rule.title,items:core.option.items,samples:core.option.samples,confidence:core.confidence,hits:core.hits.map(({enemy,rule})=>({enemy:enemy.champion,why:rule.why,cost:rule.cost})),fields:{coreId:'core-'+core.option.items.join('-'),coreIndex:core.index,coreAuto:undefined}});
  return suggestions;
 }
 function sourcePage(option,ref){return {...option,kind:option.source==='OP.GG'?ref?.opponent?'OP.GG 所选对手完整页':'OP.GG 同位置完整页':option.source==='个人自选'?'个人自选，无统计样本':'机制完整页',patch:option.patch||MATCHUP_PREPARATION_PATCH,opponent:option.source==='OP.GG'?ref?.opponent:null,samples:option.samples||0};}
@@ -120,12 +127,12 @@ export function matchupPreparation({data,selection,enemyIds=[],targetId='',publi
   if(runes.length===2)break;const {option,rule}=row,family=rule?.key||[option.page.selectedPerkIds[0],option.page.subStyleId,'reference'].join(':');if(families.has(family))continue;families.add(family);
   runes.push({id:option.id,name:option.name,page:option.page,selected:option.id===b.selectedRuneId&&(!scoped||b.sourceOpponent===enemy.id),title:rule?.title||'同位置的另一套完整页',why:rule?.why||'当前没有命中这套完整页的专门对位取舍，可按实际触发条件比较；不是对位排名。',cost:rule?.cost||'更换基石、副系或碎片会改变收益；请核对与当前页的全部差异。',triggers:[...triggerNotes(option.page,data),...(mechanism?.runeCondition?[mechanism.runeCondition]:[])],source:sourcePage(option,choices.reference),matched:!!rule,selection:{...choiceSelection,runeId:option.id}});
  }
- const coreRows=(base?.reference?.core||[]).map((core,index)=>{const rule=matchingRule(coreRules,r=>r.ids.some(id=>core.items.includes(id)),tags,selection.role);return {core,index,rule,score:rule?.score||0};}).sort((a,c)=>c.score-a.score||(c.core.samples||0)-(a.core.samples||0));
+ const coreRows=(base?.reference?.core||[]).map((core,index)=>{const rule=matchingRule(coreRules,r=>r.ids.some(id=>core.items.includes(id)),tags,selection.role);return {core,index,rule,score:(rule?.score||0)*(.65+.35*confidence(core.samples))};}).sort((a,c)=>c.score-a.score||(c.core.samples||0)-(a.core.samples||0));
  const cores=[],coreSeen=new Set();
  for(const {core,index,rule} of coreRows){
   if(cores.length===2)break;const id='core-'+core.items.join('-');if(coreSeen.has(id))continue;
   const preview=coreSelection(data,choiceSelection,core,index);if(!preview)continue;coreSeen.add(id);
-  cores.push({id,index,items:core.items.map(id=>data.items[id]),title:rule?.title||'同位置常用核心路线',why:rule?.why||'当前没有命中专门的对位装备取舍；保留常用核心或按实际局势比较其他路线。',cost:[rule?.cost||'当前三件来源不代表固定后期六件，核心与符文样本不是联合统计。',mechanism?.equipmentCondition,'选择核心会清除旧的后期装备计划。'].filter(Boolean).join(' '),source:{...core,kind:scoped?'OP.GG 所选对手核心':base.reference.source,patch:base.reference.patch,opponent:scoped?.opponent,samples:core.samples||0},selected:b.selectedCoreId===id&&b.loadoutId==='default'&&(!scoped||b.sourceOpponent===enemy.id),switchesLoadout:b.loadoutId!=='default',page:preview.build.runePage,priority:preview.build.priority,selection:preview.selection});
+  cores.push({id,index,confidence:confidence(core.samples),items:core.items.map(id=>data.items[id]),title:rule?.title||'同位置常用核心路线',why:rule?.why||'当前没有命中专门的对位装备取舍；保留常用核心或按实际局势比较其他路线。',cost:[rule?.cost||'当前三件来源不代表固定后期六件，核心与符文样本不是联合统计。',mechanism?.equipmentCondition,'选择核心会清除旧的后期装备计划。'].filter(Boolean).join(' '),source:{...core,kind:scoped?'OP.GG 所选对手核心':base.reference.source,patch:base.reference.patch,opponent:scoped?.opponent,samples:core.samples||0},selected:b.selectedCoreId===id&&b.loadoutId==='default'&&(!scoped||b.sourceOpponent===enemy.id),switchesLoadout:b.loadoutId!=='default',page:preview.build.runePage,priority:preview.build.priority,selection:preview.selection});
  }
  const skills=choices.skillChoices.filter(o=>o.source==='OP.GG').slice(0,3).map(o=>({...o,selected:b.selectedSkillId===o.id&&(!scoped||b.sourceOpponent===enemy.id),source:sourcePage(o,choices.reference),selection:{...choiceSelection,skillId:o.id}}));
  return {context,sourceScoped:!!scoped,sourceFilter:normalizeBuildSource(data.buildSource),sourcePatch:scoped?.patch,enemy:{id:enemy.id,name:enemy.name},champion:{id:champion.id,name:champion.name},role:selection.role,current:{page:b.runePage,runeName:b.selectedRune?.name,coreId:b.selectedCoreId,loadoutId:b.loadoutId,items:b.items.filter(item=>!item.tags?.includes("Boots")).slice(0,3),triggers:b.runePage?triggerNotes(b.runePage,data):[]},runes,cores,skills,

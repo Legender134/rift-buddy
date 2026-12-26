@@ -5,7 +5,7 @@ import {formatHexPoints} from './core/hex-format.mjs';
 
 const api=window.hexScan,root=document.getElementById('hex-scan-root');
 const sampleNumber=new Intl.NumberFormat('zh-CN');
-const tierLabels=Object.freeze({S:'优先',A:'稳健',B:'可用',C:'慎选','—':'样本少'});
+const tierLabels=Object.freeze({S:'优先',A:'稳健',B:'可用',C:'慎选',D:'偏弱','—':'待核对'});
 let state=null;
 
 const imgSrc=(kind,id)=>state?.images?.[kind+'/'+id]||'../data/images/'+kind+'/'+id+'.png';
@@ -42,17 +42,18 @@ function statRow(label,rate,delta,missing='—',baseline=''){
 
 function stats(card,ownedCount){
  const combo=card.comboStat;
+ const missing=ownedCount?(card.evidenceStatus?.combo||'暂无双卡联合记录'):'暂无已选记录';
  const context=combo?.partnerName?
   (combo.scope==='global'?`${combo.heroCount} 英雄估算 · 配 ${combo.partnerName}`:`配 ${combo.partnerName}`):'';
  return `<div class="scan-stats">
-  ${statRow('单选胜率',card.winRate,card.delta,'—','较英雄基准 ')}
-  ${statRow('组合协同',combo?.winRate,combo?.delta,ownedCount?'样本不足':'暂无已选记录')}
-  ${context?`<p class="scan-partner">${e(context)}</p>`:''}
+  ${statRow('单选胜率',card.withheld?null:card.winRate,card.withheld?null:card.delta,card.withheld?'来源隐藏':card.confidence||'—','较英雄基准 ')}
+  ${statRow('组合协同',combo?.winRate,combo?.delta,missing)}
+  ${context?`<p class="scan-partner">${e(context+' · 联合局数未知')}</p>`:''}
  </div>`;
 }
 
 function cardNote(card){
- const conflict=card.conflicts[0],synergy=card.synergies[0];
+ const conflict=card.conflicts[0],synergy=card.synergies[0]||card.why?.find(note=>note.includes('第 2 轮'))||card.why?.find(note=>!note.includes(' · 单卡 ')&&!note.includes('联合统计'));
  if(conflict){
   const ultimate=conflict.includes('终极技能');
   const warning=ultimate?(card.id===1004?'禁用大招 R':'大招 R 已禁用'):'机制冲突';
@@ -65,8 +66,8 @@ function cardFooter(card,verdict,{picked,diagnostic,conflict,layoutVersion}){
  const items=(card.keyItems||[]).map(item=>`<img class="${item.signature?'is-sig':''}" src="${e(imgSrc('item',item.id))}" alt="${e(item.name)}" title="${e(item.name)}">`).join('');
  const samples=Number.isSafeInteger(card.games)&&card.games>0
   ?`${Number.isFinite(card.winRate)?'':'选取 '}${sampleNumber.format(card.games)} 局`
-  :card.opggFeatured?'OP.GG 推荐':'样本待核';
- const source=[samples,verdict?.source,verdict?.patch].filter(Boolean).join(' · ');
+  :card.opggFeatured?'OP.GG 推荐':'仅机制参考';
+ const source=[samples,card.confidence,verdict?.source,verdict?.patch].filter(Boolean).join(' · ');
  return `<footer class="scan-foot">
   <div class="scan-foot-left">
    ${conflict?'<b class="scan-skip">建议跳过</b>':''}
@@ -133,15 +134,16 @@ function render(value){
   const refreshedClass=refreshed.has(index)?' is-refreshed':'';
   if(!card)return `<article class="scan-card hud-surface${refreshedClass}"><p class="scan-note">${value.kind==='scanning'?'识别中…':'未识别'}</p></article>`;
 
-  const conflict=card.conflicts.length>0,tier=conflict?'C':card.tier;
+  const conflict=card.conflicts.length>0,tier=conflict?(card.tier==='D'?'D':'C'):card.tier;
   const recommended=complete&&!conflict&&!owned.has(card.id)&&card.recommended&&verdict.bestId===card.id;
-  const tierLabel=conflict?'冲突':recommended&&tier==='S'?'首选':tierLabels[tier];
+  const pickLabel=verdict.decisionLabel==='差距接近按玩法任选'?'接近':verdict.decisionLabel==='优先参考'?'参考':'首选';
+  const tierLabel=conflict?'冲突':recommended&&tier==='S'?pickLabel:tierLabels[tier];
   const cardClass=conflict?' is-conflict':recommended?' is-best':'';
-  return `<article class="scan-card hud-surface${cardClass}${refreshedClass}">
+  return `<article class="scan-card hud-surface${cardClass}${refreshedClass}" title="${e([recommended&&verdict.decisionLabel,...(card.why||[]),card.whenToPick].filter(Boolean).join(' · '))}">
    <header class="scan-head">
     <img src="${e(imgSrc('augment',card.id))}" alt="">
     <b class="scan-name">${e(card.name||value.slots[index].name||'强化 #'+card.id)}</b>
-    <span class="scan-tier" data-tier="${e(tier)}">${e(tier)} ${e(tierLabel)}${recommended&&tier!=='S'?'<small>首选</small>':''}</span>
+    <span class="scan-tier" data-tier="${e(tier)}">${e(tier)} ${e(tierLabel)}${recommended&&tier!=='S'?'<small>'+e(pickLabel)+'</small>':''}</span>
    </header>
    ${stats(card,owned.size)}
    ${cardNote(card)}

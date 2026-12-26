@@ -7,11 +7,15 @@ import {isDeepStrictEqual} from 'node:util';
 import vm from 'node:vm';
 import {gzipSync} from 'node:zlib';
 import game from '../data/game.json' with {type: 'json'};
+import builds from '../data/hex-builds.json' with {type:'json'};
+import {renderHexComparison} from '../src/hex-view.mjs';
+import {companionView} from '../src/companion-view.mjs';
 import {communityRadarFeedRelease, decodeCommunityRadarAsset} from '../services/community-radar-feed.mjs';
 import {createLcuEventSubscriber} from '../services/lcu-events.mjs';
 import {publishCommunityRadarFeed} from '../services/community-radar-publish.mjs';
 import {feedHash} from '../services/data-feed.mjs';
 import * as hexMatcher from '../services/hex-card-matcher.mjs';
+import {sanitizeLive} from '../services/live-client.mjs';
 import {sanitizePublicEvents} from '../services/live-events.mjs';
 import {createPostGameLifecycle} from '../services/post-game-lifecycle.mjs';
 import {parsePostGameReport} from '../services/post-game.mjs';
@@ -597,7 +601,7 @@ test('Hex compares eligible historical entries without estimating a reroll or in
   assert.equal(popularity.mode, 'popularity');
   assert.equal(popularity.comparison, null);
   assert.equal(popularity.bestId,null);
-  const conflictOffers = [1349, 1413, 2134];
+  const conflictOffers = [1349, 1413, 3118];
   const conflict = verdictFor([...poolRows, ...conflictOffers.map(id => hexStat(id, 5)), hexStat(1004, 0)], {
     offers: conflictOffers, owned: [1004]
   });
@@ -852,14 +856,17 @@ test('LCU WAMP retries quietly, rotates authentication and cancels stale socket 
   assert.deepEqual(diagnostics, []);
 });
 
-async function hexScannerFixture(t, {hero='Ahri',gameId='321',probeStaticFrames=false}={}) {
+async function hexScannerFixture(t, {hero='Ahri',gameId='321',probeStaticFrames=false,bundled=false}={}) {
   const windows = [], handlers = new Map(), results = [], diagnostics = [], timers = new Map(), picks = [];
   const area = {x: 0, y: 0, width: 1280, height: 720};
   const display = {id: 'display', bounds: area, workArea: area, scaleFactor: 1};
-  const data = hexFixture([0, 1, 2, 12].map((delta, i) => hexStat(20001 + i, delta)));
-  for (const augment of data.augments) augment.key ??= 'FixtureAugment' + augment.id;
-  data.augments.push({id: 20005, key: 'FixtureAugment20005', name: 'Disabled augment', rarity: 'kGold', catalogEnabled: false});
-  if (!data.augments.some(augment => augment.id === 1156)) data.augments.push({id:1156, key:'FixtureAugment1156', name:'Fixture augment'});
+  const data = bundled ? {...game,hexBuilds:builds.entries} : hexFixture([0, 1, 2, 12].map((delta, i) => hexStat(20001 + i, delta)));
+  if(!bundled){
+    for (const augment of data.augments) augment.key ??= 'FixtureAugment' + augment.id;
+    data.augments.push({id: 20005, key: 'FixtureAugment20005', name: 'Disabled augment', rarity: 'kGold', catalogEnabled: false});
+    if (!data.augments.some(augment => augment.id === 1156)) data.augments.push({id:1156, key:'FixtureAugment1156', name:'Fixture augment'});
+  }
+  let lastEvaluation;
   let inventory = {inventory: [{id: 9000, count: 1}], inventoryKnown: true};
   let frame = {ids: [20001, 20002, 20003], status: 'ok', shade: 20};
   let cursor = {x: 0, y: 0};
@@ -890,7 +897,7 @@ async function hexScannerFixture(t, {hero='Ahri',gameId='321',probeStaticFrames=
   const readStatus=vm.runInContext('async()=>{'+earlyStatusRead+observeStatusRound+'}',mainContext);
   await mainHex.observeHexRound();
   const change = (operation,id,hero='Ahri')=>roundStore.change({...currentRound(hero),operation,id},data);
-  if(hero&&gameId)change('own',1156);
+  if(hero&&gameId&&!bundled)change('own',1156);
 
   class MockWindow extends EventEmitter {
     constructor({x,y,width,height}) {
@@ -949,7 +956,7 @@ async function hexScannerFixture(t, {hero='Ahri',gameId='321',probeStaticFrames=
           rows: frame.ids.flatMap((id,slot)=>{
             if(!id)return [];
             const x = count===4 ? 148+slot*220 : 233+slot*240;
-            return [{text:'Augment '+id,x,y:128,width:130,height:20}];
+            return [{text:bundled?data.augments.find(a=>a.id===id).name:'Augment '+id,x,y:128,width:130,height:20}];
           }),
           status: frame.status
         };
@@ -958,7 +965,7 @@ async function hexScannerFixture(t, {hero='Ahri',gameId='321',probeStaticFrames=
     },
     '../src/core/hex-augment-tiers.mjs': {
       buildHexOwnedEquipmentPlan,
-      evaluateHexOffers: input => { evaluations++; return evaluateHexOffers(input); }
+      evaluateHexOffers: input => { evaluations++; lastEvaluation=input; return evaluateHexOffers(input); }
     },
     '../src/core/hex-auto-session.mjs': {createHexAutoSession},
     '../src/core/hex-hud-layout.mjs': {computeHexHudBounds},
@@ -978,7 +985,7 @@ async function hexScannerFixture(t, {hero='Ahri',gameId='321',probeStaticFrames=
     readDiagnosticImage: async () => image(),
     root: process.cwd(), getData: () => data, getHero: () => hero, getOwned: hero => currentRound(hero)?.owned||[],
     getRecordedId: hero => currentRound(hero)?.recordedId,
-    getLiveInventory: () => inventory, getGameBounds: () => area, getCaptureBounds: () => area, isQuitting: () => false, probeStaticFrames,
+    getLiveInventory: () => bundled&&!mainContext.latestLive?null:inventory, getGameBounds: () => area, getCaptureBounds: () => area, isQuitting: () => false, probeStaticFrames,
     onPick: async (id,hero,offerGameId,opts) => {
       picks.push(id);
       if (!await decidePick()) return false;
@@ -999,10 +1006,18 @@ async function hexScannerFixture(t, {hero='Ahri',gameId='321',probeStaticFrames=
 
   const sender = win => ({sender: win.webContents, senderFrame: win.webContents.mainFrame});
   return {
-    scanner, results, diagnostics, handlers, sender, picks, currentRound:()=>currentRound('Ahri'),evaluations:()=>evaluations,
+    scanner, results, diagnostics, handlers, sender, picks, currentRound:()=>currentRound(hero||'Ahri'),evaluations:()=>evaluations,
+    data,latestClient,roundStore,
     hud: windows.find(win => win.path.endsWith('hex-hud.html')),
     overlay: () => windows.findLast(win => win.path.endsWith('hex-scan.html')),
     setInventory(value) { inventory = value; },
+    setPublicLive(live) {
+      mainContext.latestLive=live;
+      mainContext.activeHexLive=()=>mainContext.latestLive;
+      data.champions=game.champions;
+      mainHex.syncHexScannerContext();
+    },
+    lastEvaluation:()=>lastEvaluation,
     setCursor(point) { cursor = point; },
     setFrame(ids, {status=ids.some(Boolean)?'ok':'empty',shade=(frame.shade+20)%256}={}) { frame={ids,status,shade}; },
     setCaptureGate(fn) { beforeCapture=fn; },
@@ -1026,6 +1041,95 @@ async function hexScannerFixture(t, {hero='Ahri',gameId='321',probeStaticFrames=
     call: (win, channel, ...args) => handlers.get(channel)(sender(win), ...args)
   };
 }
+
+function assertHexViews(f,verdict,bestId){
+  const round=f.currentRound(),{hero,options,owned}=round;
+  assert.equal(verdict.bestId,bestId);
+  const handbook=renderHexComparison({data:f.data,hero,round,options,owned});
+  const sidebar=companionView({data:f.data,client:f.latestClient,hexRound:round,tab:'plan',slots:[]});
+  for(const html of [handbook,sidebar]){
+    assert.ok(html.includes(verdict.summary),verdict.summary);
+    if(!bestId)assert.doesNotMatch(html,/推荐【/);
+  }
+}
+
+test('a partial Jinx four-card scan stays incomplete in both views across correction and undo',async t=>{
+  const f=await hexScannerFixture(t,{hero:'Jinx',bundled:true});
+  f.setInventory(null);
+  f.setPublicLive(null);
+  f.setFrame([1077,3078,1328,null]);
+  const scan=await f.scanner.scan();
+  assert.deepEqual(f.currentRound().options,[1077,3078,1328]);
+  assert.equal(f.currentRound().expectedCount,4);
+  assertHexViews(f,scan.verdict,null);
+  const change=(operation,id)=>f.handlers.get('hex-round')({...f.currentRound(),operation,id});
+  await change('own',1077);
+  await change('remove',1077);
+  assertHexViews(f,scan.verdict,null);
+  await change('compare',3081);
+  assertHexViews(f,evaluateHexOffers({data:f.data,hero:'Jinx',offers:[1077,3078,1328,3081]}),3081);
+  await change('compare',3081);
+  assertHexViews(f,scan.verdict,null);
+  f.roundStore.closeOffer('Jinx','321');
+  assert.equal(f.currentRound().expectedCount,undefined);
+  f.roundStore.replaceOptions('Jinx',[1077],f.data,{trackOffer:true,expectedCount:4});
+  assert.equal(f.roundStore.reset(f.currentRound()).expectedCount,undefined);
+});
+
+test('Camille scanner, handbook and sidebar share only confirmed inputs for this game and hero',async t=>{
+  const f=await hexScannerFixture(t,{hero:'Camille',bundled:true});
+  f.setFrame([1048,1030,1068,1996]);
+  const live={champion:'Camille',mode:'hex',teamKnown:true,round:2,
+    roster:[{champion:'Jinx',side:'ally'},{champion:'Zed',side:'enemy'},{champion:'Unknown',side:'enemy'}]};
+  f.setInventory({inventory:[{id:3078,count:1,extra:'private'}],inventoryKnown:true});
+  f.setPublicLive(live);
+  const scan=await f.scanner.scan();
+  assertHexViews(f,scan.verdict,1996);
+  assert.deepEqual(f.currentRound().decisionContext,{liveInventory:[{id:3078,count:1}],inventoryKnown:true,
+    round:2,allies:['Jinx'],enemies:['Zed']});
+  const {revision}=f.roundStore.snapshot();
+  f.setPublicLive({...live});
+  assert.equal(f.roundStore.snapshot().revision,revision);
+  f.setInventory({inventory:[{id:3078,count:1}],inventoryKnown:false});
+  f.setPublicLive({...live,round:undefined,teamKnown:false});
+  assert.ok(f.roundStore.snapshot().revision>revision);
+  assert.deepEqual(f.currentRound().decisionContext,{liveInventory:null,inventoryKnown:false,round:null,allies:[],enemies:[]});
+  assertHexViews(f,evaluateHexOffers({data:f.data,hero:'Camille',offers:f.currentRound().options}),1048);
+  f.setPublicLive({...live,champion:'Jinx'});
+  assert.equal(f.currentRound().decisionContext,undefined);
+  f.setPublicLive(live);
+  await f.identifyGame('322');
+  assert.equal(f.currentRound().gameId,'322');
+  assert.deepEqual(f.currentRound().options,[]);
+  assert.deepEqual(f.currentRound().decisionContext,{liveInventory:null,inventoryKnown:false,round:null,allies:[],enemies:[]});
+});
+
+test('the scanner refreshes confirmed round and public champions independently of inventory',async t=>{
+  const f=await hexScannerFixture(t);
+  const player=(name,team)=>({riotId:name,team,rawChampionName:'game_character_displayname_'+name});
+  const live=sanitizeLive({riotId:'Ahri'},[player('Ahri','ORDER'),player('Jinx','ORDER'),player('Zed','CHAOS'),
+    player('Unknown','CHAOS'),player('Talon',null)],{mapNumber:12,gameMode:'KIWI',round:2},game.champions);
+  f.setPublicLive(live);
+  await f.scanner.scan();
+  const input=f.lastEvaluation();
+  assert.equal(input.round,2);
+  assert.deepEqual([...input.allies],['Jinx']);
+  assert.deepEqual([...input.enemies],['Zed']);
+  const evaluations=f.evaluations();
+  f.setPublicLive({...live});
+  await f.scanner.syncHud();
+  assert.equal(f.evaluations(),evaluations,'equivalent context keeps the cached score');
+  f.setPublicLive({...live,round:3});
+  await f.scanner.syncHud();
+  assert.equal(f.lastEvaluation().round,3);
+  f.setPublicLive({...live,round:3,teamKnown:false});
+  await f.scanner.syncHud();
+  assert.deepEqual([...f.lastEvaluation().enemies],[]);
+  f.setPublicLive({...live,round:undefined,teamKnown:false});
+  await f.scanner.syncHud();
+  assert.equal(f.lastEvaluation().round,null,'an owned augment is not a round number');
+  assert.equal(f.lastEvaluation().allies.length+f.lastEvaluation().enemies.length,0);
+});
 
 test('Hex scan overrides validate the sender and catalog, recompute the verdict and publish live corrections', async t => {
   const f = await hexScannerFixture(t);

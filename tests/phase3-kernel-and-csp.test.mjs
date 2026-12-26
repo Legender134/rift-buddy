@@ -142,8 +142,8 @@ test('kernel window-source-tracker tracks per-window epochs, helper locks and in
   assert.equal(sender.listenerCount('did-start-navigation'), 0);
 });
 
-test('kernel optional-feeds wires all six optional feeds, contains check errors and flushes on activation', async () => {
-  assert.equal(OPTIONAL_FEED_SPECS.length, 6);
+test('kernel optional-feeds wires all seven optional feeds, contains check errors and flushes on activation', async () => {
+  assert.equal(OPTIONAL_FEED_SPECS.length, 7);
   const published = [];
   const flushed = [];
   const factories = Object.fromEntries(OPTIONAL_FEED_SPECS.map(spec => [
@@ -188,8 +188,8 @@ test('kernel optional-feeds wires all six optional feeds, contains check errors 
   assert.deepEqual(coord.dataFeed.summary(), {phase: 'legacy-ready'});
   const checkResult = await coord.dataFeed.check({force: true});
   assert.deepEqual(checkResult, {phase: 'legacy-ok'});
-  // 5 succeeding optional feeds published; 1 failing feed contained without breaking check()
-  assert.equal(published.length, 5);
+  // 6 succeeding optional feeds published; 1 failing feed contained without breaking check()
+  assert.equal(published.length, 6);
   assert.equal(extraBuildsRefreshed, 1);
   assert.ok(published.some(keys => keys.includes('buildSources') && keys.includes('catalogInfo')));
 

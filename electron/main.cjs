@@ -274,6 +274,7 @@ async function boot(){
    observeRoomMemberBindings?.();
   }
   if(previous?.guideHexScanPosition!==state.preferences.guideHexScanPosition)hexScanner?.publishPresentation?.();
+  if(previous.autoLive!==state.preferences.autoLive&&hexScanner)syncHexScannerContext();
   if((previous?.ongoing?.streamer===true)!==(state.preferences?.ongoing?.streamer===true))postgame?.refreshPrivacy();if(JSON.stringify(data.buildSource)!==JSON.stringify(normalizeBuildSource(state.preferences.buildSource))){selectBuildSource(data,state.preferences.buildSource);refreshCatalogAvailability();sharedDataFields.set('builds',data.builds);publishData(['buildSource','catalogInfo']);}if(state.preferences.autoLive===false)latestLive=null;roomUsagePublisher?.sync();postgameLifecycle?.observe();const signature=guideFeatureSignature();if(signature!==lastGuideFeatures){lastGuideFeatures=signature;guide?.publish();}
  };
  const {createPairStatisticsCache}=await import('../services/pair-statistics-cache.mjs');
@@ -330,6 +331,7 @@ async function boot(){
   prepare:(value,current,{historicalRift=false}={})=>{const staged=catalogStore.prepareCommunity(value?.catalog||null,value?.patch,current,{signedReceipt:true,historicalRift});return ()=>{staged.commit();current.catalog=staged.catalog;current.catalogInfo=staged.info;current.communityHexRoutes=value?.hexRoutes||null;communityChanged=true;};},onChange:publishCommunity});
  publishCommunity(communityFeed.summary());
  const {createHexRankingsCache}=await import('../services/hex-rankings-feed.mjs');
+ const {createHexStatisticsFeedSync}=await import('../services/hex-statistics-feed.mjs');
  const {createHexItemsFeedSync}=await import('../services/hex-items-feed.mjs');
  const {createCommunityRadarFeedSync}=await import('../services/community-radar-feed.mjs');
  const {createPairsFeedSync}=await import('../services/pairs-feed.mjs');
@@ -337,7 +339,7 @@ async function boot(){
  const {createExtraBuildsFeedSync}=await import('../services/extra-builds-feed.mjs');
  const optionalFeeds=createOptionalFeedCoordinator({
   dataRoot:path.join(storeRoot,'data'),getData:()=>data,canActivate:canActivateOptionalFeed,publishData,onCommit:()=>{optionalFeedRevision++;},onExtraBuildsUpdate:refreshCatalogAvailability,
-  factories:{createHexRankingsCache,createHexItemsFeedSync,createCommunityRadarFeedSync,createPairsFeedSync,createAbilitiesFeedSync,createExtraBuildsFeedSync},
+  factories:{createHexRankingsCache,createHexItemsFeedSync,createHexStatisticsFeedSync,createCommunityRadarFeedSync,createPairsFeedSync,createAbilitiesFeedSync,createExtraBuildsFeedSync},
   generation,legacyFeed,communityFeed,
  });
  const {dataFeed}=optionalFeeds;
@@ -600,8 +602,9 @@ async function boot(){
   const own=currentGame.current(latestClient,latestLive,data.champions,state.draft?.slots||[]),before=hexRounds.snapshot().revision;
   const continuesUnknownGame=hexScanner?.continuesUnknownGame?.(own?.id)===true;
   hexRounds.observe({connected:latestClient.connected,phase:latestClient.phase,mode:latestClient.mode?.id||own?.mode,gameId:publicClientGameId(latestClient),hero:own?.id,continuesUnknownGame},data);
-  if(typeof syncHexScannerContext==='function')syncHexScannerContext();
-  if(hexRounds.snapshot().revision!==before){publishHexRound();await syncHexGuide();}
+  const notesChanged=hexRounds.snapshot().revision!==before;
+  const published=typeof syncHexScannerContext==='function'&&syncHexScannerContext();
+  if(notesChanged){if(!published)publishHexRound();await syncHexGuide();}
  };
  const reconcileKnownGuide=(value,options)=>{
   if(!value)return guideCore.reconcileGuide(value,options);
@@ -730,18 +733,31 @@ async function boot(){
   const foreground=gameWindowForeground(observedWindows,observedAt);
   // A status read can update the scanner before the next round observation.
   // Move the existing notes and offer lock while the scanner still has the old identity.
-  if(inHexGame&&gameId&&own?.id===hero&&snap.manual?.hero===hero&&hexScanner.continuesUnknownGame?.(hero)===true&&
-   hexRounds.observe({connected:latestClient.connected,phase:latestClient.phase,mode,gameId,hero,continuesUnknownGame:true},data)){
-   publishHexRound();syncHexGuide().catch(()=>{});
-  }
-  hexScanner.setContext({active:inHexGame,foreground,gameId,hero});
+  const identified=inHexGame&&gameId&&own?.id===hero&&snap.manual?.hero===hero&&hexScanner.continuesUnknownGame?.(hero)===true&&
+   hexRounds.observe({connected:latestClient.connected,phase:latestClient.phase,mode,gameId,hero,continuesUnknownGame:true},data);
+  const live=inHexGame&&activeLive?.champion===hero?activeLive:null;
+  const session=inHexGame&&latestClient.connected&&latestClient.mode?.id==='hex'&&
+   (!latestClient.session?.gameId||String(latestClient.session.gameId)===gameId)?latestClient.session:null;
+  const publicTeam=(side,players,team)=>{
+   const roster=live?.teamKnown&&live.roster?.filter(p=>p.side===side&&!p.self);
+   if(roster?.length)return roster.map(p=>p.champion);
+   if(live?.teamKnown!==false&&players?.length)return players.map(p=>p.id);
+   return (team||[]).map(p=>p.championId);
+  };
+  hexScanner.setContext({active:inHexGame,foreground,gameId,hero,
+   round:live?.round??session?.round??null,
+   allies:publicTeam('ally',live?.allies,session?.myTeam),enemies:publicTeam('enemy',live?.enemies,session?.theirTeam)});
+  const changed=(snap.live||identified)&&hexRounds.setDecisionContext(hero,gameId,hexScanner.decisionContext(hero,gameId));
+  if(changed||identified)publishHexRound();
+  if(identified)syncHexGuide().catch(()=>{});
+  return changed||identified;
  };
  const syncScannedHexOffers=async(result)=>{
   if(!result?.hero||result.diagnosticOnly||!Array.isArray(result.slots)||(result.gameId||null)!==publicClientGameId(latestClient))return;
   const ids=result.slots.map(s=>s?.id).filter(id=>Number.isSafeInteger(id)&&id>0).slice(0,4);
   if(!ids.length&&result.comparisonInvalidated!==true)return;
   const before=hexRounds.snapshot().revision;
-  if(hexRounds.replaceOptions(result.hero,ids,data,{trackOffer:true,gameId:result.gameId||null}).revision===before)return;
+  if(hexRounds.replaceOptions(result.hero,ids,data,{trackOffer:true,gameId:result.gameId||null,expectedCount:result.slots.length}).revision===before)return;
   publishHexRound();await syncHexGuide();
  };
  const closeScannedHexOffers=(hero,gameId)=>{
@@ -812,7 +828,7 @@ async function boot(){
  });
  guard('hex-scan',async value=>triggerHexScan({hero:value?.hero,show:value?.show}));
  guard('hex-scan-file',async(value,{window})=>{
-  const selected=await openDialog({title:'选择海克斯三选一截图',properties:['openFile'],filters:[{name:'图片',extensions:['png','jpg','jpeg','webp']}]},window);
+  const selected=await openDialog({title:'选择海克斯三选一或四选一截图',properties:['openFile'],filters:[{name:'图片',extensions:['png','jpg','jpeg','webp']}]},window);
   if(selected.canceled||!selected.filePaths?.[0])return null;
   return triggerHexScan({hero:value?.hero,imagePath:selected.filePaths[0],diagnosticOnly:true,show:true});
  },true);
@@ -1751,7 +1767,7 @@ async function boot(){
  statusTimer=setInterval(()=>{if(state.preferences.autoSync!==false)status().catch(()=>{});else lcuEvents.disconnect();},1000);
  liveTimer=setInterval(()=>{if(state.preferences.autoLive===false&&latestLive){latestLive=null;guide.publish();}else pollLive().catch(()=>{});},3000);
  if(state.preferences.autoSync!==false)status().catch(()=>{});
- const checkStatistics=()=>{if(state.preferences.autoCheck!==false&&!quitting)dataFeed.check().then(info=>{if(state.preferences.autoSync===false&&!feedObservation.signed()&&(info?.phase==='pending'||communityFeed.summary().phase==='pending'))return feedObservation.recheckSigned().then(ok=>ok?dataFeed.activate():false);}).catch(()=>{});};
+ const checkStatistics=()=>{if(state.preferences.autoCheck!==false&&!quitting)dataFeed.check().then(info=>{if(state.preferences.autoSync===false&&!feedObservation.signed()&&(info?.phase==='pending'||communityFeed.summary().phase==='pending'||optionalFeeds.hasPending()))return feedObservation.recheckSigned().then(ok=>ok?dataFeed.activate():false);}).catch(()=>{});};
  dataFeedStartup=setTimeout(checkStatistics,10000);dataFeedTimer=setInterval(checkStatistics,60000);
  diagnostic(`guide-hotkey-registered ${guideHotkeyAvailable}`);
  try{const {observeWindows}=await import('../services/window-observer.mjs');const observer=await observeWindows({root,onSnapshot:value=>{

@@ -83,27 +83,32 @@ test('the replacement preview adopts the whole recommendation while preserving f
  assert.deepEqual(effects,[0,'save','publish']);
 });
 
-const tempo={...base,minimumFitScore:60,play:{tempo:'poke'},rolePools:{support:only('Lulu','Xerath')},
+const tempo={...base,minimumFitScore:60,play:{tempo:'early'},rolePools:{support:only('Lulu','Xerath')},
  slots:base.slots.map(s=>s.role==='bottom'?{...s,champion:'Jinx',locked:true}:s)};
 function preference(shared,mass){
  const member={member:'anonymous',mass,usage:{sampled:7,counts:{Lulu:7}}};
  return shared?{roomFamiliarity:[member]}:{familiarityByRole:{support:member}};
 }
-test('only positive-weight candidates passing real fit determine whether a play style is available',()=>{
+test('a tempo fallback respects positive member weight, explicit pools and actual fit',()=>{
  const page=opts=>createRecommendationSearch({...tempo,...opts}).advance();
  const unweighted=page({});
- assert.deepEqual(unweighted.rows.map(r=>[pick(r),r.recommendationFit.score]),[['Lulu',87]]);
+ assert.deepEqual(unweighted.rows.map(r=>pick(r)).sort(),['Lulu','Xerath']);
+ const originalFits=new Map(unweighted.rows.map(r=>[pick(r),r.recommendationFit.score]));
  for(const shared of [false,true]){
   for(const [mass,minimumFitScore] of [[.85,60],[1,60],[1,0]]){
    const p=page({...preference(shared,mass),minimumFitScore});
-   assert.deepEqual(recommend({...tempo,...preference(shared,mass),minimumFitScore}).map(r=>pick(r)),['Lulu']);
+   const expected=mass===1?['Lulu']:['Lulu','Xerath'];
+   assert.deepEqual(recommend({...tempo,...preference(shared,mass),minimumFitScore}).map(r=>pick(r)).sort(),expected);
    assert.equal(p.fallback,true);
-   assert.deepEqual(p.rows.map(r=>[pick(r),r.recommendationFit.score]),[['Lulu',87]]);
+   assert.deepEqual(p.rows.map(r=>pick(r)).sort(),expected);
+   for(const r of p.rows)assert.equal(r.recommendationFit.score,originalFits.get(pick(r)));
   }
   const eligible=page({...preference(shared,.85),play:{tempo:'early'},rolePools:{support:only('Lulu','Leona')}});
   assert.equal(eligible.fallback,false);
-  assert.deepEqual(eligible.rows.map(r=>pick(r)),['Leona']);
-  assert.deepEqual(page({...preference(shared,1),publicBans:['Lulu']}).rows,[]);
+  assert.deepEqual(eligible.rows.map(r=>pick(r)).sort(),['Leona','Lulu']);
+  const unavailable=page({...preference(shared,1),publicBans:['Lulu']});
+  assert.deepEqual(unavailable.rows.map(r=>pick(r)),['Xerath']);
+  assert.equal(unavailable.rows[0].utility.familiar,false);
   const same=preference(shared,1);
   const member=shared?same.roomFamiliarity[0]:same.familiarityByRole.support;
   member.usage.counts={Lux:7};
@@ -123,7 +128,7 @@ test('worker prefetch retains the qualified fallback order and discards it on a 
    setTimeout:fn=>timers.push(fn),clearTimeout(){}});
   vm.runInContext(source.replace(/^import .*;\r?\n/gm,''),context);
   const send=data=>{context.self.onmessage({data});return messages.at(-1);};
-  const input={...tempo,...preference(shared,.85),rolePools:{support:only('Lulu','Nami','Xerath')},limit:1};
+  const input={...tempo,...preference(shared,.85),rolePools:{support:only('Lulu','Nami')},limit:1};
   const first=send({requestId:1,factoryToken:1,initialize:true,factory:{champions:game.champions},input});
   assert.equal(first.search.fallback,true);assert.equal(first.search.exhausted,false);
   send({commit:first.search});send({prepareNext:first.search});timers.shift()();

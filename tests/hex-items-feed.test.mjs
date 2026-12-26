@@ -114,9 +114,9 @@ test('signed hex-items feed round-trips, caches offline, rejects tampering/downg
   },
   abilityReference:{version:'16.23.1',champions:[{id:'Ahri'},{id:'Lux'}]},
  });
- assert.equal(rows.length,7);
+ assert.equal(rows.length,10);
  assert.equal(rows.find(r=>r.id==='community-radar')?.state,'pending');
- assert.ok(rows.filter(r=>r.id!=='community-radar').every(r=>r.state==='ok'));
+ assert.ok(rows.filter(r=>!['hex-mayhem','hex-statistics','hex-community','community-radar'].includes(r.id)).every(r=>r.state==='ok'));
  assert.match(rows.find(r=>r.id==='hex-items').detail,/1 位英雄/);
  assert.match(rows.find(r=>r.id==='builds-scopes').detail,/韩国翡翠及以上/);
 });

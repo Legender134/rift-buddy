@@ -9,7 +9,7 @@ import {loadAbilities} from './abilities.mjs';
 import {loadCachedAbilitiesFeed} from './abilities-feed.mjs';
 import * as imageCache from './image-cache.mjs';
 import {applyFeedBundle,feedHash,refreshFeedMetadata} from './data-feed.mjs';
-import {prepareGameSnapshot,generationBaseIdentity,copyGeneration} from './data-generation.mjs';
+import {attachHexObservations,prepareGameSnapshot,generationBaseIdentity,copyGeneration} from './data-generation.mjs';
 import {readStartupSnapshot,readValidatedSnapshot,validSnapshot} from './data.mjs';
 import {validReferenceForUse,validHexReference,compareBuildPatches} from '../src/core/builds.mjs';
 import {validRankingReference,newerRanking} from '../src/core/rankings.mjs';
@@ -18,19 +18,24 @@ import {validateCatalog} from '../src/core/catalog.mjs';
 import {mergeHexPoolEvidence} from '../src/core/hex-pool-evidence.mjs';
 import {preferredPatchNotes} from '../src/core/patch-notes.mjs';
 import {loadCachedHexRankings} from './hex-rankings-feed.mjs';
+import {loadCachedHexStatisticsFeed} from './hex-statistics-feed.mjs';
 import {loadCachedHexItemsFeed} from './hex-items-feed.mjs';
 import {loadCachedCommunityRadarFeed} from './community-radar-feed.mjs';
+import {hexAugmentCoverage} from '../src/core/data-status.mjs';
 import {deriveLocalHexRankings} from '../src/core/hex-rankings.mjs';
 
-// Read and validate the three independent signed caches against the candidate
+// Read and validate the independent signed caches against the candidate
 // base. The same projection is used if one of them commits during preparation.
 export async function readOptionalStatistics(localRoot,next,options){
- const [signed,hexItemStats,communityRadar]=await Promise.all([
-  loadCachedHexRankings(localRoot,next,options),loadCachedHexItemsFeed(localRoot,next,options),loadCachedCommunityRadarFeed(localRoot,next,options),
+ const [signed,hexItemStats,communityRadar,hexStatistics]=await Promise.all([
+  loadCachedHexRankings(localRoot,next,options),loadCachedHexItemsFeed(localRoot,next,options),loadCachedCommunityRadarFeed(localRoot,next,options),loadCachedHexStatisticsFeed(localRoot,next,options),
  ]);
- const derived=signed?null:deriveLocalHexRankings(next);
+ // Base-file refreshes do not establish a newer Mayhem observation.
+ const {changedAt}=hexAugmentCoverage(next);
+ const derived=changedAt&&(!signed||Date.parse(changedAt)>Date.parse(signed.publishedAt))
+  ?deriveLocalHexRankings({...next,hexRankings:null,checkedAt:changedAt}):null;
  const {localDerived,...local}=derived||{};
- return {hexRankings:signed||(derived?local:null),hexRankingsSource:signed?'signed':derived?'local':null,hexItemStats,communityRadar};
+ return {hexRankings:derived?local:signed,hexRankingsSource:derived?'local':signed?'signed':null,hexItemStats,communityRadar,hexStatistics};
 }
 
 export async function readManualBase(root,{includeData=false}={}){
@@ -82,10 +87,20 @@ export async function createGameDataPreparer({bundleRoot,localRoot,catalogSummar
    }
   }
   selectBuildSource(next,buildSource()||current.buildSource);
-  if(bundle)applyFeedBundle(next,bundle,manifest);
+  if(bundle){
+   applyFeedBundle(next,bundle,manifest);
+   attachHexObservations(next.hexBuilds,bundle['hex-builds'],next);
+  }
+  // A stats-only placeholder has no build timestamp. Merge it last so a
+  // newly available OP.GG build always wins the build slot.
+  for(const [champion,ref] of Object.entries(current.hexBuilds||{})){
+   if(!ref.observationsOnly||ref.patch!==next.patch||!heroes.has(champion))continue;
+   const base=next.hexBuilds[champion]||{champion,patch:next.patch,source:'Mayhem:Meta',observationsOnly:true};
+   next.hexBuilds[champion]=mergeHexPoolEvidence(base,ref);
+  }
   const identity=generationBaseIdentity(next),matchesBundle=identity===bundledIdentity;
   Object.defineProperty(next,'gameBaseIdentity',{value:identity,enumerable:true});
-  // Kick off all three optional signed feed reads concurrently once next.hexBuilds is finalized,
+  // Kick off all optional signed feed reads concurrently once next.hexBuilds is finalized,
   // overlapping their disk I/O with image override checks and catalog validation.
   const optionalFeedsPromise=readOptionalStatistics(localRoot,next);
   // Version alone cannot authenticate values against a same-version hotfix.

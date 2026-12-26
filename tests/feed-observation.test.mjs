@@ -218,3 +218,27 @@ test('recheckSigned probes phase-only status when auto-sync is off and respects 
  assert.equal(await gate.recheckSigned(),true);
  assert.equal(reads,2);
 });
+
+test('autoSync off rechecks idle for any optional-only verified candidate, including a revoked refresh',async()=>{
+ const {readFile}=await import('node:fs/promises');
+ const {runInNewContext}=await import('node:vm');
+ const {OPTIONAL_FEED_SPECS,createOptionalFeedCoordinator}=await import('../electron/kernel/optional-feeds.cjs');
+ const code=(await readFile('electron/main.cjs','utf8')).match(/^ const checkStatistics=.*$/m)[0];
+ for(const chosen of OPTIONAL_FEED_SPECS){
+  let idle=false,rechecks=0,commits=0;
+  const data={},canActivate=()=>idle;
+  canActivate.capture=()=>Object.assign(()=>true,{refresh:async()=>idle});
+  const factories=Object.fromEntries(OPTIONAL_FEED_SPECS.map(spec=>[spec.factory,({canActivate,onUpdate})=>{
+   let candidate=false;
+   return {async check(){if(spec===chosen)candidate=!await canActivate.capture().refresh();},
+    async flushPending(){if(candidate&&canActivate()){candidate=false;commits++;onUpdate();}}};
+  }]));
+  const core={check:async()=>({phase:'ready'}),summary:()=>({phase:'ready'}),hasAccepted:()=>true,activate:async()=>{}};
+  const optionalFeeds=createOptionalFeedCoordinator({factories,canActivate,getData:()=>data,publishData(){},communityFeed:core,generation:core});
+  const {dataFeed}=optionalFeeds;
+  const feedObservation={signed:()=>idle,recheckSigned:async()=>{rechecks++;idle=true;return true;}};
+  const automatic=runInNewContext(code+'\ncheckStatistics',{dataFeed,communityFeed:core,feedObservation,optionalFeeds,state:{preferences:{autoSync:false}},quitting:false});
+  automatic();await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(rechecks,1,chosen.key);assert.equal(commits,1,chosen.key);assert.equal(optionalFeeds.hasPending(),false);
+ }
+});

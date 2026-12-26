@@ -122,7 +122,7 @@ test('Hex historical counts exclude conflicts, ties do not count as higher and n
   };
   const candidates = deltas => deltas.map((delta, i) => [21001 + i, delta]);
   const current = delta => [[20001,delta], [20002,-2], [20003,-3]];
-  const allConflicts = advice([[1349,5], [1413,5], [2134,5]], [...candidates(Array(6).fill(2)), [1011,40]], [1004]);
+  const allConflicts = advice([[1349,5], [1413,5], [3118,5]], [...candidates(Array(6).fill(2)), [1011,40]], [1004]);
   assert.equal(allConflicts.comparison,null);
   assert.equal(allConflicts.rerollSuggested,true);
   assert.equal(allConflicts.bestId,null);

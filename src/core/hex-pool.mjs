@@ -3,7 +3,7 @@ import {hexCatalogDisabled} from './hex-catalog.mjs';
 export {hexCatalogDisabled} from './hex-catalog.mjs';
 import {validCurrentHexReference,validHexReference} from './builds.mjs';
 import {hexAcquisitionRules} from './hex-mode-rules.mjs';
-import {validHexPoolRecord} from './hex-pool-evidence.mjs';
+import {validHexObservations,validHexPoolRecord} from './hex-pool-evidence.mjs';
 import {hexAugmentAcquisition,hexHandbookAugments} from './hex-acquisition.mjs';
 import {isCurrentHexData,isReadableHexData} from './hex-data-current.mjs';
 
@@ -14,7 +14,11 @@ export function hexHeroPool({data,hero,round=0,mechanism='unknown'}){
  const stage=rules.stages.find(entry=>entry.id===round),path=rules.paths.find(entry=>entry.id===round);round=stage||path?round:0;
  const champion=data.champions.find(c=>c.id===hero),ref=data.hexBuilds?.[hero];
  const reviewed=isCurrentHexData(data),readable=reviewed||isReadableHexData(data),current=!!champion&&(reviewed?validHexReference(ref,champion,data):validCurrentHexReference(ref,champion,data));
- const reference=new Set(current?ref.augmentIds:[]),bundled=readable&&champion?validHexPoolEvidence(data.hexPoolObservations||observations,hero,data.patch):null,remote=current?validHexPoolRecord(ref.poolEvidence,hero,data.patch):null,evidence=remote&&(!bundled||Date.parse(remote.fetchedAt)>Date.parse(bundled.fetchedAt))?remote:bundled,selected=new Map((evidence?.rows||[]).map(r=>[r.id,r]));
+ const reference=new Set(current?ref.augmentIds:[]);
+ const bundled=readable&&champion?validHexPoolEvidence(data.hexPoolObservations||observations,hero,data.patch):null;
+ const remote=current?validHexPoolRecord(ref.poolEvidence,hero,data.patch):readable&&champion?validHexObservations(ref,hero,data.patch):null;
+ const evidence=remote&&(!bundled||Date.parse(remote.fetchedAt)>Date.parse(bundled.fetchedAt))?remote:bundled;
+ const selected=new Map((evidence?.rows||[]).map(r=>[r.id,r]));
  const source=`https://raw.communitydragon.org/${data.patch}/game/maps/modespecificdata/kiwi.bin.json`;
  const rows=hexHandbookAugments(data,{includeDisabled:true}).map(a=>{
   const acquisition=hexAugmentAcquisition(data,a);

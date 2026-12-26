@@ -1,6 +1,8 @@
 import {createPublicKey,verify} from 'node:crypto';
 import {gzipSync} from 'node:zlib';
 import {DATA_FEED_KEYS,DATA_FEED_NAMES,DATA_FEED_MAX_PACKED,DATA_FEED_MAX_RAW,feedHash,validFeedPatch,decodeFeedFile,validateFeedBundle} from './data-feed.mjs';
+import {hexAugmentCoverage} from '../src/core/data-status.mjs';
+import {validHexPoolRecord,validHexAugmentStats,mergeHexPoolEvidence} from '../src/core/hex-pool-evidence.mjs';
 import {validSnapshot} from './data.mjs';
 import {hasCurrentCombatStats} from './champion-stats.mjs';
 import {mechanicSourceInput} from '../src/core/mechanic-source.mjs';
@@ -147,6 +149,31 @@ export function createGenerationRecipe(bundle,jobs){
  validateGenerationGame(bundle.game);
  return validateGenerationRecipe({schema:1,baseSha256:feedHash(JSON.stringify(bundle.game)),builds:jobs.map(({champion,role})=>buildSourceKey(champion.id,role,DEFAULT_BUILD_SOURCE,bundle.game.patch)).sort(),rankings:rankingKeys(bundle.game.patch),hex:bundle.game.champions.map(c=>c.id).sort()},bundle.game.patch);
 }
+// Keep OP.GG's strict three-item contract. Observations for missing builds
+// travel separately inside the same hashed file, never as synthetic builds.
+export function hexObservations(hex,game){
+ const rows=hex.observations===undefined?{}:hex.observations,known=new Set(game.champions.map(c=>c.id));
+ if(!rows||typeof rows!=='object'||Array.isArray(rows))throw Error('海克斯独立统计格式无效');
+ for(const [hero,value] of Object.entries(rows)){
+  if(!known.has(hero)||Object.hasOwn(hex.entries,hero)||!value||
+   !exact(value,value.augmentStats===undefined?['poolEvidence']:['poolEvidence','augmentStats'])||
+   !validHexPoolRecord(value.poolEvidence,hero,game.patch)||
+   value.augmentStats!==undefined&&!validHexAugmentStats(value.augmentStats,hero,game.patch))throw Error('海克斯独立统计记录无效');
+ }
+ return rows;
+}
+export function generationHexCoverage(game,hex){
+ return hexAugmentCoverage(game,{...hex.entries,...hexObservations(hex,game)});
+}
+export function attachHexObservations(target,hex,game){
+ for(const [champion,record] of Object.entries(hexObservations(hex,game))){
+  const prior=target[champion];
+  const base=prior?.patch===game.patch?prior:{champion,patch:game.patch,source:'Mayhem:Meta',observationsOnly:true};
+  target[champion]=mergeHexPoolEvidence(base,record);
+ }
+ return target;
+}
+
 // This projection consumes a recipe frozen independently before collection;
 // missing entries remain missing and fail validation rather than shrinking it.
 export function projectGenerationBundle(bundle,recipe,{coverage}={}){
@@ -154,7 +181,14 @@ export function projectGenerationBundle(bundle,recipe,{coverage}={}){
   validateGenerationRecipe(recipe,bundle.game.patch);
   validateGenerationCoverage(coverage,recipe,bundle.game.patch);
  }
- return {game:bundle.game,...Object.fromEntries(DATA_FEED_NAMES.map(name=>[name,{schema:name==='builds'?2:1,entries:Object.fromEntries(collectedKeys(recipe,GENERATION_COVERAGE_KEYS[name],coverage).map(key=>[key,bundle[name].entries[key]]))}]))};
+ const result={game:bundle.game,...Object.fromEntries(DATA_FEED_NAMES.map(name=>[name,{schema:name==='builds'?2:1,entries:Object.fromEntries(collectedKeys(recipe,GENERATION_COVERAGE_KEYS[name],coverage).map(key=>[key,bundle[name].entries[key]]))}]))};
+ const hex=bundle['hex-builds'],observations={...hexObservations(hex,bundle.game)};
+ for(const key of coverage?.hex.missing||[]){
+  const ref=hex.entries[key];
+  if(ref?.poolEvidence)observations[key]={poolEvidence:ref.poolEvidence,...(ref.augmentStats?{augmentStats:ref.augmentStats}:{})};
+ }
+ if(Object.keys(observations).length)result['hex-builds'].observations=observations;
+ return result;
 }
 function validateGenerationBundleInternal(bundle,recipe,{allowInvalidEquipment=false,coverage}={}){
  if(!exact(bundle,GENERATION_NAMES))throw Error('整套资料文件不完整');
@@ -166,6 +200,7 @@ function validateGenerationBundleInternal(bundle,recipe,{allowInvalidEquipment=f
   const expected=collectedKeys(recipe,scope,coverage);
   if(!bundle[name]?.entries||!sameKeys(bundle[name].entries,expected)||expected.some(key=>!bundle[name].entries[key]))throw Error('整套资料未覆盖预定采集范围');
  }
+ hexObservations(bundle['hex-builds'],game);
  validateFeedBundle(bundle,game,{allowInvalidEquipment,requireAllRankings:coverage===undefined});
  const expected=new Set(recipe.builds);
  for(const {champion,role} of defaultBuildJobs(game,bundle.rankings.entries,{}))if(!expected.has(buildSourceKey(champion.id,role,DEFAULT_BUILD_SOURCE,game.patch)))throw Error('整套资料缺少基础分路配置');

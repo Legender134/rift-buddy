@@ -21,7 +21,10 @@ const client=()=>({connected:true,phase:'ChampSelect',mode:{id:'hex'},party:{mem
 test('party scope uses current public cells, keeps ordinary teammates fixed and never revives saved lane membership',()=>{
  const c=client(),before=structuredClone(c),model=hexPartyDraft({data,client:c});
  assert.deepEqual(hexPartyCells(c),[0,2]);assert(model.lineups.length>0);
- for(const row of model.lineups){assert.deepEqual(row.members.map(p=>p.cellId),[0,2]);assert.equal(new Set(row.members.map(p=>p.hero.id)).size,2);assert(!row.members.some(p=>['Ashe','Sona','Jinx'].includes(p.hero.id)));assert.equal(row.pending,true);}
+ for(const row of model.lineups){assert.deepEqual(row.members.map(p=>p.cellId),[0,2]);assert.equal(new Set(row.members.map(p=>p.hero.id)).size,2);assert(!row.members.some(p=>['Ashe','Sona','Jinx'].includes(p.hero.id)));assert.equal(row.pending,row.members.some(({hero})=>{
+  const profile=hexDraftProfile(hero,data.patch);
+  return !profile||Object.values(profile.traits).includes(null);
+ }));}
  assert.equal(model.board.find(r=>r.hero.id==='Lux').selected,'self');assert.equal(model.board.find(r=>r.hero.id==='Ashe').selected,'teammate');
  assert.deepEqual(hexPartyCells(c,[{clientCellId:2,partyManual:true,party:false},{clientCellId:0,partyManual:true,party:false}]),[0]);assert.deepEqual(c,before);
 });

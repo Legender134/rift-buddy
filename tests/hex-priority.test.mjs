@@ -7,11 +7,11 @@ import {rankAugmentOptions,recommendAugmentReroll,hexDecision} from '../src/core
 import {createHexRoundStore} from '../src/core/hex-round.mjs';
 import {hexManualAugments} from '../src/core/hex-acquisition.mjs';
 const data={...game,hexBuilds:builds.entries},ids=hexManualAugments(data).slice(0,4).map(a=>a.id);
-test('actual offers keep their order while unreviewed advice never nominates a best choice or reroll',()=>{
+test('actual offers keep their order and do not change the round store',()=>{
  const store=createHexRoundStore({newToken:()=> 'order'});store.select('Gwen',data);const order=[ids[2],ids[0],ids[1]];
  for(const id of order)store.change({...store.snapshot().manual,operation:'compare',id},data);
  const before=store.snapshot(),args={data,hero:'Gwen',options:before.manual.options};
- assert.deepEqual(before.manual.options,order);assert.deepEqual(rankAugmentOptions(args),[]);
+ assert.deepEqual(before.manual.options,order);assert.deepEqual(rankAugmentOptions(args).map(row=>row.id),order);
  assert.equal(recommendAugmentReroll(args).recommended,false);assert.deepEqual(store.snapshot(),before);
 });
 test('missing, repeated, oversized and already-owned options cannot trigger automatic rerolls',()=>{

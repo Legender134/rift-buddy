@@ -38,29 +38,12 @@ export function validHexAugmentStats(record,hero,patch){
  }
  return record;
 }
-// Each published hexBuilds object represents one snapshot. Accumulate in
-// source order so weighted sums round exactly as in a single pair scan.
-const comboIndexes=new WeakMap();
-export const hexPairKey=(a,b)=>a<b?a+':'+b:b+':'+a;
-export function hexComboIndex(builds,patch){
- if(!builds||typeof builds!=='object')return new Map();
- const cached=comboIndexes.get(builds);
- if(cached&&cached.patch===patch)return cached.pairs;
- const pairs=new Map();
- for(const [hero,ref] of Object.entries(builds)){
-  if(ref?.patch!==patch||!ref?.augmentStats?.combos?.length)continue;
-  const stats=validHexAugmentStats(ref.augmentStats,hero,patch);
-  if(!stats)continue;
-  for(const {a,b,pickRate,winRate,delta} of stats.combos){
-   const key=hexPairKey(a,b),weight=Math.max(0.15,pickRate||0.2);
-   let total=pairs.get(key);
-   if(!total){total={weight:0,wins:0,delta:0,count:0};pairs.set(key,total);}
-   total.weight+=weight;total.wins+=winRate*weight;total.delta+=delta*weight;total.count++;
-  }
- }
- comboIndexes.set(builds,{patch,pairs});
- return pairs;
+export function validHexObservations(ref,hero,patch){
+ if(ref?.observationsOnly!==true||ref.champion!==hero||ref.patch!==patch||ref.source!=='Mayhem:Meta')return null;
+ if(ref.augmentStats&&!validHexAugmentStats(ref.augmentStats,hero,patch))return null;
+ return validHexPoolRecord(ref.poolEvidence,hero,patch);
 }
+export const hexPairKey=(a,b)=>a<b?a+':'+b:b+':'+a;
 
 export function mergeHexPoolEvidence(candidate,other){
  if(!candidate)return candidate;

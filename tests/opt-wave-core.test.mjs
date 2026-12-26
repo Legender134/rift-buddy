@@ -38,7 +38,7 @@ const hero='Ahri',ahri=champion(hero),selection={id:hero,role:'top',mode:'hex'};
 const ids=rows=>rows.map(r=>r.id);
 const offers=[1047,1029,1311,1996];
 const reviewed={...data,patch:'16.21',version:'16.21.1',augmentVersion:'16.21.1',
- sources:{...data.sources,augmentDescriptions:conversions.source.binUrl,items:'https://ddragon.leagueoflegends.com/cdn/16.21.1/data/zh_CN/item.json'},
+ sources:{...data.sources,augmentDescriptions:conversions.source.binUrl,augments:'https://raw.communitydragon.org/16.21/plugins/rcp-be-lol-game-data/global/zh_cn/v1/augment-lists.json',items:'https://ddragon.leagueoflegends.com/cdn/16.21.1/data/zh_CN/item.json'},
  hexBuilds:{Ahri:{...hex.entries.Ahri,patch:'16.21',augmentStats:undefined,poolEvidence:undefined}}};
 
 test('C-P0-01 four live offers survive guide projection and expire independently of the saved wishlist',()=>{
@@ -191,7 +191,10 @@ test('C-P0-05 / C-P2-08 only alternatives are reused across data wrappers and li
  const buildSources=new Proxy(rift.entries,{ownKeys(target){enumerations++;return Reflect.ownKeys(target);}});
  const snapshot={...data,buildSources,flashSlot:'d'};
  const first=getBuild(ahri,'top',snapshot,selection);
- const before=configurationChoices(snapshot,{...selection,augmentIds:[1047],compareIds:[1029]},first);
+ const plain=configurationChoices(snapshot,selection,first);
+ const before=configurationChoices(snapshot,{...selection,augmentIds:[1047],compareIds:[1029],ownedAugmentIds:[1156]},first);
+ assert.notStrictEqual(plain[1].build,before[1].build);
+ assert.deepEqual(before[1].build.hexEquipmentPlan.ownedAugments.map(a=>a.id),[1156]);
  const current={...selection,augmentIds:[1311],compareIds:[1996],ownedAugmentIds:[1156],liveOfferIds:offers};
  const build={...first};
  const after=configurationChoices({...snapshot},current,build);
@@ -417,7 +420,7 @@ test('C-P1-01 bundled three-by-three offers validate the snapshot once, with exa
  const result=run();
  assert.equal(result.bestId,1180);
  assert.deepEqual(result.cards.map(c=>[c.id,c.score,c.rankingScore,c.comboStat]),[
-  [1180,434.96,432.2,null],[1390,425.15,318.1,null],[3081,321.94,318.9,null]]);
+  [1180,63.54,63.54,null],[1390,61.89,61.89,null],[3081,58.85,58.85,null]]);
  assert.equal(scans,1);
  benchmark(t,'Hex offers',run);
  assert.equal(scans,1);
@@ -437,16 +440,16 @@ test('C-P1-02 compact scoring equals full explanations across all bundled champi
 });
 
 test('C-P1-02 worker search preserves exact scores and ordering for multiple scopes and styles',t=>{
- // Captured from cf3c238 with the bundled 16.24.1 data and the same inputs.
+ // Captured independently from Algorithm V2 (f70577e0) with the bundled 16.24.1 data and the same inputs.
  const cases=[
-  ['party','fun',enemies,[['Vex,Varus,Seraphine',101.42999999999999],['Jayce,Heimerdinger,Yuumi',98.42999999999999],
-   ['Malzahar,Senna,Galio',94.88999999999999],['Velkoz,Yunara,Blitzcrank',94.86000000000001],
-   ['Cassiopeia,Corki,TahmKench',94.11],['Syndra,Aphelios,Rell',94.06833333333334]]],
-  ['bot','balanced',['Jinx','Zed'],[['MissFortune,Rell',87.45],['Ashe,Seraphine',86.9],['Seraphine,Maokai',86.15],
-   ['Varus,Morgana',85.55],['Yunara,Soraka',81.95],['Sivir,Yuumi',81.60000000000001]]],
-  ['context','wild',['Ornn','Ashe','Sona'],[['Viktor,Corki,Alistar',102.83],['Corki,Varus,Rakan',101.83],['Azir,Lucian,Galio',98.31],
-   ['Lissandra,Twitch,Nautilus',95.66833333333334],['Ekko,Yunara,Braum',95.32541666666667],['Katarina,Kaisa,Amumu',94.66833333333334]]],
-  ['solo','balanced',[],[['Volibear',28.05],['Darius',27.7],['Warwick',26.05],['Malphite',25.7],['Mordekaiser',25.4],['Sett',24.7]]],
+  ['party','fun',enemies,[['Seraphine,Varus,Rakan',67.230666],['Lucian,Veigar,Leona',66.269171],['Diana,Caitlyn,Brand',66.107236],
+   ['Vex,Samira,Morgana',65.499862],['Cassiopeia,Corki,TahmKench',66.022196],['Gragas,MissFortune,Zyra',67.111841]]],
+  ['bot','balanced',['Jinx','Zed'],[['Ashe,Seraphine',65.42947],['MissFortune,Neeko',65.179477],['Varus,Rell',64.236147],
+   ['Seraphine,Maokai',63.491897],['Varus,Rakan',65.331952],['Samira,Heimerdinger',62.695897]]],
+  ['context','wild',['Ornn','Ashe','Sona'],[['Viktor,Corki,Rakan',67.46214],['Irelia,Swain,Neeko',65.949832],['Azir,Lucian,Galio',66.404208],
+   ['Zyra,Jhin,Janna',66.044932],['Diana,Caitlyn,Maokai',64.995658],['Syndra,Samira,Zyra',64.912585]]],
+  ['solo','balanced',[],[['Darius',57.8],['Fiora',57.8],['Sett',57.2],
+   ['Camille',57.8],['Zaahen',57.2],['Renekton',57.8]]],
  ];
  for(const [scope,style,enemy,expected] of cases){
   const input={slots:createSlots(),champions:data.champions,patch:data.patch,enemy,scope,style,soloRole:scope==='solo'?'top':''};

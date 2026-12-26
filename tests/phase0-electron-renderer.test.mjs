@@ -232,9 +232,9 @@ test('fresh Hex scanner context reaches OCR while guide projection is waiting on
   await Promise.all([projection, liveUpdate]);
 });
 
-test('all six optional main feeds share the idle gate and flush after primary activation', async () => {
+test('all seven optional main feeds share the idle gate and flush after primary activation', async () => {
   const {createOptionalFeedCoordinator} = require('../electron/kernel/optional-feeds.cjs');
-  const factoryNames = ['createHexRankingsCache', 'createHexItemsFeedSync', 'createCommunityRadarFeedSync',
+  const factoryNames = ['createHexRankingsCache', 'createHexItemsFeedSync', 'createHexStatisticsFeedSync', 'createCommunityRadarFeedSync',
     'createPairsFeedSync', 'createAbilitiesFeedSync', 'createExtraBuildsFeedSync'];
   const gates = [], events = [];
   const primary = Promise.withResolvers();
@@ -254,13 +254,13 @@ test('all six optional main feeds share the idle gate and flush after primary ac
     legacyFeed: {activate: () => events.push('legacy')},
     communityFeed: {activate: () => events.push('community')},
   });
-  assert.equal(gates.length, 6);
-  assert.ok(gates.every(gate => gate === canActivateOptionalFeed));
+  assert.equal(gates.length, 7);
+  assert.ok(gates.every(gate => !gate()));
   assert.equal(canActivateOptionalFeed(), false);
   state.feedIdle = true;
   for (const busy of ['updating', 'applyingRunes', 'importingItemSet', 'mutating']) {
     state[busy] = true;
-    assert.equal(canActivateOptionalFeed(), false, busy);
+    assert.ok(gates.every(gate => !gate()), busy);
     state[busy] = false;
   }
   const activation = dataFeed.activate();
@@ -1924,7 +1924,7 @@ test('build drawer escapes display data and applies read-only markup before its 
       buildRenderInteraction: {defer: () => false}, configurationReadOnly: () => readOnly,
       activeOverlaySelect: null, pendingBuildRender: false, renderedBuildContext: null,
       overlay: {set innerHTML(value) { writes.push(value); }},
-      champ: () => ({id, name: 'Ashe', title: 'Archer'}), getBuild: () => build,
+      champ: () => ({id, name: 'Ashe', title: 'Archer'}), getBuild: () => build, hexBuildSelection: selection => selection,
       client: {}, slots: [], saved: {preferences: {}, favorites: []},
       ROLES: [{id: 'bottom', name: 'Bottom'}],
       data: {version: sample('version'), runes: [{id: 1, name: sample('rune tree'), slots: []}]},
@@ -2162,7 +2162,7 @@ test('Hex configuration escapes evidence captions and handles missing or malform
   const code=source('src/hex-configuration-view.mjs').replace(/^import .*;\r?$/gm,'').replace('export function','function');
   const evidence={source:'样本"<&',sourceUrl:'https://example.invalid/'};
   const render=vm.runInNewContext(code+'\nhexConfigurationView',{
-    e:escapeHtml,button,hexHeroPool:()=>({rows:[],evidence}),isCurrentHexData:()=>true,
+    e:escapeHtml,button,hexHeroPool:()=>({rows:[],evidence}),hexOfferContext:()=>({}),isCurrentHexData:()=>true,
     hexPlayerRoutes:()=>[],hexItemSynergies:()=>[],hexPairedMicroRoutes:()=>[],hexManualAugments:()=>[]
   });
   const args={data:{patch:'sample',augments:[]},hero:{id:'sample'},round:{context:'test',revision:1}};
