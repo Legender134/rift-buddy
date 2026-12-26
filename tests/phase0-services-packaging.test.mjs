@@ -109,7 +109,7 @@ function optionalFeedFixtures(){
  const feeds=[
   {field:'hexRankings',file:'hex-rankings-feed.json',create:createHexRankingsCache,
    publish:options=>publishHexRankingsFeed({...options,hexBuilds})},
-  {field:'hexItemStats',file:'hex-items-feed.json',create:createHexItemsFeedSync,checkCooldown:true,
+  {field:'hexItemStats',file:'hex-items-feed.json',create:createHexItemsFeedSync,checkCooldown:true,cooldownMs:3*3600_000,
    publish:options=>publishHexItemsFeed({...options,champions:hexItems})},
   {field:'communityRadar',file:'community-radar-feed.json',create:createCommunityRadarFeedSync,
    publish:options=>publishCommunityRadarFeed({...options,radar})},
@@ -245,7 +245,7 @@ test('optional signed feeds retry failed commits after 15 minutes and start the 
   await feed.publish({...signing,data,clock:feedClock});
   await t.test(feed.field,async()=>{
    const game=structuredClone(data),root=await fs.mkdtemp(path.join(signing.root,'client-'));
-   const retry=15*60_000,success=12*3600_000,commitDelay=60_000;
+   const retry=15*60_000,success=feed.cooldownMs??12*3600_000,commitDelay=60_000;
    let now=feedNow,fail=true,requests=0,updates=0;
    const sync=feed.create({root,getData:()=>game,keys:signing.keys,clock:()=>new Date(now).toISOString(),
     fetcher:url=>{requests++;return signing.fetcher(url);},onUpdate:()=>updates++,
