@@ -32,7 +32,7 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getR
  let hudAdjusting=false,hudExpectedBounds=null,hudMoveTimer=null,hudOffsetSave=null,hudResetting=0;
  let depsCache=null,ocrWorker=null,autoSession=null,watchTimer=null,warmupTimer=null;
  let emptyScanTimer=null,trackedHero=null,pendingPick=null,recordedScan=null,recentOffer=null;
- let lastScanInventoryKey=null;
+ let lastScanContextKey=null;
  let lastBandSig=null,lastOfferBandSig=null,lastBandVisible=null,lastProbeSig=null,probeFrames=0,ocrRetryDelay=0;
  let comparisonInvalidated=false,checkingChangedHand=false,uncertainOcrRetries=0;
  let windowGeometryKey=null;
@@ -286,7 +286,15 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getR
   const liveInv=getLiveInventory(hero);
   const bag=Array.isArray(liveInv)?liveInv:liveInv?.inventory;
   const inventoryKnown=Array.isArray(bag)&&liveInv?.inventoryKnown!==false;
-  return {liveInventory:inventoryKnown?bag:null,inventoryKnown};
+  const current=ctx.active&&ctx.hero===hero?ctx:{};
+  const round=liveInv?.round??current.round;
+  const champions=getData().champions;
+  const team=rows=>[...new Set((Array.isArray(rows)?rows:[]).map(row=>{
+   const id=row?.champion??row?.championId??row?.id??row;
+   return champions.find(c=>c.id===id||Number.isInteger(id)&&c.key===id)?.id;
+  }).filter(id=>id&&id!==hero))];
+  return {liveInventory:inventoryKnown?bag:null,inventoryKnown,round:[1,2,3,4].includes(round)?round:null,
+   allies:team(liveInv?.allies??current.allies),enemies:team(liveInv?.enemies??current.enemies)};
  }
 
  function showOverlay(result,geometry=null,{manual=false,inventory}={}){
@@ -306,14 +314,14 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getR
   result.offerRevision=++offerRevision;
   scanMeasurement=null;
   lastResult=result;
-  lastScanInventoryKey=JSON.stringify(inventory?.liveInventory??null);
+  lastScanContextKey=JSON.stringify(inventory);
   lastGeometry=geometry;
   if(!win||win.isDestroyed()){
    publishScanLayout();
    const bounds=overlayBounds(lastGeometry,result);
    win=new BrowserWindow({
     ...bounds,frame:false,show:false,alwaysOnTop:true,skipTaskbar:true,focusable:false,resizable:false,transparent:true,
-    backgroundColor:'#00000000',title:'开黑搭子 · 海克斯三选一',icon:path.join(root,'assets/icon.png'),
+    backgroundColor:'#00000000',title:'开黑搭子 · 海克斯选卡',icon:path.join(root,'assets/icon.png'),
     webPreferences:{preload:path.join(root,'electron/hex-scan-preload.cjs'),contextIsolation:true,nodeIntegration:false,sandbox:true},
    });
    ready=false;
@@ -966,7 +974,7 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getR
    lastProbeSig=null;probeFrames=0;ocrRetryDelay=0;
    hideHud();
   }
-  ctx={active,foreground,gameId,hero};
+  ctx={active,foreground,gameId,hero,round:next.round,allies:next.allies,enemies:next.enemies};
   if(changedGame){
    autoSession?.reset();
    if(!overlayDiagnostic)hideOverlay();
@@ -1025,14 +1033,14 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getR
   if(!lastResult||lastResult.error||lastResult.diagnosticOnly||lastResult.hero!==hero||offerBlocked(hero))return;
   const owned=[...(getOwned(hero)||[])];
   const prevOwned=lastResult.owned||[];
-  const inventoryKey=JSON.stringify(inventory.liveInventory);
-  if(inventoryKey===lastScanInventoryKey&&owned.length===prevOwned.length&&owned.every((id,idx)=>id===prevOwned[idx]))return;
+  const contextKey=JSON.stringify(inventory);
+  if(contextKey===lastScanContextKey&&owned.length===prevOwned.length&&owned.every((id,idx)=>id===prevOwned[idx]))return;
   const offers=(lastResult.slots||[]).map(s=>s?.id).filter(Boolean);
   const verdict=depsCache?.tiers&&hero&&offers.length
    ?depsCache.tiers.evaluateHexOffers({data:getData(),hero,offers,owned,expectedCount:lastResult.slots?.length===4?4:3,...inventory})
    :lastResult.verdict;
   lastResult={...lastResult,owned,verdict};
-  lastScanInventoryKey=inventoryKey;
+  lastScanContextKey=contextKey;
   if(win&&depsCache?.hexOverlayState)publishScanLayout();
  }
 
@@ -1164,7 +1172,7 @@ module.exports=function createHexCardScanner({root,getData,getHero,getOwned,getR
   const {error,...comparison}=lastResult;
   clearTimeout(emptyScanTimer);emptyScanTimer=null;
   lastResult={...comparison,slots,verdict,changedSlots:[slot]};
-  lastScanInventoryKey=JSON.stringify(inventory.liveInventory);
+  lastScanContextKey=JSON.stringify(inventory);
   publishScanLayout();
   if(!overlayDiagnostic){
    observeOffer(lastResult.hero,slots);

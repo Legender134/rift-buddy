@@ -5,7 +5,7 @@ import {validHexAugmentStats} from './hex-pool-evidence.mjs';
 function metadata(snapshot){return {
  patch:snapshot.patch,source:snapshot.source,sourceUrl:snapshot.sourceUrl,licenseUrl:snapshot.licenseUrl,
  regionScope:snapshot.regionScope||'国服统计（AramHex）',windowStart:snapshot.windowStart,windowEndExclusive:snapshot.windowEndExclusive,
- validMatches:snapshot.validMatches??'未披露',attribution:'海克斯大乱斗统计：czgreat/aramhex-data · CC BY-NC 4.0；按胜场和结算持有数加总。'
+ validMatches:snapshot.validMatches??'未披露',attribution:snapshot.attribution||'海克斯大乱斗统计：czgreat/aramhex-data · CC BY-NC 4.0；按胜场和结算持有数加总。'
 };}
 const regionalSnapshot=data=>currentHexRegionalStatistics(data)||
  (data?.patch===snapshot.patch&&isReadableHexData(data)?snapshot:null);

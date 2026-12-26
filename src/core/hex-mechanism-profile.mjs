@@ -105,9 +105,9 @@ export function hexPairInteractions(augment,{catalog,owned,skills=[],disabled}){
  return {conflicts,synergies};
 }
 
-export function evaluateHexMechanism(augment,context){
+export function evaluateHexMechanism(augment,context,equipmentFit){
  const {cache}=context;
- if(!cache)return inferMechanism(augment,context);
+ if(!cache)return inferMechanism(augment,context,equipmentFit);
  const key=context.key+augment.id;
  if(!cache.has(key)){
   if(cache.size>=1024)cache.clear();
@@ -117,7 +117,7 @@ export function evaluateHexMechanism(augment,context){
  return {...result,conflicts:[...result.conflicts],synergies:[...result.synergies],cautions:[...result.cautions]};
 }
 
-function inferMechanism(augment,context){
+function inferMechanism(augment,context,equipmentFit){
  const {skills,items,round,ap,marksman,allies,enemies}=context;
  const {synergies,conflicts}=hexPairInteractions(augment,context);
  const text=effect(augment),detail=clean(augment.tooltip?.description),reasons=[],cautions=[];
@@ -192,18 +192,21 @@ function inferMechanism(augment,context){
  if(round>=3&&!growth&&/^获得\d+(?:%|技能急速|生命值|攻击力|法术强度)/.test(text))adjust(2,'本轮可立即获得属性');
  if(round&&round<=2&&/技能可施加攻击特效|技能可以造成暴击/.test(text))adjust(2,'前期可据此确定后续强化方向');
 
- const infinity=items.find(i=>i.id===3031||i.name==='无尽之刃');
+ // A confirmed interaction already counted by the equipment engine
+ // supersedes generic inventory signals for the same card.
+ const generic=!equipmentFit?.synergy&&!equipmentFit?.transitionCost;
+ const infinity=generic&&items.find(i=>i.id===3031||i.name==='无尽之刃');
  if(crit&&infinity&&!/治疗和护盾/.test(text))adjust(4,'已购无尽之刃，可共用暴击属性');
  const sheen=items.find(i=>/咒刃/.test(i.description)||i.id===3078);
  if(/咒刃/.test(text)){
-  if(sheen)adjust(6,'已购'+sheen.name+'，咒刃升级可直接生效');
-  else cautions.push('咒刃升级需配备对应装备');
+  if(sheen&&generic)adjust(6,'已购'+sheen.name+'，咒刃升级可直接生效');
+  else if(!sheen)cautions.push('咒刃升级需配备对应装备');
   playstyle||='走咒刃装备路线时';
- }else if(augment.name?.startsWith('升级：')){
+ }else if(generic&&augment.name?.startsWith('升级：')){
   const item=items.find(i=>i.name&&text.includes(i.name));
   if(item)adjust(5,'已购'+item.name+'，可利用这项装备升级');
  }
- const support=items.find(i=>/治疗和护盾|治疗或护盾/.test(i.description));
+ const support=generic&&items.find(i=>/治疗和护盾|治疗或护盾/.test(i.description));
  if(protection&&support)adjust(4,'已购'+support.name+'，可加强保护路线');
  if(/法术强度/.test(text)&&!/攻击力|暴击/.test(text)&&items.filter(i=>i.gold?.total>=2200&&i.tags?.includes('Damage')).length>=2)
   adjust(-6,'已投入两件物理核心，改走法强路线有转型成本');

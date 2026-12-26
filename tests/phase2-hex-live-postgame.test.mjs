@@ -12,6 +12,7 @@ import {createLcuEventSubscriber} from '../services/lcu-events.mjs';
 import {publishCommunityRadarFeed} from '../services/community-radar-publish.mjs';
 import {feedHash} from '../services/data-feed.mjs';
 import * as hexMatcher from '../services/hex-card-matcher.mjs';
+import {sanitizeLive} from '../services/live-client.mjs';
 import {sanitizePublicEvents} from '../services/live-events.mjs';
 import {createPostGameLifecycle} from '../services/post-game-lifecycle.mjs';
 import {parsePostGameReport} from '../services/post-game.mjs';
@@ -860,6 +861,7 @@ async function hexScannerFixture(t, {hero='Ahri',gameId='321',probeStaticFrames=
   for (const augment of data.augments) augment.key ??= 'FixtureAugment' + augment.id;
   data.augments.push({id: 20005, key: 'FixtureAugment20005', name: 'Disabled augment', rarity: 'kGold', catalogEnabled: false});
   if (!data.augments.some(augment => augment.id === 1156)) data.augments.push({id:1156, key:'FixtureAugment1156', name:'Fixture augment'});
+  let lastEvaluation;
   let inventory = {inventory: [{id: 9000, count: 1}], inventoryKnown: true};
   let frame = {ids: [20001, 20002, 20003], status: 'ok', shade: 20};
   let cursor = {x: 0, y: 0};
@@ -959,7 +961,7 @@ async function hexScannerFixture(t, {hero='Ahri',gameId='321',probeStaticFrames=
     },
     '../src/core/hex-augment-tiers.mjs': {
       buildHexOwnedEquipmentPlan,
-      evaluateHexOffers: input => { evaluations++; return evaluateHexOffers(input); }
+      evaluateHexOffers: input => { evaluations++; lastEvaluation=input; return evaluateHexOffers(input); }
     },
     '../src/core/hex-auto-session.mjs': {createHexAutoSession},
     '../src/core/hex-hud-layout.mjs': {computeHexHudBounds},
@@ -1003,6 +1005,12 @@ async function hexScannerFixture(t, {hero='Ahri',gameId='321',probeStaticFrames=
     hud: windows.find(win => win.path.endsWith('hex-hud.html')),
     overlay: () => windows.findLast(win => win.path.endsWith('hex-scan.html')),
     setInventory(value) { inventory = value; },
+    setPublicLive(live) {
+      mainContext.activeHexLive=()=>live;
+      data.champions=game.champions;
+      mainHex.syncHexScannerContext();
+    },
+    lastEvaluation:()=>lastEvaluation,
     setCursor(point) { cursor = point; },
     setFrame(ids, {status=ids.some(Boolean)?'ok':'empty',shade=(frame.shade+20)%256}={}) { frame={ids,status,shade}; },
     setCaptureGate(fn) { beforeCapture=fn; },
@@ -1026,6 +1034,23 @@ async function hexScannerFixture(t, {hero='Ahri',gameId='321',probeStaticFrames=
     call: (win, channel, ...args) => handlers.get(channel)(sender(win), ...args)
   };
 }
+
+test('the scanner refreshes confirmed round and public champions independently of inventory',async t=>{
+  const f=await hexScannerFixture(t);
+  const player=(name,team)=>({riotId:name,team,rawChampionName:'game_character_displayname_'+name});
+  const live=sanitizeLive({riotId:'Ahri'},[player('Ahri','ORDER'),player('Jinx','ORDER'),player('Zed','CHAOS'),
+    player('Unknown','CHAOS'),player('Talon',null)],{mapNumber:12,gameMode:'KIWI',round:2},game.champions);
+  f.setPublicLive(live);
+  await f.scanner.scan();
+  const input=f.lastEvaluation();
+  assert.equal(input.round,2);
+  assert.deepEqual([...input.allies],['Jinx']);
+  assert.deepEqual([...input.enemies],['Zed']);
+  f.setPublicLive({...live,round:undefined,teamKnown:false});
+  await f.scanner.syncHud();
+  assert.equal(f.lastEvaluation().round,null,'an owned augment is not a round number');
+  assert.equal(f.lastEvaluation().allies.length+f.lastEvaluation().enemies.length,0);
+});
 
 test('Hex scan overrides validate the sender and catalog, recompute the verdict and publish live corrections', async t => {
   const f = await hexScannerFixture(t);

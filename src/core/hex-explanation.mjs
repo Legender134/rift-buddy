@@ -6,18 +6,21 @@ export const compareHexScores=(a,b)=>b.rankingScore-a.rankingScore||a.id-b.id;
 
 export function explainHexCard(card,{source,mechanism,hasPartner}){
  const measured=Number.isFinite(card.winRate);
- const sample=confidence(measured?card.games:0);
+ const sample=measured&&card.lowSample?'偏少':confidence(measured?card.games:0);
  const single=measured?'单卡统计':card.withheld?'来源隐藏胜率':'无本英雄统计';
  const joint=card.comboStat;
  const combo=joint?(joint.scope==='hero'?'本英雄联合统计':'跨英雄联合统计'):
   mechanism.synergies.length?'机制推演联动':hasPartner?'暂无双卡联合记录':'暂无已选记录';
- const why=[...card.conflicts,...mechanism.synergies,...mechanism.reasons];
- if(measured)why.push(source+' · 单卡 '+card.games+' 局，胜率 '+card.winRate.toFixed(1)+'%，较基准 '+formatHexPoints(card.delta)+'，平滑后 '+formatHexPoints(card.smoothedDelta));
+ const fit=card.equipmentFit;
+ const gear=fit?.reasons.map(note=>(fit.routeScore?'流派适配':fit.transitionCost?'装备转型成本':'已购装备协同')+' · '+note)||[];
+ const why=[...card.conflicts,...gear,...mechanism.synergies,...mechanism.reasons];
+ const cautions=fit?.transitionCost||fit?.routeScore<0?[...card.cautions,...gear]:card.cautions;
+ if(measured)why.push(source+(source.includes('AramHex')?' · 结算持有 ':' · 单卡 ')+card.games+' 局，胜率 '+card.winRate.toFixed(1)+'%，较基准 '+formatHexPoints(card.delta)+'，平滑后 '+formatHexPoints(card.smoothedDelta));
  else why.push(single+'，仅供机制参考');
  if(joint)why.push(combo+' · 配 '+joint.partnerName+' 胜率 '+joint.winRate.toFixed(1)+'%，差值 '+formatHexPoints(joint.delta)+'，联合局数未知，仅作弱参考');
- return {why,confidence:sample,evidenceStatus:{single,combo,source,confidence:sample,
-  mechanism:mechanism.reasons.length||mechanism.synergies.length?'机制推演':'未确认技能适配'},
-  whenToPick:card.conflicts.length?'大招不可用时跳过':mechanism.playstyle||card.cautions[0]||'能满足说明中的触发条件时'};
+ return {why,cautions,confidence:sample,evidenceStatus:{single,combo,source,confidence:sample,
+  mechanism:gear.length||mechanism.reasons.length||mechanism.synergies.length?'机制推演':'未确认技能适配'},
+  whenToPick:card.conflicts.length?'大招不可用时跳过':mechanism.playstyle||cautions[0]||'能满足说明中的触发条件时'};
 }
 
 export function explainHexDecision({cards,incompleteOffers,recognized,targetCount}){

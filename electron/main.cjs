@@ -638,7 +638,19 @@ async function boot(){
    hexRounds.observe({connected:latestClient.connected,phase:latestClient.phase,mode,gameId,hero,continuesUnknownGame:true},data)){
    publishHexRound();syncHexGuide().catch(()=>{});
   }
-  hexScanner.setContext({active:inHexGame,foreground,gameId,hero});
+  const live=inHexGame&&activeLive?.champion===hero?activeLive:null;
+  const session=inHexGame&&latestClient.connected&&latestClient.mode?.id==='hex'&&
+   (!latestClient.session?.gameId||String(latestClient.session.gameId)===gameId)?latestClient.session:null;
+  const record=[snap.live,snap.manual].find(r=>r?.hero===hero&&r?.gameId===gameId);
+  const publicTeam=(side,players,team)=>{
+   const roster=live?.teamKnown&&live.roster?.filter(p=>p.side===side&&!p.self);
+   if(roster?.length)return roster.map(p=>p.champion);
+   if(live?.teamKnown!==false&&players?.length)return players.map(p=>p.id);
+   return (team||[]).map(p=>p.championId);
+  };
+  hexScanner.setContext({active:inHexGame,foreground,gameId,hero,
+   round:live?.round??session?.round??record?.round??null,
+   allies:publicTeam('ally',live?.allies,session?.myTeam),enemies:publicTeam('enemy',live?.enemies,session?.theirTeam)});
  };
  const syncScannedHexOffers=async(result)=>{
   if(!result?.hero||result.diagnosticOnly||!Array.isArray(result.slots)||(result.gameId||null)!==publicClientGameId(latestClient))return;
@@ -715,7 +727,7 @@ async function boot(){
  });
  guard('hex-scan',async value=>triggerHexScan({hero:value?.hero,show:value?.show}));
  guard('hex-scan-file',async(value,{window})=>{
-  const selected=await openDialog({title:'选择海克斯三选一截图',properties:['openFile'],filters:[{name:'图片',extensions:['png','jpg','jpeg','webp']}]},window);
+  const selected=await openDialog({title:'选择海克斯三选一或四选一截图',properties:['openFile'],filters:[{name:'图片',extensions:['png','jpg','jpeg','webp']}]},window);
   if(selected.canceled||!selected.filePaths?.[0])return null;
   return triggerHexScan({hero:value?.hero,imagePath:selected.filePaths[0],diagnosticOnly:true,show:true});
  },true);

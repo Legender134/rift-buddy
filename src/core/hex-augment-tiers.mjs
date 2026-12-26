@@ -6,7 +6,8 @@ import {hexMechanismContext,evaluateHexMechanism,hexPairInteractions} from './he
 import {explainHexCard,explainHexDecision,compareHexScores} from './hex-explanation.mjs';
 export {HEX_NO_CLEAR_CHOICE} from './hex-explanation.mjs';
 import {describeRadarEvidenceScope,getRadarEvidenceAugmentIds,getRadarGameplayNote} from './community-radar.mjs';
-import {inventoryFulfillsItem} from './live-situation.mjs';
+import {buildUnifiedHexEquipmentPlan,computeHexNextItemHint as nextMayhemItem} from './equipment-plan.mjs';
+import {evaluateEquipmentAugmentFit,ownedAugmentIds} from './augment-equipment-impact.mjs';
 export {formatHexPoints} from './hex-format.mjs';
 import communityRoutes from './hex-community-routes.json' with {type:'json'};
 
@@ -34,27 +35,6 @@ function confirmedInventory(liveInventory,inventoryKnown){
   const id=Number(item.id);
   return Number.isSafeInteger(id)&&id>0?[{id:String(id),count:item.count}]:[];
  });
-}
-
-function nextMayhemItem(data,{firstItems,coreBuilds},preferred,communityItems,{inventory,fallbackItems,bootId}){
- const unowned=id=>inventory===null||!inventoryFulfillsItem({data,id:String(id),inventory});
- const findMatch=items=>items.find(({id})=>firstItems.has(id)&&unowned(id))
-  ||items.find(({id})=>coreBuilds.some(build=>build.includes(id))&&unowned(id));
- const match=findMatch(preferred)||findMatch(communityItems);
- const id=match?.id??[...firstItems.keys()].find(unowned)??coreBuilds.flat().find(unowned);
- if(id===undefined){
-  if(inventory===null)return null;
-  const reference=[...preferred,...communityItems].find(item=>purchasableHexItem(data,item.id)&&unowned(item.id));
-  if(reference)return {id:reference.id,name:data.items[reference.id].name,winRate:null,games:null,reason:reference.reason};
-  const remaining=fallbackItems.filter(item=>unowned(item.id));
-  const fallback=remaining.find(item=>item.id!==bootId&&!item.isBoot&&!data.items[item.id]?.tags?.includes('Boots'))||remaining[0];
-  return fallback?{id:fallback.id,name:fallback.name,winRate:null,games:null,reason:'当版装备路线参考'}:null;
- }
- const first=firstItems.get(id);
- return {
-  id,name:data.items[id].name,winRate:first?.winRate??null,games:first?.games??null,
-  reason:match?.reason||(first?'Mayhem:Meta 当版热门首件':'Mayhem:Meta 当版核心出装参考'),
- };
 }
 
 function currentHeroRadarPlays(data,hero){
@@ -123,7 +103,7 @@ function tierFor(score){
  return score>=62?'S':score>=54?'A':score>=45?'B':score>=36?'C':'D';
 }
 
-function prepareEvaluation({data,hero,owned=[],liveInventory,inventoryKnown,round,allies,enemies}){
+function prepareEvaluation({data,hero,owned=[],liveInventory,inventoryKnown,round,allies,enemies,routeProfile}){
  const index=hexStatIndex(data);
  const champion=index?.profiles.has(hero)&&data.champions.find(c=>c.id===hero);
  if(!champion)return null;
@@ -148,21 +128,23 @@ function prepareEvaluation({data,hero,owned=[],liveInventory,inventoryKnown,roun
   const winRate=posterior?stat.winRate:null,baselineWinRate=posterior?stat.baselineWinRate:null;
   const delta=posterior?round1(winRate-baselineWinRate):null;
   const rarity=augmentRarityKey(aug,stat);
-  const mechanism=evaluateHexMechanism(aug,context);
+  const equipmentFit=evaluateEquipmentAugmentFit({data,hero,augmentId:id,liveInventory:inventory,routeProfile});
+  const equipmentScore=Math.max(-15,Math.min(12,equipmentFit.score));
+  const mechanism=evaluateHexMechanism(aug,context,equipmentFit);
   const {synergies,conflicts,cautions,fit,contextScore}=mechanism;
   const comboStat=conflicts.length?null:hexComboStat(index,hero,id,owned);
-  const supported=!conflicts.length&&!!(posterior||fit>0||contextScore>0||comboStat?.scope==='hero');
+  const supported=!conflicts.length&&!!(posterior||fit>0||contextScore>0||equipmentScore>0||comboStat?.scope==='hero');
   // Center at neutral, then smoothly compress extreme lifts. Catalogue
   // popularity, radar matches and the displayed letter never enter scoring.
   const lift=posterior?posterior.delta*4.3:-4;
-  const raw=lift+Math.min(9,fit)+contextScore+(comboStat?.bonus||0);
+  const raw=lift+Math.min(9,fit)+contextScore+equipmentScore+(comboStat?.bonus||0);
   const score=supported?Math.round((50+50*Math.tanh(raw/50))*100)/100:0;
   const tier=conflicts.length?'D':supported?tierFor(score):'—';
   const card={
    id,name:aug.name,rarity,rarityLabel:HEX_RARITY_LABELS[rarity],tier,tierLabel:conflicts.length?'冲突':TIER_LABELS[tier],
    winRate,baselineWinRate,delta,smoothedDelta:posterior?.delta??null,posterior,games,pickRate:stat?.pickRate??null,withheld,
    opggFeatured:opggIds.has(id),owned:owned.includes(id),comboStat,synergies,conflicts,cautions,score,rankingScore:score,
-   supported,recommended:false,description:cleanText(aug.description||aug.tooltip?.description),
+   equipmentFit,equipmentScore,lowSample:stat?.lowSample===true,supported,recommended:false,description:cleanText(aug.description||aug.tooltip?.description),
   };
   return {...card,...explainHexCard(card,{source,mechanism,hasPartner:owned.some(other=>other!==id)})};
  }
@@ -179,104 +161,56 @@ export function hexHeroAugmentTiers(args){
  return {...model.metadata,tiers,all,byId};
 }
 
-// Augment-specific current-patch item affinities (only items purchasable on map 12 in current data.items are surfaced).
-const AUGMENT_ITEM_AFFINITY={
- 1156:[3089,3157], // 沃格勒特的巫师帽：帽子 + 中娅
- 1318:[3157],      // 中娅凝滞强化
- 1129:[3115,3089], // 神射法师：纳什 + 帽子
- 1996:[3078,3100], // 咒刃强化：三相 / 巫妖
- 1118:[6617,3504], // 会心治疗护盾：月石 + 香炉
- 1141:[6617,3504], // 全心为你：月石 + 香炉
- 1045:[6653,2503,3116], // 炼狱导管：大面具 + 黯炎火炬 + 冰杖
- 1133:[6653,2503,3116], // 魔法飞弹：大面具 + 黯炎火炬 + 冰杖
- 1311:[3003,3004], // 法力流：大天使 / 魔宗
- 1056:[3003,3004], // 心灵转化：大天使 / 魔宗
- 1180:[3003,3089], // 大脑强化/法强护盾：大天使 + 帽子
- 1030:[6655,4645,3089], // 尤里卡：高法强转急速
- 1048:[4645,3089,3031], // 珠光护手：影焰 / 帽子 / 无尽
- 3150:[4646,4645], // 升级风暴狂涌：风暴狂涌 + 影焰
- 1002:[3157,3107,3190], // 顶尖发明家：主动/冷却装备
- 1047:[3031,3036], // 暴击强化：无尽 + 多米尼克
- 1328:[3031,3085], // 暴击律动：无尽 + 飓风
- 1029:[3153,3091,3124], // 虚幻武器：破败 + 智慧末刃 + 羊刀
- 1077:[3031,3072], // 暴击吸血：无尽 + 饮血剑
- 1071:[3085,3031], // 攻速/暴击强化：飓风 + 无尽
- 1181:[3084,3075], // 巨像/坦度强化：心之钢 + 反甲
- 1353:[3084,3068], // 生命/灼烧坦装：心之钢 + 日炎
-};
-
-
-export function buildHexOwnedEquipmentPlan({data,hero,owned=[],liveInventory=null,inventoryKnown}={}){
- const inventory=confirmedInventory(liveInventory,inventoryKnown);
- const hasLiveInventory=inventory!==null;
- const empty={hero:null,patch:data?.patch||null,ownedAugments:[],items:[],boot:null,reason:'',nextItem:null,cue:null,inventoryKnown:hasLiveInventory};
- if(!hero||!isReadableHexData(data))return empty;
- const model=prepareEvaluation({data,hero,owned});
- if(!model)return empty;
- const catalog=model.index.catalog;
- const ref=data.hexBuilds?.[hero];
- const validRef=ref&&ref.patch===data.patch?ref:null;
- const opggCoreIds=(validRef?.core?.[0]?.items||[]).filter(id=>purchasableHexItem(data,id));
- const mayhemItems=currentHexItemChoices(data,hero);
- const coreIds=opggCoreIds.length?opggCoreIds:mayhemItems.coreBuilds[0]||[];
- const bootId=(validRef?.boots?.[0]?.items||[]).find(id=>purchasableHexItem(data,id))||null;
- const laterIds=(validRef?.later||[]).flat().flatMap(r=>r?.items||[]).filter(id=>id&&purchasableHexItem(data,id));
-
- const ownedAugments=[];
- const sigItems=[];
- const seenSig=new Set();
- const matchedReasons=[];
- for(const id of [...new Set((owned||[]).map(Number).filter(n=>Number.isSafeInteger(n)&&n>0))]){
-  const entry=model.evaluate(id);
-  const raw=catalog.get(id);
-  if(!entry&&!raw)continue;
-  const name=entry?.name||raw.name;
-  ownedAugments.push({
-   id,name,
-   rarity:entry?.rarity||raw?.rarity||'kGold',
-   tier:entry?.tier||'—',
-   winRate:entry?.winRate??null,
-   delta:entry?.delta??null,
-  });
-  const affinity=(AUGMENT_ITEM_AFFINITY[id]||[]).filter(itemId=>purchasableHexItem(data,itemId));
-  if(affinity.length){
-   matchedReasons.push(name);
-   for(const itemId of affinity){
-    if(seenSig.has(itemId))continue;
-    seenSig.add(itemId);
-    sigItems.push({id:itemId,name:data.items[itemId].name,signature:true,fromAugmentName:name});
-   }
-  }
+// Repeated OCR frames share the same static item projections. Never cache a
+// live bag, a custom route, the player's verdict or a mutable renderer card.
+const offerPlans=new WeakMap();
+function offerEquipmentPlan(index,input){
+ const {data,hero,owned,liveInventory,routeProfile}=input;
+ if(liveInventory||routeProfile)return buildUnifiedHexEquipmentPlan(input);
+ let cache=offerPlans.get(index);
+ if(!cache||cache.stats!==data.hexItemStats){
+  cache={stats:data.hexItemStats,plans:new Map()};
+  offerPlans.set(index,cache);
  }
- const items=[...sigItems];
- const seen=new Set(items.map(i=>i.id));
- const itemLimit=bootId?5:6;
- for(const itemId of [...coreIds,...laterIds]){
-  if(items.length>=itemLimit)break;
-  if(seen.has(itemId)||itemId===bootId)continue;
-  seen.add(itemId);
-  items.push({id:itemId,name:data.items[itemId].name,signature:false,fromAugmentName:null});
+ const key=hero+':'+ownedAugmentIds({owned}).join(',');
+ if(!cache.plans.has(key)){
+  if(cache.plans.size>=128)cache.plans.clear();
+  cache.plans.set(key,buildUnifiedHexEquipmentPlan(input));
  }
- const boot=bootId&&!seen.has(bootId)?{id:bootId,name:data.items[bootId].name,signature:false,isBoot:true}:null;
- if(boot)items.push(boot);
- const reason=matchedReasons.length
-  ?`已按【${matchedReasons.slice(0,2).join('、')}】优先适配`
-  :validRef?`当前 ${data.patch} 英雄核心出装`:'';
- const ownedIds=ownedAugments.map(({id})=>id);
- const conflict=ownedIds.includes(1004)?hexPairInteractions(catalog.get(1004)||{id:1004},{catalog,owned:ownedIds}).conflicts[0]:null;
- const radarPlays=conflict?[]:matchedOwnedRadarPlays(data,hero,ownedIds);
- const signatureChoices=sigItems.map(({id,fromAugmentName})=>({
-  id,reason:`适配已选【${fromAugmentName}】`,
- }));
- if(hasLiveInventory){
-  for(const item of items)item.owned=inventoryFulfillsItem({data,id:String(item.id),inventory});
+ return cache.plans.get(key);
+}
+
+// Unconfirmed bags can use first-item evidence. Once a purchase is confirmed,
+// keep the engine's committed target, including component and recipe credit.
+function offerItemHint({data,hero,plan,mayhemItems,preferred,communityItems,inventory,fallbackItems}){
+ const measured=mayhemItems.firstItems.size||mayhemItems.coreBuilds.some(row=>row.length);
+ if(!measured&&inventory===null&&data.hexItemStats&&data.hexItemStats.patch!==data.patch)return null;
+ if(plan.routeProfile&&plan.items.length&&(inventory||!measured)){
+  if(!plan.nextItem)return null;
+  if(plan.nextItem.id!==plan.boot?.id||!communityItems.length)return {...plan.nextItem};
  }
- const visibleItems=items.slice(0,6);
- const nextItem=ownedIds.length||hasLiveInventory
-  ?nextMayhemItem(data,mayhemItems,signatureChoices,radarItemChoices(radarPlays),{inventory,fallbackItems:items,bootId})
-  :null;
- const cue=conflict||radarPlays.map(getRadarGameplayNote).find(Boolean)||null;
- return {hero:model.metadata.hero,patch:data.patch,ownedAugments,items:visibleItems,boot,reason,nextItem,cue,inventoryKnown:hasLiveInventory};
+ const noUltimate=plan.ownedAugments.some(a=>a.id===1004&&disablesHexUltimate(data.augments.find(row=>row.id===a.id)));
+ return nextMayhemItem(data,mayhemItems,preferred,communityItems,
+  {hero,inventory,fallbackItems,bootId:plan.boot?.id,noUltimate,routeProfile:plan.items.length?plan.routeProfile:null});
+}
+
+export function buildHexOwnedEquipmentPlan(input={}){
+ const {data,liveInventory,inventoryKnown,routeProfile}=input;
+ const hero=input.hero?.id??input.hero??input.selection?.id,owned=ownedAugmentIds({...input.selection,...input});
+ const model=prepareEvaluation({data,hero,owned,liveInventory,inventoryKnown,routeProfile});
+ const inventory=model?model.inventory:confirmedInventory(liveInventory,inventoryKnown);
+ const byId=new Map(owned.map(id=>[id,model?.evaluate(id)]));
+ const plan=buildUnifiedHexEquipmentPlan({...input,hero,owned,liveInventory:inventory,tierModel:{byId}});
+ if(!model||!plan.ownedAugments.length)return plan;
+ const catalog=model.index.catalog,ids=plan.ownedAugments.map(a=>a.id);
+ const conflict=ids.includes(1004)?hexPairInteractions(catalog.get(1004),{catalog,owned:ids}).conflicts[0]:null;
+ const radar=conflict?[]:matchedOwnedRadarPlays(data,hero,ids);
+ const cue=conflict||radar.map(getRadarGameplayNote).find(Boolean)||null;
+ const preferred=plan.items.filter(i=>i.impact?.specificIds.length)
+  .map(i=>({id:i.id,reason:'适配已选【'+i.fromAugmentName+'】'}));
+ const nextItem=offerItemHint({data,hero,plan,mayhemItems:currentHexItemChoices(data,hero),preferred,
+  communityItems:radarItemChoices(radar),inventory,fallbackItems:plan.items});
+ return {...plan,nextItem,cue};
 }
 
 // Strictly current-patch combos by default (no cross-patch stale routes unless opted in).
@@ -357,29 +291,13 @@ function historicalComparison({model,cards,reference,round,owned}){
   round:Number.isInteger(round)&&round>=1&&round<=4?round:null};
 }
 
-export function evaluateHexOffers({data,hero,offers=[],owned=[],round=null,expectedCount=null,liveInventory=null,inventoryKnown,allies,enemies}={}){
+export function evaluateHexOffers({data,hero,offers=[],owned=[],round=null,expectedCount=null,liveInventory=null,inventoryKnown,allies,enemies,routeProfile}={}){
  owned=[...new Set((owned||[]).map(Number).filter(id=>Number.isSafeInteger(id)&&id>0))];
  const uniqueOffers=[...new Set((offers||[]).map(Number).filter(id=>Number.isSafeInteger(id)&&id>0))].slice(0,4);
- const model=prepareEvaluation({data,hero,owned,round,liveInventory,inventoryKnown,allies,enemies});
+ const model=prepareEvaluation({data,hero,owned,round,liveInventory,inventoryKnown,allies,enemies,routeProfile});
  const inventory=model?.inventory??null;
  const combos=model?hexAdaptiveCombos({data,hero,owned,options:uniqueOffers,limit:12,allowCrossPatch:false}):[];
- const validRef=model?.ref;
  const mayhemItems=currentHexItemChoices(model?data:{},hero);
- const coreItemIds=(validRef?.core?.[0]?.items||[]).filter(id=>purchasableHexItem(data,id));
- const bootId=(validRef?.boots?.[0]?.items||[]).find(id=>purchasableHexItem(data,id));
- const defaultItemIds=[...coreItemIds,...(bootId?[bootId]:[]),...mayhemItems.firstItems.keys(),...(mayhemItems.coreBuilds[0]||[])];
-
- const itemsForAugment=(id,combo)=>{
-  const affinity=(AUGMENT_ITEM_AFFINITY[id]||[]).filter(itemId=>purchasableHexItem(data,itemId));
-  const merged=[...new Set([...affinity,...defaultItemIds])].slice(0,4);
-  const items=combo?.items?.length?combo.items.slice(0,4)
-   :merged.map(itemId=>({id:itemId,name:data.items[itemId].name,signature:affinity.includes(itemId)}));
-  return items.map(item=>{
-   const first=mayhemItems.firstItems.get(item.id);
-   return first?{...item,winRate:first.winRate,games:first.games}:item;
-  });
- };
-
  const catalog=model?.index.catalog||new Map();
  const cards=uniqueOffers.map((id,index)=>{
   const entry=model?.evaluate(id);
@@ -387,15 +305,23 @@ export function evaluateHexOffers({data,hero,offers=[],owned=[],round=null,expec
   const combo=combos.find(c=>c.augment.id===id)||combos.find(c=>c.optionalAugments.some(o=>o.id===id))||null;
   const matchedOffer=entry&&findRadarOffer(data,hero,id,owned);
   const radarMatch=describeRadarOffer(data,matchedOffer);
-  const keyItems=entry?itemsForAugment(id,combo):[];
+  const plan=entry?offerEquipmentPlan(model.index,{data,hero,owned:[...owned,id],liveInventory:inventory,routeProfile}):null;
+  const visible=plan?.boot?[...plan.items.filter(i=>!i.isBoot).slice(0,3),plan.boot]:plan?.items.slice(0,4)||[];
+  const keyItems=visible.map(({id,name,signature})=>{
+   const item={id,name,signature};
+   const first=mayhemItems.firstItems.get(id);
+   return first?{...item,winRate:first.winRate,games:first.games}:item;
+  });
   const name=entry?.name||rawAug?.name||`未知强化 #${id}`;
   const hasRouteItems=!!combo?.items.length;
   const itemReason=hasRouteItems?`适配套路「${combo.title}」`:`适配【${name}】`;
-  const preferredItems=keyItems.filter(item=>item.signature||hasRouteItems).map(item=>({id:item.id,reason:itemReason}));
+  const preferredItems=visible.filter(item=>item.impact?.specificIds.includes(id)||combo?.items.some(i=>i.id===item.id))
+   .map(item=>({id:item.id,reason:itemReason}));
   const conflicts=entry?.conflicts||[];
   const compatible=matchedOffer&&!conflicts.length&&compatibleRadarPlay(matchedOffer.play,owned,catalog);
   const communityItems=compatible?radarItemChoices([matchedOffer.play]):[];
-  const nextItemHint=nextMayhemItem(data,mayhemItems,preferredItems,communityItems,{inventory,fallbackItems:keyItems,bootId});
+  const nextItemHint=plan?offerItemHint({data,hero,plan,mayhemItems,preferred:preferredItems,communityItems,
+   inventory,fallbackItems:keyItems}):null;
   const synergies=[...(entry?.synergies||[]),...(combo&&combo.augment.id===id?[`当版套路「${combo.title}」`]:[])];
   if(compatible&&radarMatch.completesCombo){
    synergies.push(`社区套路成型「${radarMatch.title}」`);

@@ -16,7 +16,7 @@ function regionalRows(stats,catalog){
   if(!hero||!augment||!validHexCounts(row)||row.games>hero.games)continue;
   if(!rows.has(row.hero))rows.set(row.hero,[]);
   rows.get(row.hero).push({id:row.id,games:row.games,winRate:100*row.wins/row.games,
-   baselineWinRate:100*hero.wins/hero.games,pickRate:null,rarity:augment.rarity?.slice(1)});
+   baselineWinRate:100*hero.wins/hero.games,pickRate:null,lowSample:row.lowSample,rarity:augment.rarity?.slice(1)});
  }
  return rows;
 }

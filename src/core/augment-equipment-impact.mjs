@@ -1,5 +1,5 @@
 import {profile} from './rules.mjs';
-import {equipmentRoute,itemFeatures,fitsEquipmentRoute} from './route-profile.mjs';
+import {equipmentRoute,itemFeatures,fitsEquipmentRoute,routeLabels} from './route-profile.mjs';
 import {isReadableHexData} from './hex-data-current.mjs';
 import {itemConflicts,resolveGearTarget} from './mechanics.mjs';
 import {HEX_OWNED_LIMIT} from './hex-note-limits.mjs';
@@ -11,9 +11,9 @@ export function ownedAugmentIds(input={}){
 export const requiresUltimate=item=>/终极技能|施放大招/.test(item?.description||'');
 export function equipmentContext(data,hero,routeProfile){
  const champion=data.champions.find(c=>c.id===(hero?.id??hero));
- if(!champion)return null;
+ if(!champion?.tags)return null;
  const traits=profile(champion),ref=data.hexBuilds?.[champion.id];
- const route=routeProfile||equipmentRoute({data,champion:champion.id,key:traits.build,items:ref?.patch===data.patch?ref.core[0].items:[]});
+ const route=routeProfile||equipmentRoute({data,champion:champion.id,key:traits.build,items:ref?.patch===data.patch?ref.core?.[0]?.items:[]});
  const spells=champion.mechanics?.spells||[],kit=[champion.mechanics?.passive,...spells].map(s=>s?.description).join(' ');
  const attacks=/普通攻击|普攻|攻击速度|攻击特效/.test(kit)||champion.tags.includes('Marksman');
  const protects=/友军|友方|队友/.test(kit)&&/护盾|治疗|回复|保护/.test(kit);
@@ -26,6 +26,7 @@ export function equipmentContext(data,hero,routeProfile){
 export function augmentMechanism(augment){
  if(augment?.descriptionStatus!=='complete')return null;
  const text=augment.description.replace(/\s/g,'');
+ if(/任务：持有灭世者的死亡之帽和中娅沙漏/.test(text))return 'witchcap';
  if(/不能使用.*终极技能/.test(text))return 'no-ultimate';
  if(/咒刃效果/.test(text))return 'spellblade';
  if(augment.name?.startsWith('升级'))return 'upgrade';
@@ -62,6 +63,9 @@ export function itemImpact(context,item,augment,mechanism=augmentMechanism(augme
   return hit(9,'技能也能触发攻击特效','留意同一目标的触发间隔');
  if(!compatible)return null;
  switch(mechanism){
+  case 'witchcap':
+   if(caster&&[3089,3157].includes(item.id))return hit(item.id===3089?16:15,item.name+'成为任务所需装备','两件装备都持有后才完成任务');
+   break;
   case 'spell-crit':
    if(caster&&ap&&/法术强度.*暴击几率/s.test(augment.description))return hit(ap/20+(/余烬绽放/.test(text)?2:0),'技能可暴击，法强还会提高暴击几率','遇到高魔抗时优先比较百分比法穿');
    if(marksman&&f.crit&&attacks)return hit(5+Number(/\d+%暴击伤害/.test(text))*3,'技能也能暴击，暴击几率兼顾普攻和技能','维持物理输出，避免为法强放弃攻击力');
@@ -102,12 +106,12 @@ export function itemImpact(context,item,augment,mechanism=augmentMechanism(augme
 // can incur a transition cost, but never count as a completed synergy.
 export function evaluateEquipmentAugmentFit({data,hero,augmentId,liveInventory,routeProfile}){
  const neutral={score:0,synergy:0,transitionCost:0,reasons:[]};
- if(!isReadableHexData(data)||!Array.isArray(liveInventory))return neutral;
+ if(!routeProfile&&!liveInventory?.length||!isReadableHexData(data))return neutral;
  const context=equipmentContext(data,hero,routeProfile),augment=data.augments.find(a=>a.id===Number(augmentId));
  const mechanism=augmentMechanism(augment);
  if(!context||!mechanism)return neutral;
  const result={...neutral};
- for(const entry of liveInventory){
+ for(const entry of Array.isArray(liveInventory)?liveInventory:[]){
   if(!(entry?.count>0))continue;
   const item=resolveGearTarget(entry.id,data,'hex',context.champion);
   if(!item)continue;
@@ -120,13 +124,27 @@ export function evaluateEquipmentAugmentFit({data,hero,augmentId,liveInventory,r
    result.reasons.push(item.name+'的核心属性将转出，当前路线需要重新配装');
    continue;
   }
-  if(impact?.score<0){result.transitionCost+=10;result.reasons.push(item.name+'依赖已禁用的终极技能');}
+  if(impact?.score<0){result.transitionCost+=10;result.reasons.push(item.name+'依赖终极技能，选取后将无法触发');}
   else if(impact&&completed){
    result.synergy+=impact.score;result.reasons.push(item.name+' · '+impact.reason);
   }else if(mechanism==='upgrade'&&Object.values(data.items).some(i=>augment.description.includes(i.name)&&itemConflicts(i,[item])&&item.id!==i.id)){
    result.transitionCost+=6;result.reasons.push(item.name+'与强化所需装备互斥');
   }
  }
- result.score=result.synergy-result.transitionCost;
+ // A selected route can indicate fit before any purchase. Keep that softer
+ // evidence separate from confirmed synergies and sunk transition costs.
+ if(routeProfile&&!result.reasons.length){
+  const {archetype,physical,magic,tank,enchanter}=routeProfile;
+  const pivot=mechanism==='ad-ap'&&physical||mechanism==='ap-ad'&&magic||
+   mechanism==='hp-lethality'&&tank||mechanism==='speed-haste'&&archetype==='onhit';
+  const aligned=mechanism==='crit'&&archetype==='crit'||mechanism==='onhit'&&archetype==='onhit'||
+   mechanism==='burn'&&archetype==='ap-burn'||mechanism==='protection'&&enchanter||
+   mechanism==='spell-crit'&&(magic||archetype==='crit')||mechanism==='ap-haste'&&magic;
+  if(pivot||aligned){
+   result.routeScore=pivot?-4:3;
+   result.reasons.push('当前'+(routeLabels[archetype]||'出装')+'路线'+(pivot?'的核心属性会被转出，转型成本较高':'与强化机制契合'));
+  }
+ }
+ result.score=result.synergy-result.transitionCost+(result.routeScore||0);
  return result;
 }

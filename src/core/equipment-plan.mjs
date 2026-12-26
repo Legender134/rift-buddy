@@ -7,6 +7,7 @@ import {purchasePlan} from './purchase.mjs';
 import {explainEquipment} from './equipment-explanations.mjs';
 import {augmentMechanism,equipmentContext,itemImpact,ownedAugmentIds,requiresUltimate} from './augment-equipment-impact.mjs';
 import {validCurrentHexReference} from './gear-choices.mjs';
+import {disablesHexUltimate} from './hex-mechanics.mjs';
 import {isReadableHexData} from './hex-data-current.mjs';
 
 // A raw Hex request returns the HUD projection. For both modes the guide and
@@ -30,16 +31,24 @@ export function resolveEquipmentPlan(input){
 
 const idOf=value=>Number(value?.id??value);
 const confirmed=inventory=>Array.isArray(inventory)?inventory.filter(i=>Number.isInteger(i?.count)&&i.count>0&&Number.isSafeInteger(Number(i.id))):null;
+// Compact HUD snapshots may carry the numeric ID only as the table key.
+function hexTarget(data,id,hero){
+ const target=resolveGearTarget(id,data,'hex',hero);
+ return target&&target.id==null?{...target,id:Number(id)}:target;
+}
 const ownedItem=(data,item,inventory)=>inventoryFulfillsItem({data,id:item.purchaseBase?.id??item.id,inventory});
 
 // Also accepts the five positional arguments used by nextMayhemItem. When a
 // plan is supplied the statistics annotate its next target, never displace it.
-export function computeHexNextItemHint(data,{firstItems=new Map(),coreBuilds=[]}={},preferred=[],communityItems=[],{inventory=null,fallbackItems=[],bootId,hero,planned=false}={}){
+export function computeHexNextItemHint(data,{firstItems=new Map(),coreBuilds=[]}={},preferred=[],communityItems=[],{inventory=null,fallbackItems=[],bootId,hero,planned=false,noUltimate=false,routeProfile}={}){
  const bag=confirmed(inventory)||[];
  const stats=[...firstItems.keys(),...coreBuilds.flat()].map(id=>({id}));
- const choices=planned?fallbackItems:[...preferred,...communityItems,...stats,...fallbackItems];
+ const measured=rows=>[...rows.filter(i=>firstItems.has(i.id)),...rows.filter(i=>coreBuilds.some(build=>build.includes(i.id)))];
+ const choices=planned?fallbackItems:[...measured(preferred),...measured(communityItems),...stats,...preferred,...communityItems,...fallbackItems];
  for(const choice of choices){
-  const target=resolveGearTarget(choice.id,data,'hex',hero);
+  const target=hexTarget(data,choice.id,hero);
+  if(noUltimate&&requiresUltimate(target))continue;
+  if(routeProfile&&!fallbackItems.some(i=>i.id===target?.id)&&(!fitsEquipmentRoute(target,routeProfile)||itemConflicts(target,fallbackItems)))continue;
   if(!target||ownedItem(data,target,bag)||situationItemIssue({data,id:target.id,inventory:bag}))continue;
   const item=target.purchaseBase||target,first=firstItems.get(item.id);
   const reason=choice.reason||(target.id===bootId?'当前路线鞋子':first?'Mayhem:Meta 当版热门首件':'当版装备路线参考');
@@ -51,7 +60,7 @@ export function computeHexNextItemHint(data,{firstItems=new Map(),coreBuilds=[]}
 function combinedImpact(context,item,effects){
  const hits=effects.map(({augment,mechanism})=>itemImpact(context,item,augment,mechanism)).filter(Boolean);
  if(!hits.length)return null;
- return {score:hits.reduce((sum,h)=>sum+h.score,0),ids:hits.map(h=>h.augmentId),reason:hits.map(h=>h.reason).join('，'),tradeoff:hits.find(h=>h.tradeoff)?.tradeoff};
+ return {score:hits.reduce((sum,h)=>sum+h.score,0),ids:hits.map(h=>h.augmentId),specificIds:hits.filter(h=>h.mechanism!=='haste').map(h=>h.augmentId),reason:hits.map(h=>h.reason).join('，'),tradeoff:hits.find(h=>h.tradeoff)?.tradeoff};
 }
 
 export function buildUnifiedHexEquipmentPlan(input={}){
@@ -62,14 +71,16 @@ export function buildUnifiedHexEquipmentPlan(input={}){
  if(!hero||!isReadableHexData(data))return empty;
  const champion=data.champions.find(c=>c.id===hero);
  if(!champion)return empty;
- const raw=data.hexBuilds?.[hero],ref=validCurrentHexReference(raw,champion,data)?raw:null;
+ const raw=data.hexBuilds?.[hero],compact=!champion.tags;
+ const compactRef=compact&&raw?.patch===data.patch&&Array.isArray(raw.core)&&raw.core.length;
+ const ref=compactRef||validCurrentHexReference(raw,champion,data)?raw:null;
  const stats=data.hexItemStats?.patch===data.patch?data.hexItemStats.champions?.[hero]:null;
  const firstItems=new Map((stats?.firstItems||[]).map(row=>[row.id,row]));
  const coreBuilds=(stats?.coreBuilds||[]).map(row=>row.items);
  const core=ref?.core.find(row=>'core-'+row.items.join('-')===selection.coreId)||ref?.core[selection.coreIndex||0]||ref?.core[0];
- const resolve=id=>resolveGearTarget(id,data,'hex',hero);
+ const resolve=id=>hexTarget(data,id,hero);
  const base=(input.baseItems||core?.items||coreBuilds[0]||[]).map(idOf).map(resolve).filter(Boolean);
- const profile=input.routeProfile||equipmentRoute({data,champion:hero,items:base,key:heroProfile(champion).build});
+ const profile=input.routeProfile||(compact?null:equipmentRoute({data,champion:hero,items:base,key:heroProfile(champion).build}));
  const context=equipmentContext(data,hero,profile);
  const ids=ownedAugmentIds({...selection,...input});
  const augments=ids.map(id=>data.augments.find(a=>a.id===id)).filter(Boolean);
@@ -79,14 +90,14 @@ export function buildUnifiedHexEquipmentPlan(input={}){
   const info=input.tierModel?.byId?.get(id);
   const row=ref?.augmentStats?.rows.find(r=>r.id===id&&r.games>0&&!r.withheld);
   const delta=row&&Number.isFinite(row.winRate)&&Number.isFinite(row.baselineWinRate)?Math.round((row.winRate-row.baselineWinRate)*10)/10:null;
-  return {id,name,rarity:info?.rarity||rarity||'kGold',tier:info?.tier||'—',winRate:info?.winRate??row?.winRate??null,delta:info?.delta??delta};
+  return {id,name,rarity:info?.rarity||rarity||'kGold',tier:info?.tier||'—',winRate:info?info.winRate:row?.winRate??null,delta:info?info.delta:delta};
  });
  const effects=augments.map(augment=>({augment,mechanism:augmentMechanism(augment)})).filter(row=>row.mechanism);
- const noUltimate=augments.some(a=>a.id===1004);
- const allowed=item=>item&&item.gold?.total>0&&(!noUltimate||!requiresUltimate(item))&&!situationItemIssue({data,id:item.id,inventory:bag});
+ const noUltimate=augments.some(a=>a.id===1004&&disablesHexUltimate(a));
+ const allowed=item=>item&&(compact||item.gold?.total>0)&&(!noUltimate||!requiresUltimate(item))&&!situationItemIssue({data,id:item.id,inventory:bag});
  const isBoot=item=>item?.tags?.includes('Boots');
- let shoes=base.find(isBoot)||resolve(ref?.boots[0]?.items[0]);
- if(shoes&&!fitsEquipmentRoute(shoes,profile)&&!selection.bootsId)shoes=resolve(profile.kind==='magic'?3020:3158);
+ let shoes=base.find(isBoot)||resolve(ref?.boots?.[0]?.items[0]);
+ if(shoes&&profile&&!fitsEquipmentRoute(shoes,profile)&&!selection.bootsId)shoes=resolve(profile.kind==='magic'?3020:3158);
  const held=bag.map(i=>resolve(i.id)).filter(i=>i&&i.gold?.total>=650&&
   !i.tags?.some(t=>['Consumable','Trinket','Lane'].includes(t))&&!i.into?.some(id=>resolve(id)&&!data.items[id].specialRecipe));
  shoes=held.find(isBoot)||shoes;
@@ -105,6 +116,13 @@ export function buildUnifiedHexEquipmentPlan(input={}){
  for(const item of held)append(source.find(i=>i.purchaseBase?.id===item.id)||item);
  for(const item of source)if(locked.has(item.id)||invested.includes(item.id))append(item);
  const candidates=new Map();
+ // With only a compact catalogue, retain the named quest pair as a
+ // reference. No stats, combat effects or class are inferred from it.
+ const quest=compact&&augments.find(a=>a.id===1156&&a.name.includes('巫师帽'));
+ if(quest)for(const id of [3089,3157]){
+  const item=resolve(id);
+  if(append(item))candidates.set(id,{item,impact:{ids:[quest.id],specificIds:[quest.id],reason:quest.name+'任务装备',score:0}});
+ }
  const consider=item=>{
   if(!allowed(item)||isBoot(item)||candidates.has(item.id))return;
   const impact=combinedImpact(context,item,effects);
@@ -114,7 +132,7 @@ export function buildUnifiedHexEquipmentPlan(input={}){
   for(const item of [...source,...chosen])consider(item);
   // Limit generated candidates to regular completed shop items, excluding
   // historic variants, special grants and map-specific copies outside source rows.
-  for(const item of Object.values(data.items)){
+  for(const item of Object.values(data.items||{})){
    if(item.id>=10000&&item.id!==124011||item.gold?.total<2000||!item.inStore||!item.maps?.['12']||item.specialRecipe||item.into?.some(id=>resolve(id)&&!data.items[id].specialRecipe))continue;
    consider(resolve(item.id));
   }
@@ -122,10 +140,10 @@ export function buildUnifiedHexEquipmentPlan(input={}){
  const rank=({impact,item})=>impact.score+Number(source.some(i=>i.id===item.id))*.5;
  const ranked=[...candidates.values()].sort((a,b)=>rank(b)-rank(a)||a.item.id-b.item.id);
  // Make room for gameplay engines even if two effects favor other items.
- const engines=source.filter(i=>fixedEngine(i.id,profile)&&!itemConflicts(i,chosen));
+ const engines=source.filter(i=>profile&&fixedEngine(i.id,profile)&&!itemConflicts(i,chosen));
  let additions=0;
  for(const {item} of ranked){
-  if(additions>=2||chosen.length>=limit-engines.filter(i=>!itemConflicts(i,chosen)).length)break;
+  if(additions>=(base.length?2:4)||chosen.length>=limit-engines.filter(i=>!itemConflicts(i,chosen)).length)break;
   if(engines.some(i=>i.id!==item.id&&itemConflicts(item,[i])))continue;
   if(append(item))additions++;
  }
@@ -135,7 +153,7 @@ export function buildUnifiedHexEquipmentPlan(input={}){
  if(noUltimate)alternatives.push(...(ref?.core||[]).flatMap(r=>r.items));
  for(const id of alternatives){
   const item=resolve(id);
-  if(fitsEquipmentRoute(item,profile))append(item);
+  if(compact||fitsEquipmentRoute(item,profile))append(item);
  }
  if(boot)chosen.push(boot);
  const removed=base.filter(i=>!chosen.some(c=>c.id===i.id));
@@ -145,10 +163,10 @@ export function buildUnifiedHexEquipmentPlan(input={}){
   const owned=ownedItem(data,item,bag),isLocked=locked.has(item.id);
   const explanation=explainEquipment({data,hero:champion,profile,item,impact,owned,locked:isLocked,slot:isBoot(item)?'鞋子':'核心'});
   return {id:item.id,name:item.name,signature:!!impact,fromAugmentName:impact?augments.filter(a=>impact.ids.includes(a.id)).map(a=>a.name).join('、'):null,
-   ...(impact?{impact}:{}),...(isBoot(item)?{isBoot:true}:{}),...(inventory?{owned}:{}),...explanation};
+   ...(impact?{impact}:{}),...(item===boot?{isBoot:true}:{}),...(inventory?{owned}:{}),...explanation};
  });
  const nextItem=ids.length||inventory?computeHexNextItemHint(data,{firstItems},[],[],{hero,inventory,fallbackItems:items,bootId:boot?.id,planned:true}):null;
  const cue=noUltimate?'回归基本功禁用终极技能，跳过依赖大招的装备。':null;
  const reason=items.some(i=>i.signature)?'按已选强化与英雄机制调整，无联合胜率':cue||data.patch+' 英雄出装参考';
- return {...empty,hero:{id:hero,name:champion.name},ownedAugments,items,boot:items.find(i=>i.isBoot)||null,reason,nextItem,cue};
+ return {...empty,hero:{id:hero,name:champion.name},ownedAugments,items,routeProfile:profile,boot:items.find(i=>i.isBoot)||null,reason,nextItem,cue};
 }
