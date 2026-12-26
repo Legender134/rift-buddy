@@ -5,7 +5,6 @@ import path from 'node:path';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {EventEmitter} from 'node:events';
-import {registerHooks} from 'node:module';
 import {fileURLToPath} from 'node:url';
 import {buildHexOcrWorker, createPersistentOcrWorker} from '../services/hex-card-ocr.mjs';
 import {createRoomService} from '../services/room.mjs';
@@ -255,9 +254,9 @@ test('native hex-ocr-worker rejects PATH: / arbitrary file paths directly via st
 
 test('owned Node relay rejects spoofing and duplicates while stale-socket retries preserve memberId', async t => {
   const url = new URL('../relay/node-server.mjs', import.meta.url);
-  const mockWs = 'data:text/javascript,' + encodeURIComponent(`
-    export const WebSocket = {OPEN: 1};
-    export class WebSocketServer {
+  const ws = {
+    WebSocket: {OPEN: 1},
+    WebSocketServer: class {
       constructor() { this.clients = new Set(); }
       handleUpgrade(_req, socket, _head, cb) {
         this.clients.add(socket);
@@ -266,19 +265,8 @@ test('owned Node relay rejects spoofing and duplicates while stale-socket retrie
       }
       close() {}
     }
-  `);
-  const hook = registerHooks({
-    resolve(name, context, next) {
-      if (name === 'ws' && context.parentURL?.startsWith(url.href)) return {url: mockWs, shortCircuit: true};
-      return next(name, context);
-    },
-  });
-  let relay;
-  try {
-    relay = (await import(url.href + '?phase4=' + Date.now() + Math.random())).createRelayServer();
-  } finally {
-    hook.deregister();
-  }
+  };
+  const relay = (await import(url.href)).createRelayServer({ws});
   t.after(relay.stop);
 
   const connectRaw = room => {

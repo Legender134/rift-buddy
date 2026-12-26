@@ -159,7 +159,7 @@ test('download restricts fixed origin, redirects and streamed size',async()=>{
  await assert.rejects(downloadDataFeed('https://evil.invalid/private',{limit:10,fetcher}),/地址/);
  assert.equal(requested,undefined);
  await assert.rejects(downloadDataFeed('/v1/patches/16.20/latest.json',{limit:3,fetcher}),/过大/);
- assert.equal(requested.url,'https://data.riftbuddy.dpdns.org/v1/patches/16.20/latest.json');
+ assert.equal(requested.url,'https://47.98.123.93:3425/v1/patches/16.20/latest.json');
  assert.equal(requested.options.redirect,'error');assert.equal(requested.options.credentials,'omit');
 });
 test('feed waits through draft and transient disconnect; activates in lobby',async t=>{
@@ -244,18 +244,18 @@ test('publisher exposes only signed complete references and preserves the previo
  await fs.writeFile(keyFile,pair.privateKey.export({type:'pkcs8',format:'pem'}));
  const staged=await stageServerData(root,seed);
  const statusFile=path.join(root,'status.json');await fs.writeFile(statusFile,JSON.stringify({state:'ok',limited:false,release:staged.pointer.release}));
- const first=await publishServerData({root,publicRoot,keyFile,keyId:'test',clock:()=>now});assert.equal(first.changed,true);
+ const first=await publishServerData({root,publicRoot,keyFile,keys,keyId:'test',clock:()=>now});assert.equal(first.changed,true);
  const latest=path.join(publicRoot,'v1','patches',seed.game.patch,'latest.json'),saved=await fs.readFile(latest,'utf8');
  const manifest=verifyFeedEnvelope(JSON.parse(saved),{keys});assert.equal(Object.keys(manifest.files).length,3);
  assert.equal((await fs.readdir(path.join(publicRoot,'v1','assets'))).length,3);
- assert.equal((await publishServerData({root,publicRoot,keyFile,keyId:'test',clock:()=>now+1})).changed,false);
+ assert.equal((await publishServerData({root,publicRoot,keyFile,keys,keyId:'test',clock:()=>now+1})).changed,false);
  await fs.writeFile(statusFile,JSON.stringify({state:'partial',release:staged.pointer.release}));
- await assert.rejects(publishServerData({root,publicRoot,keyFile,keyId:'test'}),/完整/);assert.equal(await fs.readFile(latest,'utf8'),saved);
+ await assert.rejects(publishServerData({root,publicRoot,keyFile,keys,keyId:'test'}),/完整/);assert.equal(await fs.readFile(latest,'utf8'),saved);
  const next=structuredClone(seed);Object.values(next.rankings.entries)[0].boards.top[0].samples++;
  const second=await stageServerData(root,next);await fs.writeFile(statusFile,JSON.stringify({state:'ok',limited:false,release:second.pointer.release}));
  const obsolete=path.join(publicRoot,'v1/patches/16.19');await fs.mkdir(obsolete);await fs.writeFile(path.join(obsolete,'latest.json'),'old');
  const sentinel=path.join(publicRoot,'v1/assets/maintenance.txt');await fs.writeFile(sentinel,'keep');
- const published=await publishServerData({root,publicRoot,keyFile,keyId:'test',clock:()=>now+2});
+ const published=await publishServerData({root,publicRoot,keyFile,keys,keyId:'test',clock:()=>now+2});
  assert.ok(published.removed.includes('assets/'+first.manifest.files.rankings.file));
  assert.deepEqual(await fs.readdir(path.join(publicRoot,'v1/patches')),[seed.game.patch]);
  assert.deepEqual((await fs.readdir(path.join(publicRoot,'v1/assets'))).sort(),[...Object.values(published.manifest.files).map(file=>file.file),'maintenance.txt'].sort());
@@ -264,10 +264,10 @@ test('publisher exposes only signed complete references and preserves the previo
 test('complete unchanged source rechecks advance only signed metadata and reuse the original assets',async t=>{
  const parent=await temporary(t),root=path.join(parent,'candidate'),publicRoot=path.join(parent,'public'),keyFile=path.join(parent,'private.pem');await fs.writeFile(keyFile,pair.privateKey.export({type:'pkcs8',format:'pem'}));
  const staged=await stageServerData(root,seed),statusFile=path.join(root,'status.json'),status={state:'ok',limited:false,release:staged.pointer.release,startedAt:new Date(now-1000).toISOString()};await fs.writeFile(statusFile,JSON.stringify(status));
- const first=await publishServerData({root,publicRoot,keyFile,keyId:'test',clock:()=>now});status.startedAt=new Date(now+1000).toISOString();await fs.writeFile(statusFile,JSON.stringify(status));
- const next=await publishServerData({root,publicRoot,keyFile,keyId:'test',clock:()=>now+2000});assert.equal(next.changed,false);assert.equal(next.refreshed,true);assert.equal(next.manifest.release,first.manifest.release);assert.deepEqual(next.manifest.files,first.manifest.files);assert.equal(next.manifest.publishedAt,first.manifest.publishedAt);assert(next.manifest.sequence>first.manifest.sequence);assert.equal(next.manifest.checkedAt,status.startedAt);assert.equal((await fs.readdir(path.join(publicRoot,'v1/assets'))).length,3);
- const repeated=await publishServerData({root,publicRoot,keyFile,keyId:'test',clock:()=>now+3000});assert.equal(repeated.manifest.sequence,next.manifest.sequence);assert.equal(repeated.refreshed,false);
- await fs.writeFile(statusFile,JSON.stringify({...status,state:'partial',startedAt:new Date(now+4000).toISOString()}));await assert.rejects(publishServerData({root,publicRoot,keyFile,keyId:'test',clock:()=>now+5000}),/完整/);
+ const first=await publishServerData({root,publicRoot,keyFile,keys,keyId:'test',clock:()=>now});status.startedAt=new Date(now+1000).toISOString();await fs.writeFile(statusFile,JSON.stringify(status));
+ const next=await publishServerData({root,publicRoot,keyFile,keys,keyId:'test',clock:()=>now+2000});assert.equal(next.changed,false);assert.equal(next.refreshed,true);assert.equal(next.manifest.release,first.manifest.release);assert.deepEqual(next.manifest.files,first.manifest.files);assert.equal(next.manifest.publishedAt,first.manifest.publishedAt);assert(next.manifest.sequence>first.manifest.sequence);assert.equal(next.manifest.checkedAt,status.startedAt);assert.equal((await fs.readdir(path.join(publicRoot,'v1/assets'))).length,3);
+ const repeated=await publishServerData({root,publicRoot,keyFile,keys,keyId:'test',clock:()=>now+3000});assert.equal(repeated.manifest.sequence,next.manifest.sequence);assert.equal(repeated.refreshed,false);
+ await fs.writeFile(statusFile,JSON.stringify({...status,state:'partial',startedAt:new Date(now+4000).toISOString()}));await assert.rejects(publishServerData({root,publicRoot,keyFile,keys,keyId:'test',clock:()=>now+5000}),/完整/);
 });
 test('metadata-only refresh waits for idle, verifies on restart, and never treats a client pull as a source recheck',async t=>{
  const root=await temporary(t),bundle=structuredClone(seed);for(const group of DATA_FEED_NAMES)for(const ref of Object.values(bundle[group].entries))ref.fetchedAt=new Date(now-3*86400000).toISOString();

@@ -1,0 +1,10 @@
+[Unit]
+Description=Schedule Rift Buddy data collection (Hangzhou)
+
+[Timer]
+OnCalendar=*-*-* 02,08,14,20:17:00 Asia/Shanghai
+Persistent=true
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

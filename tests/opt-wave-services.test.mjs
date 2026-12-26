@@ -122,7 +122,7 @@ test('optional pauses preserve required coverage, defer signed metadata and rech
  const {privateKey,publicKey}=generateKeyPairSync('ed25519'),keyFile=path.join(temp,'key.pem'),keyId='test';
  await fs.writeFile(keyFile,privateKey.export({type:'pkcs8',format:'pem'}));
  const keys={test:publicKey.export({type:'spki',format:'pem'})};
- const published=await publishServerData({root,publicRoot,keyFile,keyId,expectedPublicKey:publicKey,generations:true});
+ const published=await publishServerData({root,publicRoot,keyFile,keyId,keys,expectedPublicKey:publicKey,generations:true});
  const health=await buildServerDataHealth({status:round,publicRoot,keys});
  assert.equal(health.overall,'degraded');
  const manifest=published.generationV3.manifest;

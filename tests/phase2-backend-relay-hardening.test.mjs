@@ -7,7 +7,7 @@ import dns from 'node:dns/promises';
 import {EventEmitter, once} from 'node:events';
 import fs from 'node:fs/promises';
 import https from 'node:https';
-import {registerHooks, syncBuiltinESMExports} from 'node:module';
+import {syncBuiltinESMExports} from 'node:module';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -22,7 +22,7 @@ import {createLcuEventSubscriber, LoopbackWebSocket} from '../services/lcu-event
 import {PinnedRelayWebSocket} from '../services/pinned-relay-websocket.mjs';
 import {createRoomService, DISCOVERY_GROUP} from '../services/room.mjs';
 import {loadServerSeed} from '../services/server-data-collector.mjs';
-import {publishServerData} from '../services/server-data-publish.mjs';
+import {publishServerData,readServerDataSigningKey} from '../services/server-data-publish.mjs';
 import {dataHash, loadServerData, pruneServerData, stageServerData} from '../services/server-data-store.mjs';
 import {packRoomState} from '../src/core/room-frame.mjs';
 import {DEFAULT_RELAY_URL, RELAY_HEALTH, normalizeRelayUrl, sanitizeRelayState, sanitizeRelayStateFrame} from '../src/core/room-relay.mjs';
@@ -555,18 +555,21 @@ test('publishing verifies the pinned key before writing and accepts matching PEM
   const {privateKey, publicKey} = generateKeyPairSync('ed25519');
   const wrongKey = generateKeyPairSync('ed25519').publicKey;
   const publicPEM = publicKey.export({type:'spki', format:'pem'});
-  const keyId = 'wave2c-test';
+  const keyId = 'data-20261014';
   const clock = () => Date.parse('2026-10-21T00:00:00.000Z');
-  const writeKey = key => fs.writeFile(keyFile, key.export({type:'pkcs8', format:'pem'}), {mode:0o600});
+  let currentKey = generateKeyPairSync('ec', {namedCurve:'prime256v1'}).privateKey;
+  const readFile = fs.readFile;
+  t.mock.method(fs, 'readFile', async (file, ...args) => file === keyFile
+    ? currentKey.export({type:'pkcs8', format:'pem'}) : readFile(file, ...args));
   await fs.writeFile(path.join(root, 'status.json'), JSON.stringify({
     state:'ok', limited:false, release:first.pointer.release,
   }));
-  const options = {root, publicRoot, keyFile, keyId, clock};
-  await writeKey(generateKeyPairSync('ec', {namedCurve: 'prime256v1'}).privateKey);
+  const options = {root, publicRoot, keyFile, keyId, keys:{[keyId]:publicPEM}, clock};
   await assert.rejects(publishServerData({...options, expectedPublicKey:publicKey}),
     {message:'发布私钥与固定公钥不匹配'});
-  await assert.rejects(publishServerData(options), /发布密钥类型无效/);
-  await writeKey(privateKey);
+  await assert.rejects(readServerDataSigningKey(keyFile), /发布密钥类型无效/);
+  await assert.rejects(publishServerData(options), /发布私钥与固定公钥不匹配/);
+  currentKey = privateKey;
   await assert.rejects(publishServerData({...options, expectedPublicKey:wrongKey}),
     {message:'发布私钥与固定公钥不匹配'});
   await assert.rejects(fs.stat(publicRoot), {code:'ENOENT'});
@@ -579,6 +582,16 @@ test('publishing verifies the pinned key before writing and accepts matching PEM
   const repeated = await publishServerData({...options, expectedPublicKey:publicKey});
   assert.equal(repeated.changed, false);
   assert.deepEqual(repeated.manifest, published.manifest);
+
+  const hz = 'data-20261226-hz', next = generateKeyPairSync('ed25519');
+  const keys = {...options.keys, [hz]:next.publicKey.export({type:'spki',format:'pem'})};
+  await assert.rejects(publishServerData({...options, keyId:hz, keys}), /固定公钥不匹配/);
+  currentKey = next.privateKey;
+  const rotated = await publishServerData({...options, keyId:hz, keys});
+  assert.equal(rotated.refreshed, true);
+  const saved = JSON.parse(await fs.readFile(envelopePath, 'utf8'));
+  assert.equal(saved.keyId, hz);
+  assert.deepEqual(verifyFeedEnvelope(saved, {keys}), published.manifest);
 });
 
 test('both production CLIs resolve a configured pin and reject unknown key IDs before publication', async () => {
@@ -590,10 +603,12 @@ test('both production CLIs resolve a configured pin and reject unknown key IDs b
       [[], false],
       [['--key-id', 'data-20261014'], false],
       [['--key-id=data-20261014'], false],
+      [['--key-id=data-20261226-hz'], false],
       [['--key-id', 'toString'], true],
       [['--key-id=unknown'], true],
       [['--key-id='], true],
     ]) {
+      const expectedId = keyArgs[0] === '--key-id=data-20261226-hz' ? 'data-20261226-hz' : 'data-20261014';
       const args = ['--root', 'candidate', '--public-root', 'public', '--key', 'private.pem'];
       if (collecting) args.push('--seed', 'seed', '--max-champions', '1');
       args.push(...keyArgs);
@@ -602,12 +617,12 @@ test('both production CLIs resolve a configured pin and reject unknown key IDs b
       const run = () => vm.runInNewContext('(async () => {' + body + '\n})()', {
         path, DATA_FEED_KEYS, process: processState, parseArgs: options => parseArgs({...options, args}),
         console: {log() {}, error(message) { errors.push(message); }},
-        readServerDataSigningKey(_file, pin) { assert.equal(pin, DATA_FEED_KEYS['data-20261014']); calls.push('pin'); },
+        readServerDataSigningKey(_file, pin) { assert.equal(pin, DATA_FEED_KEYS[expectedId]); calls.push('pin'); },
         collectServerData() { calls.push('collect'); return {state: 'ok'}; },
         publishServerData(options) {
           calls.push('publish');
-          assert.equal(options.keyId, 'data-20261014');
-          assert.equal(options.expectedPublicKey, DATA_FEED_KEYS['data-20261014']);
+          assert.equal(options.keyId, expectedId);
+          assert.equal(options.expectedPublicKey, DATA_FEED_KEYS[expectedId]);
           return {changed: true, manifest: {patch:'16.21', release:'sample'}};
         },
         writeServerDataHealth() { calls.push('health'); },
@@ -670,20 +685,15 @@ test('a parsed relay state produces the same sanitized wire frame as raw JSON', 
 
 test('the owned relay serves 0.54.2 health and forwards a state after one parse', async t => {
   const url = new URL('../relay/node-server.mjs', import.meta.url);
-  const mockWs = 'data:text/javascript,' + encodeURIComponent(`
-    export const WebSocket = {OPEN: 1};
-    export class WebSocketServer {
+  const ws = {
+    WebSocket: {OPEN: 1},
+    WebSocketServer: class {
       clients = new Set();
       handleUpgrade(_request, socket, _head, accept) { accept(socket); }
       close() {}
-    }`);
-  const hook = registerHooks({resolve(name, context, next) {
-    if (name === 'ws' && context.parentURL === url.href) return {url: mockWs, shortCircuit: true};
-    return next(name, context);
-  }});
-  let relay;
-  try { relay = (await import(url.href)).createRelayServer(); }
-  finally { hook.deregister(); }
+    }
+  };
+  const relay = (await import(url.href)).createRelayServer({ws});
   t.after(relay.stop);
   relay.server.listen(0, '127.0.0.1');
   await once(relay.server, 'listening');

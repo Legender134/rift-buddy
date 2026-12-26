@@ -20,7 +20,7 @@ import {
  encodeFrame,splitFrames,decodeFrame,
  validateHello,validateWelcome,sanitizeShare,validateLeave,validateJoin,sanitizeNick,ballotVotes,
 } from '../src/core/room.mjs';
-import {MAX_RELAY_MEMBERS,RELAY_PING,hashPin,normalizeRelayUrl,relayEndpoint,relayHello,relayCloseReason,frameTooLarge} from '../src/core/room-relay.mjs';
+import {DEFAULT_RELAY_URL,FALLBACK_RELAY_URL,MAX_RELAY_MEMBERS,RELAY_PING,hashPin,normalizeRelayUrl,relayEndpoint,relayHello,relayCloseReason,frameTooLarge} from '../src/core/room-relay.mjs';
 import {CHAMPION_USAGE_VERSION} from '../src/core/room-champion-usage.mjs';
 import {createPublicResolver,publicAddress} from './public-host.mjs';
 import {PinnedRelayWebSocket} from './pinned-relay-websocket.mjs';
@@ -784,6 +784,9 @@ export function createRoomService({nick='队友',onUpdate=()=>{},diagnostic=()=>
    catch(error){
     if(!activeRelaySession(session))throw relayTransportError('已离开房间');
     if(!error.transport||attempt>=relayJoinAttempts){teardown();emit();throw error;}
+    // Independent relays have no shared room state. Only fail over during
+    // initial connection, never after welcome or a protocol refusal.
+    if(base===DEFAULT_RELAY_URL&&attempt===relayJoinAttempts-1)relayUrl=FALLBACK_RELAY_URL;
     diagnostic(`relay join attempt ${attempt} failed: ${error.message}`);
     if(!activeRelaySession(session))throw relayTransportError('已离开房间');
     relayLink='connecting';emit();

@@ -1,5 +1,6 @@
 import {createHash, randomBytes, randomFillSync} from 'node:crypto';
 import net from 'node:net';
+import {hangzhouTlsOptions} from './hangzhou-tls.mjs';
 import {MAX_FRAME} from '../src/core/room.mjs';
 
 const CONNECTING = 0, OPEN = 1, CLOSING = 2, CLOSED = 3;
@@ -92,7 +93,7 @@ export class PinnedRelayWebSocket {
  #peerCode = 1006;
  #inputStopped = false;
 
- constructor(endpoint, records, tlsConnect) {
+ constructor(endpoint, records, tlsConnect, tlsOptions) {
   const url = new URL(endpoint);
   if (url.protocol !== 'wss:' || !records.length) throw new Error('Invalid pinned relay endpoint');
 
@@ -100,7 +101,9 @@ export class PinnedRelayWebSocket {
    ? url.hostname.slice(1, -1) : url.hostname;
   const key = randomBytes(16).toString('base64');
   this.#expectedAccept = createHash('sha1').update(key + WEBSOCKET_GUID).digest('base64');
+  const ca = hangzhouTlsOptions(url)?.ca ?? tlsOptions?.ca;
   this.#socket = tlsConnect({
+   ...(ca ? {ca} : {}),
    host,
    port: Number(url.port) || 443,
    ...(net.isIP(host) ? {} : {servername: host}),

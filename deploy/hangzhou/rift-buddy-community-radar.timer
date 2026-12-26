@@ -1,0 +1,10 @@
+[Unit]
+Description=Schedule Rift Buddy community-radar collection (Hangzhou)
+
+[Timer]
+OnCalendar=*-*-* 08,20:47:00 Asia/Shanghai
+Persistent=true
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

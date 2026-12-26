@@ -1,0 +1,10 @@
+[Unit]
+Description=Schedule Rift Buddy hex-statistics collection (Hangzhou)
+
+[Timer]
+OnCalendar=*-*-* 05,17:37:00 Asia/Shanghai
+Persistent=true
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

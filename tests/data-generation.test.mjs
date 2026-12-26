@@ -112,7 +112,7 @@ async function publication(t){
   const status={state:'ok',limited:false,release:staged.pointer.release,startedAt:new Date(clock-1000).toISOString(),checkedAt:new Date(clock).toISOString(),generationRecipe:expected,datasets:Object.fromEntries(Object.entries(totals).map(([name,total])=>[name,{state:'ok',checked:total,total,failed:0,skipped:0,checkedAt:new Date(clock).toISOString()}]))};
   await fs.writeFile(path.join(root,'status.json'),JSON.stringify(status));return status;
  }
- const publish=(options={})=>publishServerData({root,publicRoot,keyFile,keyId:'test',clock:()=>clock,generations:true,...options});
+ const publish=(options={})=>publishServerData({root,publicRoot,keyFile,keys,keyId:'test',clock:()=>clock,generations:true,...options});
  return {root,publicRoot,candidate,publish,advance:()=>clock+=2000,latest:()=>fs.readFile(path.join(publicRoot,'v2/latest.json'),'utf8'),latestV3:()=>fs.readFile(path.join(publicRoot,'v3/latest.json'),'utf8'),legacy:patch=>fs.readFile(path.join(publicRoot,'v1/patches',patch,'latest.json'),'utf8')};
 }
 test('publisher makes all three signed channels complete, then rechecks without changing content identities',async t=>{

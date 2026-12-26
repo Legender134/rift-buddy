@@ -4,11 +4,11 @@ import {downloadSignedFeed,SIGNED_FEED_ORIGINS} from '../services/signed-feed-do
 import {verifyGenerationEnvelope} from '../services/data-generation.mjs';
 const relative='/v2/latest.json';
 
-test('signed data transport uses only the two fixed HTTPS origins and reuses the working route briefly',async()=>{
- const calls=[],fetcher=async(url,options)=>{calls.push(url);assert.equal(options.redirect,'error');assert.equal(options.credentials,'omit');if(url.startsWith(SIGNED_FEED_ORIGINS[0]))throw TypeError('connection closed');return new Response('verified later');};
+test('signed data transport uses only the three fixed HTTPS origins and reuses the working route briefly',async()=>{
+ const calls=[],fetcher=async(url,options)=>{calls.push(url);assert.equal(options.redirect,'error');assert.equal(options.credentials,'omit');if(!url.startsWith(SIGNED_FEED_ORIGINS[2]))throw TypeError('connection closed');return new Response('verified later');};
  assert.equal((await downloadSignedFeed(relative,{limit:100,fetcher})).toString(),'verified later');
  assert.deepEqual(calls,SIGNED_FEED_ORIGINS.map(origin=>origin+relative));calls.length=0;
- await downloadSignedFeed(relative,{limit:100,fetcher});assert.deepEqual(calls,[SIGNED_FEED_ORIGINS[1]+relative]);
+ await downloadSignedFeed(relative,{limit:100,fetcher});assert.deepEqual(calls,[SIGNED_FEED_ORIGINS[2]+relative]);
  for(const path of ['//evil.example/x','/v2/../secret','/v2/latest.json?redirect=https://evil.example','/community/v1/assets/not-a-hash.json.gz'])await assert.rejects(downloadSignedFeed(path,{limit:100,fetcher}),/地址/);
 });
 test('HTTP failure and replacement retries stay within fixed origins without following Location',async()=>{

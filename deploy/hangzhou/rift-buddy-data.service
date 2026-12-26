@@ -1,0 +1,38 @@
+[Unit]
+Description=Rift Buddy signed reference data collector
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=riftdata
+Group=riftdata
+WorkingDirectory=/opt/rift-buddy-data/current
+StateDirectory=rift-buddy-data
+StateDirectoryMode=0750
+Environment=NODE_OPTIONS=--max-old-space-size=640
+Environment=RIFT_ARAMHEX_PREFER_MIRROR=1
+ExecStart=/usr/bin/flock -n /var/lib/rift-buddy-data/collect.lock /opt/rift-buddy-runtime/node-v24.14.0-linux-x64/bin/node scripts/collect-server-data.mjs --root /var/lib/rift-buddy-data/updates --seed /opt/rift-buddy-data/current/data --public-root /srv/rift-buddy-data --key /var/lib/rift-buddy-data/signing/ed25519.pem --key-id data-20261226-hz --national-rankings --hex-statistics
+ReadWritePaths=/srv/rift-buddy-data
+TimeoutStartSec=50min
+TimeoutStopSec=15s
+MemoryHigh=900M
+MemoryMax=1200M
+CPUQuota=40%
+TasksMax=32
+Nice=10
+IOSchedulingClass=idle
+UMask=0027
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+LockPersonality=true
+LimitCORE=0
+LimitNOFILE=256

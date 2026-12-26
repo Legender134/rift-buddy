@@ -1,6 +1,7 @@
 import {feedHash,validFeedPatch} from './data-feed.mjs';
 
-const root='https://raw.githubusercontent.com/czgreat/aramhex-data/main/';
+const upstream='https://raw.githubusercontent.com/czgreat/aramhex-data/main/';
+const mirrors=['testingcf','cdn','gcore'].map(host=>'https://'+host+'.jsdelivr.net/gh/czgreat/aramhex-data@main/');
 const limits={'meta.json':256*1024,'heroes.json':512*1024,'augments.json':256*1024,'hero_augments.json':8*1024*1024};
 const license='CC BY-NC 4.0';
 const identity={
@@ -102,30 +103,48 @@ export function parseAramHexSource({latest,meta,heroes,augments,heroAugments},ga
  return validateHexStatisticsPayload(value,game);
 }
 
-async function readJSON(file,limit,fetcher,signal,entry){
- const response=await fetcher(root+file,{redirect:'error',credentials:'omit',signal});
- if(!response.ok||response.redirected||!response.body||Number(response.headers.get('content-length'))>limit){
-  await response.body?.cancel().catch(()=>{});throw Error('AramHex 响应不可用或过大');
+async function readJSON(file,limit,{roots,fetcher,deadline},entry){
+ let lastError;
+ for(const root of roots){
+  deadline.throwIfAborted();
+  const signal=AbortSignal.any([deadline,AbortSignal.timeout(8000)]);
+  const parts=[];
+  let bytes=0;
+  try{
+   const response=await fetcher(root+file,{redirect:'error',credentials:'omit',signal});
+   if(response.status!==200||response.redirected||!response.body){
+    await response.body?.cancel().catch(()=>{});throw Error('AramHex 响应不可用或过大');
+   }
+   if(Number(response.headers.get('content-length'))>limit){
+    await response.body.cancel().catch(()=>{});throw RangeError('AramHex 响应过大');
+   }
+   for await(const chunk of response.body){
+    bytes+=chunk.byteLength;
+    if(bytes>limit)throw RangeError('AramHex 响应过大');
+    parts.push(chunk);
+   }
+   signal.throwIfAborted();
+  }catch(error){
+   if(error instanceof RangeError)throw error;
+   lastError=error;continue;
+  }
+  // A successful response is final. Never change the index or shop for a
+  // different file after a size, digest, JSON or semantic validation failure.
+  const buffer=Buffer.concat(parts);
+  if(entry)requireValid(bytes===entry.size&&feedHash(buffer)===entry.sha256,'来源文件校验');
+  return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(buffer));
  }
- const parts=[];let bytes=0;
- for await(const chunk of response.body){
-  bytes+=chunk.length;
-  if(bytes>limit)throw Error('AramHex 响应过大');
-  parts.push(chunk);
- }
- const buffer=Buffer.concat(parts);
- if(entry)requireValid(bytes===entry.size&&feedHash(buffer)===entry.sha256,'来源文件校验');
- return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(buffer));
+ throw lastError;
 }
 
-export async function fetchAramHexSource(game,{fetcher=fetch,clock=()=>new Date().toISOString(),previous}={}){
- const signal=AbortSignal.timeout(60000);
- const latest=validateAramHexIndex(await readJSON('latest.json',128*1024,fetcher,signal),game.patch);
+export async function fetchAramHexSource(game,{fetcher=fetch,clock=()=>new Date().toISOString(),previous,preferMirror=process.env.RIFT_ARAMHEX_PREFER_MIRROR==='1'}={}){
+ const source={roots:preferMirror?[...mirrors,upstream]:[upstream,...mirrors],fetcher,deadline:AbortSignal.timeout(60000)};
+ const latest=validateAramHexIndex(await readJSON('latest.json',128*1024,source),game.patch);
  if(previous?.patch===game.patch&&previous.sequence===latest.seq&&Object.keys(limits).every(name=>latest.files[name].sha256===previous.sourceHashes[name])){
   requireValid(previous.windowStart===latest.window.start&&previous.windowEnd===latest.window.end_exclusive&&previous.sourceUpdatedAt===latest.snapshot_at&&previous.validMatches===latest.matches,'同序号元数据变动');
   return validateHexStatisticsPayload(previous,game);
  }
- const read=name=>readJSON(latest.path+'/'+name,latest.files[name].size,fetcher,signal,latest.files[name]);
+ const read=name=>readJSON(latest.path+'/'+name,latest.files[name].size,source,latest.files[name]);
  const meta=await read('meta.json'),heroes=await read('heroes.json'),augments=await read('augments.json'),heroAugments=await read('hero_augments.json');
  return parseAramHexSource({latest,meta,heroes,augments,heroAugments},game,{fetchedAt:clock()});
 }
