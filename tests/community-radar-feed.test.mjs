@@ -117,7 +117,7 @@ test('restores the verified radar cache and retries transient misses after 15 mi
  await fs.writeFile(path.join(localRoot,'community-radar-feed.json'),'{corrupt');
  assert.equal(await loadCachedCommunityRadarFeed(localRoot,data,{keys}),null);
 
- time+=12*3600000-1;
+ time+=3*3600000-1;
  assert.equal(await sync.check(),null);
  assert.equal(requests,failedRequests+2);
  time++;

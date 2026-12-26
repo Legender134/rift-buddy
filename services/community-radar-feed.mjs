@@ -116,7 +116,7 @@ export function createCommunityRadarFeedSync({root,getData,fetcher=fetch,clock=(
      write,beforePromote,current:()=>current()&&allowActivation(),commit:()=>{data.communityRadar=payload;onUpdate(payload);},
     });
     attempt.at=Date.parse(clock());
-    attempt.interval=12*3600000;
+    attempt.interval=3*3600000;
     return payload;
    }catch(error){
     if(error!==activationDeferred&&error!==activationExpired)throw error;

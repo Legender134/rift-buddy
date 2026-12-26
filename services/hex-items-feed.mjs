@@ -132,7 +132,7 @@ export function createHexItemsFeedSync({root,getData,fetcher=fetch,clock=()=>new
      write,beforePromote,current:()=>current()&&allowActivation(),commit:()=>{data.hexItemStats=payload;onUpdate(payload);},
     });
     attempt.at=Date.parse(clock());
-    attempt.interval=12*3600000;
+    attempt.interval=3*3600000;
     return payload;
    }catch(error){
     if(error!==activationDeferred&&error!==activationExpired)throw error;

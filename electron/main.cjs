@@ -1768,7 +1768,7 @@ async function boot(){
  liveTimer=setInterval(()=>{if(state.preferences.autoLive===false&&latestLive){latestLive=null;guide.publish();}else pollLive().catch(()=>{});},3000);
  if(state.preferences.autoSync!==false)status().catch(()=>{});
  const checkStatistics=()=>{if(state.preferences.autoCheck!==false&&!quitting)dataFeed.check().then(info=>{if(state.preferences.autoSync===false&&!feedObservation.signed()&&(info?.phase==='pending'||communityFeed.summary().phase==='pending'||optionalFeeds.hasPending()))return feedObservation.recheckSigned().then(ok=>ok?dataFeed.activate():false);}).catch(()=>{});};
- dataFeedStartup=setTimeout(checkStatistics,10000);dataFeedTimer=setInterval(checkStatistics,60000);
+ dataFeedStartup=setTimeout(checkStatistics,1500);dataFeedTimer=setInterval(checkStatistics,60000);
  diagnostic(`guide-hotkey-registered ${guideHotkeyAvailable}`);
  try{const {observeWindows}=await import('../services/window-observer.mjs');const observer=await observeWindows({root,onSnapshot:value=>{
   observeFeedWindows(value);

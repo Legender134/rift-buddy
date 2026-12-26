@@ -9,7 +9,7 @@ import {validateHexRankings} from '../src/core/hex-rankings.mjs';
 
 export const HEX_RANKINGS_FEED_PATH='/hex-rankings/v1/latest.json';
 const CACHE_FILE='hex-rankings-feed.json';
-const CHECK_INTERVAL=12*60*60*1000;
+const CHECK_INTERVAL=3*60*60*1000;
 const RETRY_INTERVAL=15*60*1000;
 
 export function verifyHexRankingsEnvelope(envelope,data,{keys=DATA_FEED_KEYS}={}){

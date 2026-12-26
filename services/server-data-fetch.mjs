@@ -42,7 +42,8 @@ export function createServerDataFetch({transport=fetch,intervalMs=1500,maxBytes=
    const {url,source}=available(input),limit=origins.get(url.origin);
    if(options.method&&options.method!=='GET'||options.body)throw failure('资料采集只允许 GET','SOURCE_NOT_ALLOWED');
    options.signal?.throwIfAborted();
-   const timeout=AbortSignal.timeout(Math.max(1,Math.min(40000,deadline-now())));
+   const requestTimeoutMs=limit>=64*1024*1024?120000:40000;
+   const timeout=AbortSignal.timeout(Math.max(1,Math.min(requestTimeoutMs,deadline-now())));
    const signal=options.signal?AbortSignal.any([options.signal,timeout]):timeout;
    nextStart=now()+intervalMs;requests++;
    const recordFailure=reason=>{

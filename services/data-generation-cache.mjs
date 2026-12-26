@@ -20,7 +20,7 @@ export function preserveGameContext(getData,data=getData()){
  const semantic=key=>!['dataFeed','communityFeed','hexRankings','hexRankingsSource','hexItemStats','communityRadar'].includes(key),entries=Object.entries(data).filter(([key])=>semantic(key)),base=generationBaseIdentity(data),catalog=JSON.stringify(data.catalog);
  return ()=>getData()===data&&Object.keys(data).filter(semantic).length===entries.length&&entries.every(([key,value])=>data[key]===value)&&JSON.stringify(data.catalog)===catalog&&generationBaseIdentity(data)===base;
 }
-const CHECK_INTERVAL=12*60*60*1000,RETRY_INTERVAL=15*60*1000;
+const CHECK_INTERVAL=3*60*60*1000,RETRY_INTERVAL=15*60*1000;
 export async function createDataGenerationCache({root,getData,prepare,replace,getContext=()=>null,getOptionalRevision=()=>0,readOptional=readOptionalStatistics,canActivate=()=>false,manualBase=null,onChange=()=>{},restoreAtStartup=true,download=downloadDataGeneration,keys=DATA_FEED_KEYS,clock=()=>Date.now(),write=atomicJSON,promote=renameSync,decodeAssets=decodeGenerationAssets}){
  if(typeof prepare!=='function'||typeof replace!=='function')throw Error('整套资料缺少准备与启用操作');
  const filename=path.join(root,'data-generation.json'),pendingFile=path.join(root,'data-generation.pending.json');

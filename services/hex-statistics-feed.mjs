@@ -102,7 +102,7 @@ export function createHexStatisticsFeedSync({root,getData,fetcher=fetch,keys=DAT
      write,current:allowed,beforePromote:permit.refresh?async()=>{if(!await permit.refresh())throw deferred;}:null,
      commit:()=>{data.hexStatistics=value;onUpdate(value);},
     });
-    run.next=Date.parse(clock())+12*3600000;
+    run.next=Date.parse(clock())+3*3600000;
     return value;
    }catch(error){
     if(!current())return null;
