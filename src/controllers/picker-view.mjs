@@ -9,6 +9,23 @@ import {preselectionPicker} from '../preselection-picker-view.mjs';
 import {playControls} from '../catalog-view.mjs';
 import {pairRefreshView} from '../pair-refresh-view.mjs';
 
+import {RECOMMENDATION_MODES,recommendationMode} from '../core/recommendation-utility.mjs';
+
+function globalPoolControl({pool=[],poolMode='off'}) {
+  const choices=[['off','全部英雄'],['prefer','优先池内英雄'],['only','仅使用池内英雄']];
+  const status=poolMode==='off'?'未启用，已选英雄不影响推荐':!pool.length
+    ?poolMode==='only'?'英雄池为空，请先选择英雄':'尚未选择英雄，暂未生效'
+    :poolMode==='only'?'已启用，仅从池内推荐':'已启用，优先推荐池内英雄';
+  return `<label>全局英雄池 <select class="select" id="pool-mode">${choices.map(([id,label])=>`<option value="${id}" ${poolMode===id?'selected':''}>${label}</option>`).join('')}</select></label><small role="status">${status}</small>`;
+}
+
+function modeControl(preferences) {
+  const mode=recommendationMode(preferences.recommendationMode);
+  const {personal,fit,reference}=RECOMMENDATION_MODES[mode];
+  const options=Object.entries(RECOMMENDATION_MODES).map(([id,item])=>`<option value="${id}" ${mode===id?'selected':''}>${item.label}</option>`).join('');
+  return `<div class="setting-row"><label for="recommendation-mode">推荐模式</label><select id="recommendation-mode" class="select">${options}</select><small>意愿 ${personal*100}% · 契合 ${fit*100}% · 公开参考 ${reference*100}%</small></div>`;
+}
+
 export function renderPickerTiles({data, picker, saved}) {
   const match = pickerMatches(data.champions, picker.query, picker.filter, matchesSearch, profile);
   if (picker.kind === 'preselection' && picker.filter !== 'all' && !picker.query.trim()) {
@@ -59,7 +76,7 @@ export function renderPickerView({overlay, data, picker, saved, client, champ, r
       : null;
   const help =
     picker.kind === 'pool'
-      ? '点击头像切换选择；在推荐偏好中设为优先或仅使用。这里只影响推荐，不会选择客户端英雄。'
+      ? '点击头像选入或移出。全局与分路同时设为仅使用时取交集，排除名单始终生效。'
       : picker.kind === 'excluded'
         ? '仅影响推荐；点击已选头像可移出排除列表。'
         : picker.kind === 'rolepool'
@@ -90,7 +107,7 @@ export function renderPickerView({overlay, data, picker, saved, client, champ, r
     )
     .join('');
 
-  overlay.innerHTML = `<div class="modal-backdrop" data-backdrop="true"><section class="modal preselection-picker hero-picker" role="dialog" aria-modal="true" aria-label="选择英雄"><header class="modal-header"><h2>${heading}</h2>${button('close', '', 'close', 'quiet icon-only', 'aria-label="关闭"')}</header><div class="modal-controls"><div class="search-wrap">${icon('search')}<input id="picker-search" aria-label="搜索英雄" value="${e(picker.query)}" placeholder="名称、简称或拼音" autocomplete="off" /></div><div class="preselection-roles" role="group" aria-label="筛选英雄分路">${roleButtons}</div></div><div class="champ-grid" id="picker-grid" data-picker-context="${e(context)}">${renderPickerTiles({data, picker, saved})}</div><footer class="modal-footer preselection-footer"><span>${caption}</span>${help ? `<details class="picker-help"><summary>说明</summary><p>${e(help)}</p></details>` : ''}</footer></section></div>`;
+  overlay.innerHTML = `<div class="modal-backdrop" data-backdrop="true"><section class="modal preselection-picker hero-picker" role="dialog" aria-modal="true" aria-label="选择英雄"><header class="modal-header"><h2>${heading}</h2>${button('close', '', 'close', 'quiet icon-only', 'aria-label="关闭"')}</header><div class="modal-controls"><div class="search-wrap">${icon('search')}<input id="picker-search" aria-label="搜索英雄" value="${e(picker.query)}" placeholder="名称、简称或拼音" autocomplete="off" /></div><div class="preselection-roles" role="group" aria-label="筛选英雄分路">${roleButtons}</div></div><div class="champ-grid" id="picker-grid" data-picker-context="${e(context)}">${renderPickerTiles({data, picker, saved})}</div><footer class="modal-footer preselection-footer"><span>${caption}</span>${picker.kind==='pool'?globalPoolControl(saved.preferences):''}${help ? `<details class="picker-help"><summary>说明</summary><p>${e(help)}</p></details>` : ''}</footer></section></div>`;
   const grid = overlay.querySelector('#picker-grid');
   grid.scrollTop = scroll;
   if (focused) grid.querySelector(`[data-id="${CSS.escape(focused)}"]`)?.focus({preventScroll: true});
@@ -100,7 +117,7 @@ export function renderDraftFiltersModal({data, saved, style, restrictionSummary,
   const styles = Object.entries(STYLES)
     .map(([id, s]) => `<button class="segment ${style === id ? 'active' : ''}" data-action="style" data-style="${id}">${s.name}</button>`)
     .join('');
-  return `<div class="modal-backdrop" data-backdrop="true"><section class="modal" role="dialog" aria-modal="true" aria-label="推荐偏好"><header class="modal-header"><h3>推荐偏好</h3>${button('close', '', 'close', 'quiet icon-only', 'aria-label="关闭"')}</header><div class="modal-body"><details class="draft-preferences" open><summary>${e(restrictionSummary())}</summary>${playControls(saved.preferences)}</details><div class="segmented">${styles}</div>${button('combination-library', '浏览组合库', '', 'small')}${button('hero-pool', '英雄池', '', 'small')}${button('role-pools', '各位置英雄池', '', 'small')}${button('exclusions', '排除英雄', '', 'small')}${button('reset-draft', '清空未选英雄', '', 'quiet small')}${pairRefreshView(data, currentPairTargets(), pairRefreshStatus())}${button('example', '载入空阵容示例', '', 'quiet small')}</div></section></div>`;
+  return `<div class="modal-backdrop" data-backdrop="true"><section class="modal" role="dialog" aria-modal="true" aria-label="推荐偏好"><header class="modal-header"><h3>推荐偏好</h3>${button('close', '', 'close', 'quiet icon-only', 'aria-label="关闭"')}</header><div class="modal-body"><details class="draft-preferences" open><summary>${e(restrictionSummary())}</summary>${modeControl(saved.preferences)}${playControls(saved.preferences)}</details><div class="segmented">${styles}</div>${button('combination-library', '浏览组合库', '', 'small')}${button('hero-pool', '英雄池', '', 'small')}${button('role-pools', '各位置英雄池', '', 'small')}${button('exclusions', '排除英雄', '', 'small')}${button('reset-draft', '清空未选英雄', '', 'quiet small')}${pairRefreshView(data, currentPairTargets(), pairRefreshStatus())}${button('example', '载入空阵容示例', '', 'quiet small')}</div></section></div>`;
 }
 
 export function renderRoomBallotDetailsModal({row, champ, roleName, room, client, streamer}) {

@@ -57,6 +57,12 @@ export function conventionalRole(champion,role,cache=null){
  return p.reviewed&&p.roles.includes(role)&&!unusualPositions[role]?.has(champion.id);
 }
 const traitSets = {
+ // Generic ways to convert a short opening, reposition, finish a fight or
+ // deny space. These do not establish a reviewed spell interaction.
+ burst:'Ahri Akali Akshan Annie Aurora Brand Camille Diana Ekko Elise Evelynn Fizz Gangplank Gragas Jayce Kassadin Katarina Kayn Khazix Leblanc LeeSin Lissandra Locke Lux Mel Naafiri Neeko Nidalee Nocturne Orianna Pantheon Pyke Qiyana RekSai Renekton Rengar Riven Shaco Sylas Syndra Talon Tristana Veigar Vex Vi Vladimir Yone Zed Zoe',
+ mobility:'Ahri Akali Akshan Ambessa Aurora Azir Belveth Briar Camille Corki Diana Ekko Elise Evelynn Ezreal Fiora Fizz Graves Gwen Hecarim Irelia JarvanIV Jax Kaisa Kalista Kassadin Katarina Kayn Kennen Khazix Kindred Kled Leblanc LeeSin Lillia Lucian MasterYi MonkeyKing Naafiri Nidalee Nilah Nocturne Pyke Qiyana Quinn Rakan RekSai Rengar Riven Samira Shaco Sylas Talon Tristana Tryndamere Vayne Vi Viego Warwick XinZhao Yasuo Yone Zac Zed Zeri',
+ cleanup:'Akali Akshan Belveth Darius Draven Evelynn Garen Jinx Kaisa Katarina Kayn Khazix MasterYi Naafiri Pyke Samira Tristana Vex Viego Zed',
+ zone:'Anivia AurelionSol Azir Brand Caitlyn Cassiopeia Gangplank Gragas Heimerdinger Hwei JarvanIV Jhin Karthus Kindred Lux Malzahar MissFortune Morgana Neeko Orianna Rumble Shaco Singed Swain Taliyah Teemo Veigar Viktor Xerath Ziggs Zyra',
  frontline:'Alistar Amumu Blitzcrank Braum Chogath DrMundo Galio Garen Gragas KSante Leona Malphite Maokai Mordekaiser Nautilus Nunu Ornn Poppy Rammus Rell Sejuani Sett Shen Sion Skarner TahmKench Taric Udyr Volibear Warwick Zac',
  engage:'Alistar Amumu Annie Ashe Blitzcrank Camille Diana Fiddlesticks Galio Gragas Hecarim JarvanIV Leona Lissandra Malphite Maokai Nautilus Neeko Nocturne Nunu Ornn Pantheon Rakan Rell Sejuani Sett Shen Sion Skarner Thresh Vi Volibear MonkeyKing Zac',
  peel:'Alistar Braum Galio Ivern Janna Karma Lulu Milio Morgana Nami Poppy Rakan Renata Senna Seraphine Shen Sona Soraka TahmKench Taric Thresh Yuumi Zilean',

@@ -1,14 +1,14 @@
 import {conventionalRole} from './rules.mjs';
 import {sidePressureActors} from './side-pressure.mjs';
+import {saturation} from './strategy.mjs';
 
-// Curated mechanism fit, not match statistics or a win probability. Small
-// groups spend more of the budget on their actual partnership; larger groups
-// must also turn those partnerships into a usable team plan and damage mix.
+// Curated rules only. Connections and tactics share 32 points. Larger
+// teams can be asked for more sustained output and a broader damage mix.
 const BUDGETS={
- 2:{connections:28,lanes:20,tactics:32,damage:10,readiness:10},
- 3:{connections:25,lanes:18,tactics:32,damage:15,readiness:10},
- 4:{connections:23,lanes:16,tactics:32,damage:16,readiness:13},
- 5:{connections:22,lanes:15,tactics:32,damage:18,readiness:13},
+ 2:{connections:16,tactics:16,lanes:15,output:16,coverage:12,damage:13,readiness:12},
+ 3:{connections:15,tactics:17,lanes:13,output:16,coverage:12,damage:15,readiness:12},
+ 4:{connections:14,tactics:18,lanes:11,output:16,coverage:12,damage:17,readiness:12},
+ 5:{connections:14,tactics:18,lanes:10,output:16,coverage:12,damage:18,readiness:12},
 };
 const clamp=(value,min=0,max=1)=>Math.max(min,Math.min(max,value));
 const round=value=>Math.round(value*10)/10;
@@ -20,7 +20,7 @@ const offensive=m=>!isTank(m.p)&&m.p.build!=='enchanter';
 const ranged=m=>(m.c?.stats?.attackrange??0)>250;
 const carry=m=>!!m.p.sustain&&offensive(m);
 const name=m=>m.c?.name||m.champion;
-const relationshipKey=m=>memberKey(m)+':'+((m.p.peel?1:0)|(m.p.engage?2:0)|(m.p.frontline?4:0)|(m.p.poke?8:0)|(m.p.aoe?16:0)|(carry(m)?32:0)|(offensive(m)?64:0)|(ranged(m)?128:0));
+const relationshipKey=m=>memberKey(m)+':'+((m.p.peel?1:0)|(m.p.engage?2:0)|(m.p.frontline?4:0)|(m.p.poke?8:0)|(m.p.aoe?16:0)|(carry(m)?32:0)|(offensive(m)?64:0)|(ranged(m)?128:0)|(m.p.burst?256:0)|(m.p.mobility?512:0)|(m.p.cleanup?1024:0)|(m.p.zone?2048:0));
 
 // Return the strongest supported relationship, never the sum of synonymous
 // tags. Protection and setup must come from a different member than output.
@@ -31,14 +31,20 @@ function relationship(a,b,graph,details,key=null){
  const offer=(value,label)=>{if(value>quality){quality=value;kind=label;}};
  for(const [lead,follow] of [[a,b],[b,a]]){
   if(lead.p.peel&&carry(follow))offer(ranged(follow)?.73:.65,'保护接持续输出');
-  if(lead.p.engage&&offensive(follow))offer(follow.p.aoe?.68:follow.p.sustain?.64:.59,'先手接伤害');
+  // Initiation is priced in the tactical plan, never a second lead bonus.
+  if(lead.p.frontline&&offensive(follow))offer(.53,'承接压力，队友跟进');
+  if(lead.p.peel&&follow.p.burst&&offensive(follow))offer(.58,'爆发后接应撤出');
+  if(lead.p.mobility&&follow.p.burst&&offensive(follow))offer(.68,'机动接近与集中爆发');
+  if(lead.p.zone&&offensive(follow)&&(follow.p.poke||follow.p.aoe||follow.p.sustain))offer(.67,'封锁走位接伤害');
+  if(lead.p.cleanup&&offensive(follow)&&(follow.p.burst||follow.p.poke||follow.p.aoe))offer(.71,'压低血线接收割');
   if(lead.p.frontline&&carry(follow))offer(ranged(follow)?.57:.48,'承伤接持续输出');
   if(lead.p.peel&&follow.p.poke&&offensive(follow))offer(.56,'消耗与接应');
  }
  if(a.p.poke&&b.p.poke)offer(.73,'共同远程消耗');
  if(offensive(a)&&offensive(b)&&a.p.sustain!==b.p.sustain)offer(.56,'短轮次与持续输出互补');
  if(sidePressureActors([a,b]))offer(.76,'边线压力与接应');
- if(a.p.engage&&b.p.engage)offer(offensive(a)||offensive(b)?.48:.28,'控制错开接力');
+ if(a.p.mobility&&b.p.mobility)offer(.61,'机动协同，分进合退');
+ if(a.p.burst&&b.p.burst)offer(.62,'短轮次集中伤害');
  if(graph){
   const verified=graph.mechanics?.has?.(a.champion)&&graph.mechanics.has(b.champion)?graph.mechanics.match(a,b,details):null;
   if(verified){
@@ -52,7 +58,7 @@ function relationship(a,b,graph,details,key=null){
   if(!authored?.current&&quality<.64){
    const skill=graph.skills?.edges([a,b])?.[0];
    if(skill){const lead=skill.a===a.champion?a:b,follow=lead===a?b:a;
-    if(offensive(follow)){offer(lead.p.engage?.6:.38,'有条件控制接输出');control=lead.p.engage?.75:.62;}
+    if(offensive(follow)){offer(.48,'有条件控制接输出');control=.65;}
     if(details&&!edge)edge=skill;
    }
   }
@@ -92,9 +98,23 @@ function tacticalQuality(members,connections){
  const offer=(quality,id,label)=>{if(quality>best.quality)best={quality,id,name:label};};
  for(const lead of members){
   const rest=members.filter(m=>m!==lead);
+  // Each offer needs a different partner. In a larger team the rest
+  // must also be able to reach or contribute to the proposed play.
+  const partners=(test,base,id,label)=>{
+   const count=rest.filter(m=>offensive(m)&&test(m.p)).length;
+   if(count)offer(base*(.7+.3*count/rest.length),id,label);
+  };
+  if(lead.p.burst&&offensive(lead))partners(p=>p.burst||p.mobility,.81,'burst','爆发抓单，技能留给同一目标');
+  if(lead.p.cleanup&&offensive(lead))partners(p=>p.poke||p.aoe||p.burst,.85,'cleanup','刺客收割，等队友压低血线再进场');
+  if(lead.p.mobility){
+   partners(p=>p.mobility||p.poke,.79,'kite','机动拉扯，错开位移进退');
+   if(lead.p.frontline||lead.p.burst)partners(p=>p.mobility&&(p.aoe||p.cleanup),.83,'dive','冲阵切后，确认队友能同时到位');
+  }
+  if(lead.p.zone)partners(p=>p.poke||p.aoe||p.sustain,.82,'zone','阵地封锁，占住入口再压缩走位');
+  if(lead.p.frontline&&rest.some(m=>offensive(m)&&(m.p.burst||m.p.aoe||m.p.poke)))offer(.57,'pressure','承接第一轮压力，跟进短打');
   if(lead.p.engage&&rest.some(offensive)){
    const contribution=rest.reduce((sum,m)=>sum+(offensive(m)?(m.p.aoe||m.p.sustain?1:.85):m.p.frontline||m.p.peel?.75:.3),0)/rest.length;
-   offer(.5+.33*contribution,'engage','先手留人，队友接同一目标');
+   offer(.45+.3*contribution,'engage','先手留人，队友接同一目标');
   }
   if(lead.p.peel&&rest.some(carry)){
    const contribution=rest.reduce((sum,m)=>sum+(carry(m)?1:m.p.frontline||m.p.peel?.85:m.p.poke?.7:.45),0)/rest.length;
@@ -150,6 +170,7 @@ export function compositionFit(analysis,graph,{expectedSize,details=true}={}){
  if(insufficient)return {score:null,rawScore:0,known,size:requested,confidence,breakdown:[],strengths:[],gaps:['至少需要两位资料已核对的英雄，才能判断成员配合。'],reason:'配合资料不足：至少需要两位已知英雄。规则分，不是胜率。'};
  const weights=BUDGETS[size],connections=connectionQuality(members,graph,details),tactics=tacticalQuality(members,connections);
  let laneCount=0,ad=0,ap=0,sustained=0,frontline=0,peel=0,damageDealers=0;
+ let control=0,cover=0,reach=0,outputPower=0;
  for(const m of members){
   // Reuse the caller's profile; conventionalRole still applies its reviewed
   // unusual-position exclusions without constructing another profile.
@@ -158,22 +179,45 @@ export function compositionFit(analysis,graph,{expectedSize,details=true}={}){
   // particular, moving an enchanter to mid does not create an AP damage core.
   const weight=m.p.build==='enchanter'?.2:m.role==='support'?.25:isTank(m.p)?.45:1;
   ad+=(m.p.damageWeights?.ad||0)*weight;ap+=(m.p.damageWeights?.ap||0)*weight;
-  if(carry(m))sustained++;if(m.p.frontline)frontline++;if(m.p.peel)peel++;if(offensive(m))damageDealers++;
+  const p=m.p;
+  if(carry(m))sustained++;
+  if(p.frontline)frontline++;
+  if(p.peel)peel++;
+  // Divide overlapping defensive jobs within a kit before team saturation.
+  const defense=Number(!!p.frontline)+Number(!!p.peel);
+  if(p.engage)control+=1/(1+.45*defense);
+  cover+=Math.max(defense===2?1.3:defense,p.zone?.65:0);
+  reach+=p.mobility||p.poke?1:p.zone||p.burst?.65:0;
+  if(offensive(m)){
+   damageDealers++;
+   outputPower+=carry(m)?1:p.burst||p.poke||p.cleanup?.88:p.aoe?.8:.68;
+  }
  }
  const minority=ad+ap?Math.min(ad,ap)/(ad+ap):0;
  const damage=clamp(minority/({2:.14,3:.2,4:.23,5:.25}[size]));
  const lanes=laneCount/known;
- const components={connections:connections.quality,lanes,tactics:tactics.quality,damage,readiness:readinessQuality(members)};
+ const output=clamp(outputPower/(1+.4*(size-2)));
+ const coverage=.45*saturation(cover)+.35*saturation(reach)+.2*saturation(control);
+ const components={connections:connections.quality,lanes,tactics:tactics.quality,damage,output,coverage,readiness:readinessQuality(members)};
  const gaps=[];let deduction=0;
  const penalize=(points,text)=>{deduction+=points;if(details)gaps.push(text);};
- if(!damageDealers)penalize(20,'缺少能接控制兑现伤害的成员，控制或保护不能替代输出。');
+ if(!damageDealers)penalize(8,'缺少能接控制兑现伤害的成员，控制或保护不能替代输出。');
  if(size>=3){
-  if(!sustained)penalize(size===3?5:9,'持续输出缺口：一轮技能后不宜久战，资源争夺也需要额外处理。');
-  if(!frontline&&sustained&&tactics.id!=='poke')penalize(size===3?4:8,'缺少能承接正面压力的成员，输出位置依赖走位与反打。');
-  if(!peel&&members.filter(m=>carry(m)&&ranged(m)).length>=2)penalize(size===3?5:9,'多位远程持续输出缺少队友保护，受到突进时职责重叠。');
-  if(damageDealers>=known-1&&!frontline&&!peel)penalize(size===3?4:7,'输出职责集中，缺少接应者，不能只靠每人各自打伤害。');
-  if(size>=4&&sustained>=known-1&&!frontline)penalize(7,'持续输出成员过多，单一保护者难以同时照顾所有进场和输出位置。');
-  if(minority<.08)penalize(size===3?3:6,'伤害类型明显集中，对手可集中购买一种防御。');
+  const extended=clamp((size-2)/3),rangedCarries=members.filter(m=>carry(m)&&ranged(m)).length;
+  const sustainedGap=clamp(1-sustained/(1+.25*extended));
+  if(sustainedGap>0)penalize((2+4*extended)*sustainedGap*(1-.35*saturation(reach)),sustained?'持续输出集中于一人，需为其保留输出空间。':'持续输出缺口：一轮技能后不宜久战，资源争夺也需要额外处理。');
+  // Missing frontline, protection and excess carries describe one exposure.
+  // Explain each symptom but charge the shared risk only once.
+  const exposed=clamp((damageDealers-1)/(known-1)),uncovered=1-saturation(cover);
+  const risk=exposed*uncovered+.5*clamp((rangedCarries-1)/2)*(1-saturation(peel));
+  deduction+=(4+5*extended)*clamp(risk);
+  if(details){
+   if(!frontline&&sustained)gaps.push('缺少能承接正面压力的成员，输出位置依赖走位与反打。');
+   if(!peel&&rangedCarries>=2)gaps.push('多位远程持续输出缺少队友保护，受到突进时职责重叠。');
+   if(damageDealers>=known-1&&!frontline&&!peel)gaps.push('输出职责集中，缺少接应者，避免分散作战。');
+   if(size>=4&&sustained>=known-1&&!frontline)gaps.push('持续输出成员过多，单一保护者难以同时照顾所有输出位置。');
+   if(minority<.08)gaps.push('伤害类型明显集中，对手可集中购买一种防御。');
+  }
  }
  const positioned=members.filter(m=>m.role),duplicates=positioned.length-new Set(positioned.map(m=>m.role)).size;
  if(duplicates)penalize(duplicates*12,'成员位置冲突，需要先确定各自分路。');
@@ -194,9 +238,9 @@ export function compositionFit(analysis,graph,{expectedSize,details=true}={}){
  if(laneCount<positioned.length)gaps.push('存在非常规分路，需另外确认对线与经济分配。');
  if(positioned.length<known)gaps.push(`${known-positioned.length} 位公开队友分路未知：只参考英雄特征，不计其分路可执行分。`);
  if(known<requested)gaps.push(`仅 ${known}/${requested} 位成员有已核对资料，其余不按已有配合计分。`);
- const labels={connections:'成员衔接',lanes:'分路可执行',tactics:'共同战术',damage:'伤害来源',readiness:'行动条件'};
+ const labels={output:'有效输出与兑现',coverage:'团队功能覆盖',connections:'成员衔接',lanes:'分路可执行',tactics:'共同战术',damage:'伤害来源',readiness:'行动条件'};
  const breakdown=Object.entries(weights).map(([key,max])=>({key,label:labels[key],points:round(max*components[key]),max}));
- if(deduction)breakdown.push({key:'gaps',label:'明显缺口',points:-deduction,max:0});
+ if(deduction)breakdown.push({key:'gaps',label:'明显缺口',points:-round(deduction),max:0});
  const correction=round(score-breakdown.reduce((sum,row)=>sum+row.points,0));
  if(correction)breakdown.push({key:'confidence',label:'完整度与取整',points:correction,max:0});
  return {score,rawScore,known,size:requested,confidence,breakdown,strengths,gaps,tactic:tactics,

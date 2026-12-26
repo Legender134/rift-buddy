@@ -3,15 +3,15 @@ import {COOPERATION_SKILLS} from './cooperation-skills.mjs';
 import {explorationPool} from './recommendation-diversity.mjs';
 import {comboMembers,comboKey} from './combo-members.mjs';
 import {mechanicReview} from './mechanic-review.mjs';
+import {saturation} from './strategy.mjs';
 
 // Creative trio archetypes. Each one is defined only by role-function traits
 // (engage/peel/poke/sustain/aoe/damage) that already exist in the data model.
 // They describe HOW three picks can cooperate, never win rates.
-const BURST_BUILDS=new Set(['adAssassin','apAssassin','meleeCrit']);
 const ARCHETYPES=[
  {id:'chain',name:'控制接力链',tempo:'teamfight',
   need:t=>t.reviewedControl>=2&&t.aoe>=1,
-  fit:t=>t.engage*4+t.aoe*3+t.sustain*2+(t.frontline>=1?2:0),
+  fit:t=>4*saturation(t.reviewedControl)+3*saturation(t.aoe)+2*saturation(t.sustain)+2*saturation(t.frontline),
   order:['engage','aoe','sustain','frontline','poke','peel'],
   hook:'先手控住接范围伤害，三段衔接打一波团战',
   play:'先控住再接范围，不要提前交完；开团前先喊集合',
@@ -19,23 +19,23 @@ const ARCHETYPES=[
   floor:{ad:.8,ap:.8}},
  {id:'poke',name:'消耗拉扯',tempo:'poke',
   need:t=>t.poke>=2&&(t.sustain>=1||t.peel>=1),
-  fit:t=>t.poke*4+t.sustain*2+t.peel*2+(t.engage>=1?2:0),
+  fit:t=>5*saturation(t.poke)+2*saturation(t.sustain)+2*saturation(t.peel)+2*saturation(t.zone),
   order:['poke','sustain','peel','engage','aoe','frontline'],
   hook:'远程技能先压低血量，有保护兜底再逼资源',
   play:'先占视野把血线压下去，半血后再逼资源，别先手硬开',
   window:'占据视野、用远程技能把对手压到半血之后',
   floor:{ad:.5,ap:.5}},
  {id:'dive',name:'突进爆发',tempo:'early',
-  need:t=>t.reviewedControl>=1&&t.burst>=1&&(t.sustain>=1||t.frontline>=1),
-  fit:t=>t.burst*5+t.engage*3+t.sustain*2+t.frontline*2,
-  order:['engage','burst','sustain','frontline','aoe','poke'],
-  hook:'先手留人接爆发切入，收割位跟上持续输出',
+  need:t=>t.mobility>=2&&t.burst>=1&&(t.cleanup||t.sustain||t.frontline),
+  fit:t=>4*saturation(t.burst)+3*saturation(t.mobility)+2*saturation(t.cleanup)+2*saturation(t.sustain),
+  order:['mobility','burst','cleanup','sustain','frontline','aoe','poke'],
+  hook:'侧翼逼出位移，队友跟进爆发，留技能收尾',
   play:'盯落单目标，等对方保命技能交掉再进，不要正面硬冲',
   window:'抓到落单，或对方关键保命技能交掉之后',
   floor:{ad:.8,ap:.8}},
  {id:'protect',name:'保排体系',tempo:'protect',
   need:t=>t.peel>=1&&t.sustain>=1&&t.frontline>=1,
-  fit:t=>t.peel*3+t.sustain*3+t.frontline*3+t.poke,
+  fit:t=>4*saturation(t.peel)+4*saturation(t.sustain)+3*saturation(t.frontline)+saturation(t.poke),
   order:['frontline','peel','sustain','poke','engage','aoe'],
   hook:'前排占位置、保护留给核心，输出位安心打持续伤害',
   play:'前排先占位置，保护留给核心，输出别走出保护圈',
@@ -43,20 +43,19 @@ const ARCHETYPES=[
   floor:{ad:.8,ap:.8}},
  {id:'mixed',name:'混伤分工',tempo:'teamfight',
   need:t=>t.ad>=1&&t.ap>=1&&(t.aoe>=1||t.engage>=1),
-  fit:t=>Math.min(t.ad,t.ap)*4+t.aoe*2+t.engage*2+t.sustain,
+  fit:t=>Math.min(t.ad,t.ap)*4+2*saturation(t.aoe)+2*saturation(t.zone)+saturation(t.sustain),
   order:['engage','aoe','sustain','poke','frontline','peel'],
   hook:'物理与法术输出分工，先确认各自能安全接触的目标',
   play:'先处理各自资源，报能到场的时间；确认技能、共同目标与退路再做短轮次，不能仅凭混伤主动逼团',
   window:'成员实际到位、技能可用且共同目标能安全接触；敌方抗性与装备需要玩家另行确认',
   floor:{ad:1,ap:1}},
 ];
-const JOB_LABEL={engage:'确认留人条件',aoe:'范围覆盖',sustain:'安全持续输出',poke:'远程消耗',peel:'保护反打',frontline:'前排接应',burst:'短轮次切入'};
+const JOB_LABEL={engage:'确认留人条件',aoe:'范围覆盖',sustain:'安全持续输出',poke:'远程消耗',peel:'保护反打',frontline:'前排接应',burst:'短轮次爆发',mobility:'侧翼接近',cleanup:'等待残血收割'};
 
 function trioTraits(profiles,champions){
- const t={frontline:0,engage:0,peel:0,sustain:0,poke:0,aoe:0,ad:0,ap:0,burst:0,difficulty:0};
+ const t={frontline:0,engage:0,peel:0,sustain:0,poke:0,aoe:0,ad:0,ap:0,burst:0,mobility:0,cleanup:0,zone:0,difficulty:0};
  for(const p of profiles){
-  for(const k of ['frontline','engage','peel','sustain','poke','aoe'])if(p[k])t[k]++;
-  if(BURST_BUILDS.has(p.build))t.burst++;
+  for(const k of ['frontline','engage','peel','sustain','poke','aoe','burst','mobility','cleanup','zone'])if(p[k])t[k]++;
   t.ad+=p.damageWeights.ad;t.ap+=p.damageWeights.ap;t.difficulty+=Number.isFinite(p.difficulty)?p.difficulty:5;
  }
  t.difficulty/=profiles.length||1;
@@ -65,7 +64,7 @@ function trioTraits(profiles,champions){
 }
 
 function orderMembers(members,profiles,order){
- const fits=(m,p,k)=>k==='engage'?!!COOPERATION_SKILLS[m.champion]?.[3]:k==='burst'?BURST_BUILDS.has(p.build):p[k];
+ const fits=(m,p,k)=>k==='engage'?!!COOPERATION_SKILLS[m.champion]?.[3]:p[k];
  const scored=members.map((m,i)=>{
   const p=profiles[i];
   const rank=order.findIndex(k=>fits(m,p,k));

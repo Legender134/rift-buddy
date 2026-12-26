@@ -1,6 +1,6 @@
 import {lineupFit} from './room-ballot.mjs';
 import {conventionalRole} from './rules.mjs';
-import {communityFitException} from './recommendation-community.mjs';
+import {recommendationUtility} from './recommendation-utility.mjs';
 
 // Use the very same public-roster projection as the visible score, including
 // incomplete evidence and fixed-position conflict caps. Never use grade.score.
@@ -24,6 +24,14 @@ export function recommendationStyleTier(entry,style){
  return combo?.style==='fun'||linked&&!unusual?2:authored||entry.adaptive?1:0;
 }
 
+// Reconcile the search estimate with the exact visible public roster.
+export function withRecommendationFit(row,fit){
+ const utility=row.utility;
+ if(!utility||!Number.isFinite(fit?.score))return {...row,recommendationFit:fit};
+ const score=recommendationUtility(utility.mode,utility.personal,(fit.rawScore??fit.score)/100,utility.reference);
+ return {...row,score,utility:{...utility,score},recommendationFit:fit};
+}
+
 // Order only the selected batch, preserving its sampling and pagination.
 export function recommendationOpponentScore(row){
  const fit=row.opponentFit;
@@ -32,18 +40,9 @@ export function recommendationOpponentScore(row){
 export function compareRecommendationFit(a,b){
  const fit=row=>Number.isFinite(row.recommendationFit?.score)?row.recommendationFit.score:-1;
  const focus=row=>fit(row)>=0?(row.recommendationFocus||0):0;
- return fit(b)-fit(a)||recommendationOpponentScore(b)-recommendationOpponentScore(a)||focus(b)-focus(a);
+ const utility=row=>Number.isFinite(row.utility?.score)?row.utility.score:-1;
+ return utility(b)-utility(a)||fit(b)-fit(a)||recommendationOpponentScore(b)-recommendationOpponentScore(a)||focus(b)-focus(a);
 }
 export function orderRecommendationPage(rows){
- const sorted=[...rows].sort(compareRecommendationFit);
- let familiar=0;
- const featured=sorted.filter(row=>{
-  const priority=row.communityRecommendation?.priority;
-  if(priority==='natural'||!communityFitException(row,row.recommendationFit))return false;
-  if(priority==='familiar'&&familiar++>=1)return false;
-  return true;
- }).slice(0,Math.floor(rows.length/2));
- const selected=new Set(featured);
- // Source is visible through a badge, never through a fabricated fit value.
- return [...featured,...sorted.filter(row=>!selected.has(row))];
+ return [...rows].sort(compareRecommendationFit);
 }
