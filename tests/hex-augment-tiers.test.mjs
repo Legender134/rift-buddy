@@ -56,9 +56,11 @@ test('hexHeroAugmentTiers works across future patches (16.22, 16.23+) with Bayes
  assert.equal(model.mode,'winrate');
  assert.equal(model.byId.get(1030).tier,'S');
  assert.equal(model.byId.get(1030).delta,3.8);
- // Tiny 5-game 100% WR sample must stay low-sample ('—'), never S-tier!
- assert.equal(model.byId.get(1048).tier,'—');
- assert.equal(model.byId.get(1004).tier,'C');
+ // Five wins contribute smoothly but cannot outweigh the neutral prior.
+ assert.notEqual(model.byId.get(1048).tier,'S');
+ assert.equal(model.byId.get(1048).confidence,'偏少');
+ assert.ok(model.byId.get(1048).smoothedDelta<2);
+ assert.equal(model.byId.get(1004).tier,'D');
  // Offline popularity fallback without augmentStats never fabricates winRate
  const withoutStats={...data,hexBuilds:{...data.hexBuilds,Ahri:{...data.hexBuilds.Ahri,augmentStats:undefined}}};
  const offline=hexHeroAugmentTiers({data:withoutStats,hero:'Ahri'});
@@ -83,7 +85,7 @@ test('hexAdaptiveCombos stays strictly current-patch by default and evaluateHexO
  assert.deepEqual(verdict.ownedAugments.map(a=>a.id),[1004]);
 });
 
-for(const mode of ['winrate','popularity'])test('RB-03 low-sample and missing statistics cannot break equal unreviewed synergies in '+mode,()=>{
+for(const mode of ['winrate','popularity'])test('RB-03 verified synergies apply across patches and only measured games break a tie in '+mode,()=>{
  const Braum={...data.hexBuilds.Braum};
  if(mode==='popularity')delete Braum.augmentStats;
  const input={data:{...data,hexBuilds:{Braum}},hero:'Braum',owned:[1047],offers:[1328,1077,1036]};
@@ -98,15 +100,15 @@ for(const mode of ['winrate','popularity'])test('RB-03 low-sample and missing st
  assert.equal(tiny.synergies.length,1);
  assert.equal(missing.synergies.length,1);
  assert.equal(unrelated.supported,false);
- assert.equal(result.bestId,null);
- assert.equal(tiny.rankingScore,missing.rankingScore);
- assert.equal(tiny.rankingScore,unrelated.rankingScore);
- assert.equal(tiny.supported,false);
- assert.equal(missing.supported,false);
+ assert.equal(result.bestId,mode==='winrate'?tiny.id:null);
+ assert.equal(tiny.confidence,mode==='winrate'?'偏少':'仅机制参考');
+ assert.ok(missing.rankingScore>unrelated.rankingScore);
+ assert.equal(tiny.supported,true);
+ assert.equal(missing.supported,true);
+ assert.equal(missing.confidence,'仅机制参考');
 });
 
-// Exercise the existing narrow effect review on its own patch. Neither a
-// version change nor an edited trigger should inherit this evidence.
+// The same trigger can carry across a patch, an edited trigger cannot.
 const reviewed={...game,patch:'16.21',version:'16.21.1',augmentVersion:'16.21.1',hexBuilds:{},sources:{
  items:'https://ddragon.leagueoflegends.com/cdn/16.21.1/data/zh_CN/item.json',
  augments:'https://raw.communitydragon.org/16.21/plugins/rcp-be-lol-game-data/global/zh_cn/v1/augment-lists.json',
@@ -149,7 +151,7 @@ test('RB-03 rejects all orderings of equal unsupported offers and preserves a cl
  assert.equal(linked.bestId,1058);
  assert.equal(linked.cards.find(card=>card.id===1058).games,0);
  assert.match(linked.cards.find(card=>card.id===1058).synergies[0],/联动已选/u);
- assert.equal(evaluateHexOffers({data:{...game,hexBuilds:{}},...linkInput}).bestId,null);
+ assert.equal(evaluateHexOffers({data:{...game,hexBuilds:{}},...linkInput}).bestId,1058);
  for(const id of [1058,1029]){
   const changed={...reviewed,augments:reviewed.augments.map(a=>a.id===id?{...a,description:'变化后的触发条件'}:a)};
   assert.equal(evaluateHexOffers({data:changed,...linkInput}).bestId,null);
@@ -200,7 +202,7 @@ test('decisions are permutation invariant and historical counts never justify a 
   }
   assert.equal(count,6);
  }
- const conflict=evaluateHexOffers({data,hero:'Camille',offers:[1349,1413,2134],owned:[1004]});
+ const conflict=evaluateHexOffers({data,hero:'Camille',offers:[1349,1413,3118],owned:[1004]});
  assert.equal(conflict.rerollSuggested,true);
  assert.equal(conflict.bestId,null);
  assert.equal(conflict.comparison,null);
@@ -217,7 +219,9 @@ test('incomplete, repeated, unknown or non-statistical offers cannot win by defa
   assert.ok(verdict.cards.every(c=>!c.recommended));
  }
  const original=data.hexBuilds[hero],offers=[1005,1029,1047],owned=[1058];
- const decide=ref=>evaluateHexOffers({data:{...data,hexBuilds:{Camille:ref}},hero,offers,owned});
+ // Isolate the statistical gate from the now verified 1029/1058 trigger.
+ const augments=data.augments.map(a=>offers.includes(a.id)?{...a,description:'普通效果',tooltip:null}:a);
+ const decide=ref=>evaluateHexOffers({data:{...data,augments,hexBuilds:{Camille:ref}},hero,offers,owned});
  const featured={...original,augmentIds:[1029]};
  assert.equal(decide(featured).bestId,null);
  assert.equal(decide({...featured,augmentStats:undefined}).bestId,null);
@@ -231,11 +235,16 @@ test('incomplete, repeated, unknown or non-statistical offers cannot win by defa
  const equal=decide({...featured,augmentStats:{...featured.augmentStats,rows:tied,combos:[]}});
  assert.ok(equal.cards.every(card=>card.supported));
  assert.equal(equal.bestId,null,'a catalogue badge cannot decide a statistical tie');
- for(const [change,expected] of [[{},1029],[{games:39},null],[{withheld:true},null],[{games:0,winRate:null,baselineWinRate:null},null]]){
+ for(const [change,expected] of [[{},1029],[{games:39},1029],[{withheld:true},null],[{games:0,winRate:null,baselineWinRate:null},null]]){
   const rows=[...featured.augmentStats.rows.filter(row=>row.id!==1029),{...statistic,...change}];
   const verdict=decide({...featured,augmentStats:{...featured.augmentStats,rows,combos:[]}});
   assert.equal(verdict.cards.find(card=>card.id===1029).games,change.games??40);
   assert.equal(verdict.bestId,expected);
+  if(change.withheld){
+   const card=verdict.cards.find(c=>c.id===1029);
+   for(const key of ['winRate','baselineWinRate','delta','smoothedDelta','posterior'])assert.equal(card[key],null);
+   assert.doesNotMatch(card.why.join(' '),/99\.0%/);
+  }
  }
 });
 
@@ -408,7 +417,7 @@ test('evaluateHexOffers supports complete 4-card offers, partial 3/4 offers, and
  assert.equal(partial4.bestId,null);
  assert.match(partial4.summary,/仅识别到 3\/4 张候选/u);
 
- const conflict4=evaluateHexOffers({data,hero:'Camille',offers:[1349,1413,2134,1011],owned:[1004]});
+ const conflict4=evaluateHexOffers({data,hero:'Camille',offers:[1349,1413,3118,1011],owned:[1004]});
  assert.equal(conflict4.incompleteOffers,false);
  assert.equal(conflict4.rerollSuggested,true);
  assert.match(conflict4.summary,/四张均与已选强化冲突/u);

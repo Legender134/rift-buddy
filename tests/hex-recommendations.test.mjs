@@ -6,9 +6,9 @@ import builds from '../data/hex-builds.json' with {type:'json'};
 import {hexRecommendations,hexEquipmentImpact,resolveHexAugmentInput} from '../src/core/hex-recommendations.mjs';
 import {hexManualAugments} from '../src/core/hex-acquisition.mjs';
 const data={...game,hexBuilds:builds.entries};
-test('current source shortlists never renew old hero affinities, equipment links or invented scores',()=>{
+test('all current heroes have offers and an overview without renewing archived equipment links',()=>{
  const before=JSON.stringify(data);
- for(const hero of data.champions){const result=hexRecommendations({data,hero:hero.id,options:[1004,1058,1048],owned:[1205]});assert.deepEqual(result.rows,[]);assert.equal(result.bestChoice,null);assert.deepEqual(hexEquipmentImpact({data,hero:hero.id,owned:[1004,1205]}),[]);}
+ for(const hero of data.champions){const result=hexRecommendations({data,hero:hero.id,options:[1004,1058,1048],owned:[1205]});assert.deepEqual(result.rows.map(row=>row.id),[1004,1058,1048]);assert.ok(result.rows.every(row=>!row.mechanicReviewed));assert.ok(hexRecommendations({data,hero:hero.id}).rows.length,hero.id);assert.deepEqual(hexEquipmentImpact({data,hero:hero.id,owned:[1004,1205]}),[]);}
  assert.equal(JSON.stringify(data),before);
 });
 test('manual offer entry resolves exact current IDs and names without guessing unknown choices',()=>{

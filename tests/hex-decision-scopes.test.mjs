@@ -6,10 +6,10 @@ import builds from '../data/hex-builds.json' with {type:'json'};
 import {hexDecision,analyzeAugmentSet} from '../src/core/hex-decisions.mjs';
 import {hexManualAugments} from '../src/core/hex-acquisition.mjs';
 const data={...game,hexBuilds:builds.entries},ids=hexManualAugments(data).slice(0,3).map(a=>a.id);
-test('current actual marks do not acquire archived conflicts or hero claims when identities match',()=>{
+test('current marks use verified ultimate conflicts independently of the archived kit review',()=>{
  for(const hero of data.champions){
   const result=hexDecision({data,hero:hero.id,options:ids,owned:[1004,1088]});
-  assert.deepEqual(result.rows,[]);assert.deepEqual(result.set.synergies,[]);assert.deepEqual(result.set.conflicts,[]);assert.deepEqual(result.set.next,[]);
+  assert.deepEqual(result.rows.map(row=>row.id),ids);assert.deepEqual(result.set.synergies,[]);assert.match(result.set.conflicts.join(' '),/禁用终极技能/);assert.deepEqual(result.set.next,[]);
   assert.equal(result.reroll.recommended,false);assert.deepEqual(result.equipment,[]);
  }
 });

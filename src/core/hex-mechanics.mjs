@@ -14,9 +14,28 @@ const ultimateRules={
  1349:['UltimateAwakening',/施放你的终极技能后.*刷新你的所有基础技能/s,'施放终极技能后才刷新基础技能并获得限时基础技能急速，仅用基础技能不能启动。'],
  1413:['ARAM_StuckInHereWithMe',/使用你的终极技能时.*嘲讽.*伤害减免/s,'施放终极技能时才嘲讽附近敌人并获得减伤，附带急速只作用于终极技能。'],
  2118:['SkipTheBasics',/仅作用于终极/,'技能急速只作用于终极技能，不同时缩短基础技能冷却。'],
+ 3118:['ArcaneAxiom',/返还.*终极技能.*冷却/,'参与击杀满足时间条件后返还大招冷却。'],
+ 3055:['UltimateRecursion',/终极技能急速/,'急速仅作用于终极技能。'],
+ // Archived text still has to pass the exact review before it can be quoted.
  2134:['SurgeField',/施放终极技能时.*地带.*技能急速/s,'施放终极技能时才生成力场，需要利用地带，不能当作常驻急速或移速。'],
 };
-export const ULTIMATE_AUGMENT_IDS=Object.freeze(Object.keys(ultimateRules).map(Number));
+export const ULTIMATE_AUGMENT_IDS=Object.freeze(Object.keys(ultimateRules).map(Number).filter(id=>id!==2134));
+
+const effectText=a=>[a?.description,a?.tooltip?.description].filter(Boolean).join('\n').replace(/<[^>]+>|\s/g,'');
+export function disablesHexUltimate(augment){
+ const text=effectText(augment);
+ return !text||/不能使用(?:你的)?终极技能|终极技能已被封印|禁用(?:你的)?终极技能/.test(text);
+}
+
+// Only exclusive R triggers/countdowns conflict. A bonus for R, a non-R
+// refund, or a granted summoner spell must not block the whole augment.
+export function requiresHexUltimate(augment,id=augment?.id){
+ const text=effectText(augment);
+ if(!text)return ULTIMATE_AUGMENT_IDS.includes(id);
+ if(/获得召唤师技能|非终极技能|对于终极技能|如果是终极技能/.test(text))return false;
+ return /(?:施放|使用|释放)(?:你的)?终极技能(?:后|时|会)|终极技能的伤害|刷新(?:你的)?终极技能|返还(?:你的?)?终极技能[^。]*冷却|仅作用于终极技能/.test(text)
+  ||/^(?:获得\d+(?:\.\d+)?终极技能急速[。.]?)+$/.test(text);
+}
 const rules={
  ...ultimateRules,
  1002:['ARAM_ApexInventor',/装备急速/],1004:['ARAM_BacktoBasics',/不能使用.*终极/],
@@ -56,7 +75,10 @@ export function reviewedHexMechanic(augment,patch){
  const rule=rules[augment?.id];
  return !!rule&&hexEffectMatches(augment,patch)&&augment.key===rule[0]&&rule[1].test(augment.description||'');
 }
-export function hexUltimateRequirement(augment,patch){return reviewedHexMechanic(augment,patch)?ultimateRules[augment.id]?.[2]||null:null;}
+export function hexUltimateRequirement(augment,patch){
+ if(!requiresHexUltimate(augment))return null;
+ return reviewedHexMechanic(augment,patch)&&ultimateRules[augment.id]?.[2]||'主要收益依赖终极技能。';
+}
 
 // Frozen alongside authored explanations, never refreshed by collectors. A
 // changed trigger or number invalidates the explanation until reviewed again.

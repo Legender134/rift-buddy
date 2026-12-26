@@ -33,7 +33,9 @@ const cooldownRules=[
  [[1053],/变小.*技能急速/,'conditional','只有本次重生获得变小分支才提供技能急速，不能默认每次都获得'],
  [[1113],/非终极技能.*返还该技能.*冷却/,'conditional','用非终极技能完成说明中的狙击条件才返还该技能冷却；不同技能类型返还不同'],
  [[1373],/参与击杀.*技能急速/,'conditional','参与击杀后获得成长急速与移速，阵亡会损失部分层数，按实际层数判断'],
- [[2134],/地带来提供技能急速/,'conditional','施放终极技能生成地带；需要利用该地带的急速与移速，不能当作常驻加成'],
+ [[2134],/召唤师技能电涌力场/,'conditional','施放召唤师技能后在力场内获得急速与移速'],
+ [[3118],/返还.*终极技能.*冷却/,'ultimate','满足击杀条件后返还终极技能冷却'],
+ [[3055],/终极技能急速/,'ultimate','急速仅作用于终极技能'],
  [[1030,1068,1388,2018,2024],/技能急速|百分比冷却缩减/,'ability','提供技能急速或冷却缩减，实际收益按说明中的属性、转化与叠层条件判断'],
 ];
 const cooldownById=new Map(cooldownRules.flatMap(([ids,pattern,scope,reason])=>ids.map(id=>[id,{pattern,scope,reason}])));
@@ -48,7 +50,7 @@ export function createAugmentComparison({champion,augments=[],patch,mode='hex'})
  return ({options=[],owned=[],buildKey=null}={})=>{
  const chosen=new Set(owned);
 
- return [...new Set(options)].slice(0,3).map(id=>records.get(id)).filter(Boolean).map(a=>{
+ return [...new Set(options)].slice(0,4).map(id=>records.get(id)).filter(Boolean).map(a=>{
   const categories=augmentCategories(a),reasons=[],cautions=[],interactions=[],reviewed=mode==='hex'&&reviewedHexMechanic(a,patch),hasReviewed=id=>chosen.has(id)&&reviewedHexMechanic(records.get(id),patch);
   const cooldown=cooldownEffect(a);if(cooldown&&mode==='hex'&&hexEffectMatches(a,patch))reasons.push(cooldown.reason);
   const protection=reviewed&&a.id===1141?hexAllyProtection(champion,patch,{ultimateDisabled:hasReviewed(1004)}):null;
