@@ -7,7 +7,7 @@ import {reviewedCatalogEntry} from './mechanic-review.mjs';
 import {comboKey} from './combo-members.mjs';
 import {threatNotes,describeCurve,describeForgiveness,controlChainLabel} from './strategy.mjs';
 
-const TEAM_TRAITS=['frontline','engage','peel','sustain','poke','aoe'];
+const TEAM_TRAITS=['frontline','engage','peel','sustain','poke','aoe','burst','mobility','cleanup','zone'];
 
 export const signature=slots=>slots.map(s=>`${s.role}:${s.champion||'-'}`).join('|');
 
@@ -108,7 +108,7 @@ export function teamAnalysis(slots,champions,context,scoreOnly,catalogMatches,co
  // Multi-member scalar fit reads individual profiles. Summed traits only
  // contribute when scoring one lane or an explicit tempo preference.
  if(compact&&members.length!==1&&!context.tempoRequested)return {members,avgDifficulty};
- const traits={frontline:0,engage:0,peel:0,sustain:0,poke:0,aoe:0,ad:0,ap:0};
+ const traits={frontline:0,engage:0,peel:0,sustain:0,poke:0,aoe:0,burst:0,mobility:0,cleanup:0,zone:0,ad:0,ap:0};
  for(const {p,role} of members){
   for(const k of TEAM_TRAITS)if(p[k])traits[k]++;
   const weight=role==='support'?.25:p.build==='tank'?.45:1;
@@ -132,7 +132,7 @@ export function teamAnalysis(slots,champions,context,scoreOnly,catalogMatches,co
  const labels={frontline:'前排',engage:'开团',peel:'保护',sustain:'持续输出',poke:'消耗',aoe:'范围伤害'};
  const balancedDamage=traits.ad>=.75&&traits.ap>=.75;
  return {members,traits,warnings,known:members.length,
-  strengths:Object.entries(labels).filter(([k])=>traits[k]>0).map(([,v])=>v),
+  strengths:Object.entries({...labels,burst:'爆发',mobility:'机动',cleanup:'收割',zone:'阵地封锁'}).filter(([k])=>traits[k]>0).map(([,v])=>v),
   missing:Object.entries(labels).filter(([k])=>!traits[k]).map(([,v])=>v),
   threats:threatNotes({traits},context?.enemyTraits),
   curve:describeCurve(traits,members),forgiveness:describeForgiveness(traits,balancedDamage),
