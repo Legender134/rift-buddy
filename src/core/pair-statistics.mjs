@@ -32,24 +32,52 @@ export function createPairStatisticsIndex(snapshot,champions,{source=DEFAULT_BUI
  const snapshots=snapshot?.snapshots||(snapshot?[snapshot]:[]);
  for(const value of snapshots)validatePairStatistics(value,champions);
  const matching=snapshots.filter(s=>sameBuildSource(s,source)&&notFuture(s.patch,patch)).sort((a,b)=>patchOrder(b.patch,a.patch)),rows=new Map();
- for(const value of matching)for(const entry of value.entries)for(const pair of entry.pairs){
-  const a={champion:entry.champion,role:entry.role},b={champion:pair.champion,role:pair.role},identity=[key(a),key(b)].sort().join('|');
-  const next={members:[a,b],games:pair.games,wins:pair.wins,winRate:100*pair.wins/pair.games,patch:value.patch,current:value.patch===patch,sourceUrl:entry.sourceUrl,fetchedAt:entry.fetchedAt,sourceCachedAt:entry.sourceCachedAt||'',origin:key(a)};
-  const prior=rows.get(identity);
-  // Opposite directions overlap. Keep one observation; never add their games.
-  if(!prior||patchOrder(next.patch,prior.patch)>0||next.patch===prior.patch&&(next.games>prior.games||next.games===prior.games&&(next.fetchedAt>prior.fetchedAt||next.fetchedAt===prior.fetchedAt&&next.origin<prior.origin)))rows.set(identity,next);
+ // The same position pairs are scored thousands of times while searching.
+ // Use their coordinates in this snapshot. Unknown members have no row.
+ const heroes=new Map((champions||[]).map((champion,i)=>[champion.id,i]));
+ const lanes=new Map(roles.map((role,i)=>[role,i])),stride=roles.length*(champions?.length||0);
+ const index=member=>{
+  const hero=heroes.get(member.champion),lane=lanes.get(member.role);
+  return hero===undefined||lane===undefined?-1:hero*roles.length+lane;
+ };
+ const orderedPair=(a,b)=>a<b?a*stride+b:b*stride+a;
+ for(const value of matching)for(const entry of value.entries){
+  const first=index(entry),origin=key(entry);
+  for(const pair of entry.pairs){
+   const identity=orderedPair(first,index(pair)),prior=rows.get(identity);
+   // Newest patch first. Opposite directions overlap, so keep just one
+   // observation, breaking same-sample ties by date and then source lane.
+   if(prior&&(value.patch!==prior.patch||pair.games<prior.games||pair.games===prior.games&&
+      (entry.fetchedAt<prior.fetchedAt||entry.fetchedAt===prior.fetchedAt&&origin>=prior.origin)))continue;
+   const a={champion:entry.champion,role:entry.role},b={champion:pair.champion,role:pair.role};
+   rows.set(identity,{members:[a,b],games:pair.games,wins:pair.wins,winRate:100*pair.wins/pair.games,patch:value.patch,current:value.patch===patch,sourceUrl:entry.sourceUrl,fetchedAt:entry.fetchedAt,sourceCachedAt:entry.sourceCachedAt||'',origin});
+  }
  }
  return {scoreForMembers(members){
-  members=members.filter(m=>m.champion);if(members.length<2||members.length>3)return 0;
+  let first,second,third;
+  for(const member of members)if(member.champion){
+   if(!first)first=member;
+   else if(!second)second=member;
+   else if(!third)third=member;
+   else return 0;
+  }
+  if(!second)return 0;
+  const a=index(first),b=index(second),ab=rows.get(orderedPair(a,b));
+  if(!third)return ab?.current?pairBonus(ab):0;
+  const c=index(third);
   let count=0,bonus=0;
-  for(let i=0;i<members.length;i++)for(let j=i+1;j<members.length;j++){
-   const row=rows.get([key(members[i]),key(members[j])].sort().join('|'));
+  for(const row of [ab,rows.get(orderedPair(a,c)),rows.get(orderedPair(b,c))]){
    if(row?.current){count++;bonus+=pairBonus(row);}
   }
   return count?bonus/count:0;
  },forMembers(members){
   members=members.filter(m=>m.champion);if(members.length<2||members.length>5)return null;
-  const pairs=[],missingPairs=[];for(let i=0;i<members.length;i++)for(let j=i+1;j<members.length;j++){const row=rows.get([key(members[i]),key(members[j])].sort().join('|'));if(row)pairs.push(row);else missingPairs.push([members[i],members[j]].map(({role,champion})=>({role,champion})));}
+  const pairs=[],missingPairs=[],keys=members.map(index);
+  for(let i=0;i<members.length;i++)for(let j=i+1;j<members.length;j++){
+   const row=rows.get(orderedPair(keys[i],keys[j]));
+   if(row)pairs.push(row);
+   else missingPairs.push([members[i],members[j]].map(({role,champion})=>({role,champion})));
+  }
   // A small, sample-shrunk ordering signal. This is an observed pair win rate,
   // not causal synergy lift, and must not become a trio/full-team prediction.
   const currentPairs=pairs.filter(p=>p.current),versions=[...new Set(pairs.map(p=>p.patch))],mixed=versions.length>1,current=pairs.length?currentPairs.length===pairs.length:matching[0]?.patch===patch;

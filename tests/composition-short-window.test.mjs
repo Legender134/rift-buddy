@@ -3,10 +3,38 @@ import assert from 'node:assert/strict';
 import game from '../data/game.json' with {type:'json'};
 import {profile} from '../src/core/rules.mjs';
 import {compositionFit} from '../src/core/composition-fit.mjs';
+import {createCooperationGraph} from '../src/core/cooperation.mjs';
+import {COOPERATION_PAIRS} from '../src/core/cooperation-pairs.mjs';
 
 const member=(role,champion,p={},range=550)=>({role,champion,c:{id:champion,name:champion,stats:{attackrange:range}},p:{reviewed:true,roles:[role],build:'mage',damageWeights:{ad:0,ap:1},window:{kind:'base'},...p}});
 const guard=()=>member('support','Guard',{build:'enchanter',peel:true});
 const damagePoints=fit=>fit.breakdown.find(row=>row.key==='damage').points;
+
+test('a full relationship cache still learns new pairs and never changes public fit',()=>{
+ const members=[member('mid','Window',{sustain:true}),guard(),member('top','Tank',{frontline:true},125)];
+ let calls=0;
+ const graph={edge:()=>{calls++;return null;},fitCache:new Map()};
+ for(let i=0;i<16384;i++)graph.fitCache.set(i,{});
+ const first=compositionFit({members},graph,{details:false});
+ assert.equal(calls,3);
+ assert.deepEqual(first,compositionFit({members:[...members].reverse()},graph,{details:false}));
+ assert.equal(calls,3);
+ assert.ok(graph.fitCache.size<=16384);
+ assert.equal(first.rawScore,compositionFit({members},graph).rawScore);
+ assert.equal(calls,6);
+});
+
+test('the wide-draft shortcut keeps exactly the current authored pairs in either order',()=>{
+ for(const currentPatch of [game.patch,'99.1']){
+  const graph=createCooperationGraph(game.champions,{currentPatch});
+  for(const [first,second] of [...COOPERATION_PAIRS,['Lulu','Vayne'],['Missing','Zed']]){
+   const a={champion:first,role:'mid'},b={champion:second,role:'support'};
+   const expected=!!graph.edge(a,b)?.family.startsWith('pair:');
+   assert.equal(!!graph.hasReviewedPair(a,b),expected);
+   assert.equal(!!graph.hasReviewedPair(b,a),expected);
+  }
+ }
+});
 
 // Range or a protector alone does not manufacture sustained output.
 test('range and a protector cannot create sustained output that the member does not have',()=>{

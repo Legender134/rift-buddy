@@ -1,52 +1,99 @@
-// Allocate owned components once across the route, including repeated recipe parts.
+import {earnedBootBase} from './mechanics.mjs';
+
+// Allocate each component once across the route. The full plan also offers
+// individually priced steps for the next shop visit. For an investment check
+// the same traversal can omit display names and independent subtree quotes.
 export function purchasePlan(route,items,inventory=[],gold=null){
- const bag=new Map();
- for(const entry of inventory){const id=String(entry.id),count=Number(entry.count);if(items[id]&&Number.isInteger(count)&&count>0)bag.set(id,(bag.get(id)||0)+Math.min(6,count));}
- function upgradedFrom(owned,target){
-  const seen=new Set();let id=owned;
-  while(items[id]&&!seen.has(id)&&seen.size<12){
-   seen.add(id);
-   const item=items[id],parent=item.from?.length===1?items[item.from[0]]:null;
-   // 3172 lacks the Boots tag. Its single zero-cost transition is
-   // identified by the buyable parent's category.
-   const earnedBoot=item.gold?.base===0&&parent?.tags?.includes('Boots');
-   if(!item.specialRecipe&&!earnedBoot)break;
-   id=String(item.specialRecipe||item.from[0]);
-   if(id===target)return true;
+ return allocate(route,items,inventory,gold,true);
+}
+export function purchaseProgress(route,items,inventory=[]){
+ return allocate(route,items,inventory,null,false);
+}
+
+// Only earned transformations can pay for an earlier item as if it were
+// still in the bag. A normal completed recipe cannot be dismantled for credit.
+function upgradeBases(bag,items){
+ let byBase;
+ for(const held of bag.keys()){
+  let id=held,seen;
+  while(items[id]){
+   const item=items[id],base=item.specialRecipe||earnedBootBase(item,items)?.id;
+   if(!base||seen&&(seen.has(id)||seen.size>=12))break;
+   (seen??=new Set()).add(id);
+   id=String(base);
+   byBase??=new Map();
+   if(!byBase.has(id))byBase.set(id,[]);
+   byBase.get(id).push(held);
   }
-  return false;
  }
+ return byBase;
+}
+
+function allocate(route,items,inventory,gold,details){
+ const bag=new Map();
+ for(const entry of inventory){
+  const id=String(entry.id),count=Number(entry.count);
+  if(items[id]&&Number.isInteger(count)&&count>0)bag.set(id,(bag.get(id)||0)+Math.min(6,count));
+ }
+ const upgrades=upgradeBases(bag,items);
  function takeOwned(id,available){
-  const owned=(available.get(id)||0)>0?id:[...available.keys()].find(owned=>(available.get(owned)||0)>0&&upgradedFrom(owned,id));
-  if(!owned)return false;available.set(owned,available.get(owned)-1);return true;
+  let held=id;
+  if(!(available.get(id)>0)){
+   held=upgrades?.get(id)?.find(key=>available.get(key)>0);
+   if(!held)return false;
+  }
+  available.set(held,available.get(held)-1);return true;
  }
- function recipe(id,available,ancestors=new Set()){
-  if(ancestors.has(id)||ancestors.size>12)return {credit:0,parts:[],choices:[],owned:false};
-  const record=items[id];if(!record)return {credit:0,parts:[],choices:[],owned:false};
+ const path=[];
+ function recipe(id,available,detail){
+  const record=items[id];
+  if(!record||path.length>12||path.includes(id))return {credit:0,owned:false};
   const total=Number(record.gold?.total)||0;
-  if(takeOwned(id,available))return {credit:total,parts:[],choices:[],owned:true};
-  const visited=new Set([...ancestors,id]);let credit=0,parts=[],choices=[];
-  for(const component of Array.isArray(record.from)?record.from:[]){const child=recipe(String(component),available,visited);credit+=child.credit;if(!child.owned){parts.push(...(child.parts.length?child.parts:[String(component)]));choices.push(...child.choices);}}
+  if(takeOwned(id,available))return {credit:total,owned:true};
+  let credit=0;
+  if(Array.isArray(record.from)&&record.from.length){
+   path.push(id);
+   for(const component of record.from){
+    const part=String(component),before=detail?.parts.length;
+    const child=recipe(part,available,detail);credit+=child.credit;
+    if(detail&&!child.owned&&detail.parts.length===before)detail.parts.push(part);
+   }
+   path.pop();
+  }
   credit=Math.min(total,credit);
-  if(record.gold?.purchasable!==false&&total>0)choices.push({id,name:record.name,cost:Math.max(0,total-credit),fullCost:total,depth:ancestors.size});
-  return {credit,parts,choices,owned:false};
+  if(detail&&record.gold?.purchasable!==false&&total>0)
+   detail.choices.push({id,name:record.name,cost:Math.max(0,total-credit),fullCost:total,depth:path.length});
+  return {credit,owned:false};
  }
- function maxSubtreeCredit(id,entryBag){
+ function subtreeCredit(id,entryBag){
   const components=items[id].from;
-  if(!Array.isArray(components)||!components.length||!entryBag.size)return 0;
-  const available=new Map(entryBag),ancestors=new Set([id]);
-  // Only ingredients reduce the cost of buying another copy of a choice.
-  return components.reduce((credit,component)=>credit+recipe(String(component),available,ancestors).credit,0);
+  if(!entryBag||!Array.isArray(components)||!components.length)return 0;
+  // Buying another copy only credits ingredients, not an existing copy.
+  const available=new Map(entryBag);
+  path.push(id);
+  let credit=0;
+  for(const component of components)credit+=recipe(String(component),available,null).credit;
+  path.pop();
+  return credit;
  }
- const plans=route.map(entry=>{
+ return route.map(entry=>{
   const upgraded=!!entry.purchaseBase&&takeOwned(String(entry.id),bag);
-  const entryBag=new Map(bag);
-  const id=String(upgraded?entry.id:entry.purchaseBase?.id||entry.id),record=items[id],cost=Number(record?.gold?.total??entry.cost)||0,result=upgraded?{credit:cost,parts:[],choices:[],owned:true}:recipe(id,bag);
-  const choices=result.choices.map(choice=>choice.depth===0?choice:{...choice,cost:Math.max(0,choice.fullCost-maxSubtreeCredit(choice.id,entryBag))});
-  const remaining=Math.max(0,cost-result.credit),components=[...new Set(result.parts)].map(part=>({id:part,name:items[part]?.name||part,cost:Number(items[part]?.gold?.total)||0,count:result.parts.filter(p=>p===part).length}));
-  return {id:String(entry.id),owned:result.owned&&(!entry.purchaseBase||upgraded),baseOwned:result.owned&&!upgraded,remaining,credit:result.credit,components,choices,shortfall:Number.isFinite(gold)?Math.max(0,remaining-Math.floor(gold)):null,upgrade:!!entry.purchaseBase};
+  const entryBag=details&&!upgraded&&bag.size?new Map(bag):null;
+  const id=String(upgraded?entry.id:entry.purchaseBase?.id||entry.id),record=items[id];
+  const cost=Number(record?.gold?.total??entry.cost)||0;
+  const detail=details?{parts:[],choices:[]}:null;
+  const result=upgraded?{credit:cost,owned:true}:recipe(id,bag,detail);
+  const remaining=Math.max(0,cost-result.credit);
+  const progress={id:String(entry.id),owned:result.owned&&(!entry.purchaseBase||upgraded),remaining,credit:result.credit};
+  if(!details)return progress;
+  for(const choice of detail.choices)if(choice.depth>0)
+   choice.cost=Math.max(0,choice.fullCost-subtreeCredit(choice.id,entryBag));
+  const counts=new Map();
+  for(const id of detail.parts)counts.set(id,(counts.get(id)||0)+1);
+  const components=Array.from(counts,([id,count])=>({id,name:items[id]?.name||id,cost:Number(items[id]?.gold?.total)||0,count}));
+  return {...progress,baseOwned:result.owned&&!upgraded,components,choices:detail.choices,
+   shortfall:Number.isFinite(gold)?Math.max(0,remaining-Math.floor(gold)):null,upgrade:!!entry.purchaseBase};
  });
- return plans;
 }
 export function liveGuideStatus(live,selection,now=Date.now()){
  if(!live?.available)return {matched:false,reason:live?.reason||'尚未读取局内装备，手动参考可用'};
@@ -58,12 +105,17 @@ export function liveGuideStatus(live,selection,now=Date.now()){
 }
 export const liveMatchesGuide=(live,selection,now=Date.now())=>liveGuideStatus(live,selection,now).matched;
 
+export function inventorySlotsFull(inventory){
+ const bag=inventory.filter(i=>Number.isInteger(i.count)&&i.count>0&&!['3340','3363','3364'].includes(String(i.id)));
+ if(bag.length<6)return false;
+ return !bag.every(i=>Number.isInteger(i.slot))||new Set(bag.filter(i=>i.slot>=0&&i.slot<6).map(i=>i.slot)).size>=6;
+}
+
 // An affordable recipe step, not a claim that this is the optimal shop purchase.
 export function purchaseAction(plan,target,gold,inventory=[]){
  if(!plan||!target)return null;
  if(plan.upgrade&&plan.baseOwned)return {id:target.purchaseBase.id,name:target.purchaseBase.name,cost:0,kind:'upgrade',target:target.name,shortfall:0};
- const bag=inventory.filter(i=>Number.isInteger(i.count)&&i.count>0&&!['3340','3363','3364'].includes(String(i.id)));
- const full=bag.every(i=>Number.isInteger(i.slot))?new Set(bag.filter(i=>i.slot<6).map(i=>i.slot)).size>=6:bag.length>=6;
+ const full=inventorySlotsFull(inventory);
  // Consuming an existing recipe part frees its slot. A standalone component
  // without credit needs an empty slot even when its price is affordable.
  const choices=(plan.choices||[]).filter(c=>c.cost>=0&&(!full||c.fullCost>c.cost));

@@ -42,13 +42,35 @@ export function legalSkillPrefix(order,champion=null){
  for(let i=0;i<order.length;i++){const k=order[i],level=i+1;if(champion==='Jayce'&&k==='R')return false;ranks[k]++;if(ranks[k]>rankCap(champion,k,level))return false;}
  return true;
 }
+function skillChoices(champion,level,ranks){
+ return keys.filter(k=>(champion!=='Jayce'||k!=='R')&&ranks[k]<rankCap(champion,k,level));
+}
+// The editor and a live, unmodified path must agree about how an incomplete
+// order continues. A source can intentionally omit one stance (notably Udyr).
+// Only infer missing basic unlocks when there is no explicit continuation.
+function prioritySkill(champion,{allowed,spent,ranks},priority,first,continuing){
+ if(champion!=='Udyr'&&allowed.includes('R'))return 'R';
+ if(spent<3&&allowed.includes(first?.[spent]))return first[spent];
+ const slots=champion==='Udyr'?'QWER':'QWE';
+ const canLearn=k=>slots.includes(k)&&allowed.includes(k);
+ if(!continuing){
+  const missing=[...(first||''),...(priority||'')].find(k=>canLearn(k)&&ranks[k]===0);
+  if(missing)return missing;
+ }
+ return [...(priority||'')].find(canLearn)||null;
+}
 export function fillSkillOrder(prefix,champion,{preferred='',priority='QWE',first='QWE'}={}){
  if(!legalSkillPrefix(prefix,champion))return null;
  preferred=typeof preferred==='string'?preferred:'';priority=typeof priority==='string'?priority:'QWE';first=typeof first==='string'?first:'';
+ const ranks=initialRanks(champion);
+ for(const k of prefix)ranks[k]++;
  let order=prefix;
  while(order.length<18){
-  const i=order.length,choices=[preferred[i],i<3?first[i]:null,champion!=='Udyr'?'R':null,...priority,'Q','W','E','R'];
-  const key=choices.find(k=>k&&legalSkillPrefix(order+k,champion));if(!key)return null;order+=key;
+  const spent=order.length,allowed=skillChoices(champion,spent+1,ranks);
+  const requested=preferred[spent];
+  const key=allowed.includes(requested)?requested:prioritySkill(champion,{allowed,spent,ranks},priority,first,prefix.length>=3)||allowed[0];
+  if(!key)return null;
+  ranks[key]++;order+=key;
  }
  return order;
 }
@@ -87,23 +109,20 @@ export function skillOptions(champion,live){
  if(!keys.every(k=>Number.isInteger(ranks?.[k])&&ranks[k]>=initial[k]&&ranks[k]<=cap(k)))return null;
  const spent=keys.reduce((n,k)=>n+ranks[k]-initial[k],0),points=Math.min(18,live.level)-spent;
  if(points<0)return null;
- return {ranks,initial,spent,points,standardUltimate:champion!=='Udyr',allowed:points?keys.filter(k=>(champion!=='Jayce'||k!=='R')&&ranks[k]<cap(k)):[]};
+ return {ranks,initial,spent,points,standardUltimate:champion!=='Udyr',allowed:points?skillChoices(champion,live.level,ranks):[]};
 }
 export function nextSkill(champion,priority,first,live,order=null){
- const options=skillOptions(champion,live);if(!options?.points)return null;
- const {allowed,spent,ranks}=options;
- if(legalSkillOrder(order,champion)&&spent<order.length){
+ return chooseSkill(champion,priority,first,skillOptions(champion,live),order);
+}
+function chooseSkill(champion,priority,first,options,order){
+ if(!options?.points)return null;
+ const {allowed,spent,ranks}=options,ordered=legalSkillOrder(order,champion);
+ if(ordered&&spent<order.length){
   const expected={...options.initial};for(const k of order.slice(0,spent+1))expected[k]++;
   const wanted=[order[spent],...(priority||''),'Q','W','E','R'].find(k=>allowed.includes(k)&&ranks[k]<expected[k]);
   if(wanted)return wanted;
  }
- if(options.standardUltimate&&allowed.includes('R'))return 'R';
- // Banked points must not skip earlier unlocks merely because the player is now level 3+.
- const opening=typeof first==='string'&&spent<3?first[spent]:null;
- if(opening&&allowed.includes(opening))return opening;
- const slots=champion==='Udyr'?'QWER':'QWE';
- const unlearned=[...(first||''),...(priority||'')].find(k=>slots.includes(k)&&ranks[k]===0&&allowed.includes(k));
- return unlearned||[...(priority||'')].find(k=>slots.includes(k)&&allowed.includes(k))||null;
+ return prioritySkill(champion,options,priority,first,ordered&&spent>=order.length);
 }
 const protection={
  Lux:{priority:'WEQ',skill:'W',why:'W 曲光屏障可保护友军，提高等级会缩短冷却，适合频繁接团时补保护。',tradeoff:'会推迟 E 的消耗与清线；护盾需要命中队友。'},
@@ -114,7 +133,7 @@ const protection={
  Soraka:{priority:'WQE',skill:'W',why:'W 星之灌注治疗友军，提高等级会缩短冷却，适合持续保护。',tradeoff:'施放消耗自己的生命值，要先保证安全并利用 Q 回复。'},
 };
 export function recommendSkill({champion,role,priority,first,order=null,live,signals=[],custom=false,reviewed=true}){
- const base=nextSkill(champion,priority,first,live,order),options=skillOptions(champion,live);
+ const options=skillOptions(champion,live),base=chooseSkill(champion,priority,first,options,order);
  if(!options||!reviewed&&special.has(champion))return {next:null,base:null,changed:false,priority,reason:['Aphelios','Yuumi'].includes(champion)?skillMechanismNote(champion):!reviewed&&special.has(champion)?'特殊英雄加点规则与当前资料不同，暂保留所选序列，请核对游戏内可升级选项。':'技能等级尚未完整读取或不符合该英雄加点规则，暂展示原方案。',caution:'以游戏内可升级技能为准。'};
  if(!options.points)return {next:null,base:null,changed:false,priority,reason:'当前技能点已用完；升级后按新的等级重新计算。',caution:''};
  if(base==='R'&&options.standardUltimate)return {next:'R',base,changed:false,priority,reason:`当前 ${live.level} 级，R 可以升级；${order?'所选加点序列到达 R 节点。':'沿常规方案优先提升大招。'}`,caution:skillMechanismNote(champion)||'这是普通英雄的等级规则；施放时机由你判断。'};
@@ -123,7 +142,7 @@ export function recommendSkill({champion,role,priority,first,order=null,live,sig
  if(['Malphite','Amumu'].includes(champion)&&relevant.some(s=>s.kind==='physical')&&!custom)rule={priority:'EWQ',skill:'E',why:champion==='Malphite'?'E 大地震颤降低附近敌人的攻击速度，适合贴身应对普攻压力。':'E 阿木木的愤怒被动减少物理承伤，受到普攻还会缩短其冷却。',tradeoff:'仅在你需要贴身承伤时考虑；会推迟原方案主技能的成长。'};
  // Keep explicit combo / alternative play styles. Explain instead of silently replacing them.
  if(custom&&rule)return {next:base,base,changed:false,priority,reason:`保留你选择的专用玩法加点。局势备选：${rule.why}`,caution:rule.tradeoff};
- const dynamic=rule&&options.spent>=3?nextSkill(champion,rule.priority,null,live):base;
+ const dynamic=rule&&options.spent>=3?chooseSkill(champion,rule.priority,null,options,null):base;
  const changed=!!dynamic&&dynamic!==base;
  return {next:dynamic,base,changed,priority:rule&&options.spent>=3?rule.priority:priority,
   reason:rule?`${relevant[0].evidence}。${options.spent<3?'先补齐原方案前三级技能。':''}${rule.why}`:base?`${order&&options.spent<order.length?'按所选序列继续补点，保留已学技能。':`按当前方案 ${priority?.split('').join(' › ')}，${base} 仍可升级。`}`:'当前方案未给出可用的加点顺序，请按游戏内提示判断。',

@@ -6,6 +6,7 @@ import {roomChampionUsageWeights} from '../src/core/champion-usage.mjs';
 import {roomFamiliarityContext} from '../src/core/room-familiarity.mjs';
 import {createRoomUsagePublisher} from '../services/room-champion-usage.mjs';
 import {createRoomService} from '../services/room.mjs';
+import {createRecommendationFamiliarityState} from '../src/core/recommendation-familiarity-state.mjs';
 import {createSlots} from '../src/core/recommend.mjs';
 import {recommendationKey} from '../src/core/preparation.mjs';
 import {recommendationConditionsKey} from '../src/core/recommendation-input.mjs';
@@ -44,6 +45,41 @@ test('local member confirmation retains role ownership and room weighting stays 
  const counts={Nami:400,Lulu:100};f.room.members[1].share.championUsage=usage(counts);assert.deepEqual(roomChampionUsageWeights(['Ahri','Nami','Lulu','Ashe'],roomFamiliarityContext(f).roomFamiliarity),weights);
  assert.notEqual(recommendationKey({slots:f.slots,...result}),recommendationKey({slots:f.slots,...roomFamiliarityContext({...f,room:{mode:'idle'}})}));
 });
+test('room weight changes, own imports and explicit empty shares update only the owning member',()=>{
+ const f=binding(),state=createRecommendationFamiliarityState();
+ const read=()=>{
+  const context=roomFamiliarityContext(f);
+  return state.read({...context,condition:context.bindingKey});
+ };
+ const initial=read();
+ const peer=f.room.members[1].share;
+ peer.championUsage=usage({Nami:50,Lulu:25});
+ assert.deepEqual(read(),initial,'a background batch stays frozen');
+ peer.championUsage=usage({Nami:60,Lulu:30},1);
+ const moved=read(),row=moved.familiarityByRole.support;
+ assert.ok(moved.familiarityRevision>initial.familiarityRevision);
+ assert.equal(row.mass,1);
+ assert.deepEqual(row.usage,initial.familiarityByRole.support.usage);
+ assert.equal(moved.roomFamiliarity.find(r=>r.member===row.member).mass,1);
+ assert.deepEqual(read(),moved,'an unchanged setting cannot cause a new recommendation loop');
+ f.summary={...summary(usage({Zed:31})),cached:true,basis:'current-season-screenshot',status:'partial'};
+ const imported=read();
+ assert.ok(imported.familiarityRevision>moved.familiarityRevision);
+ assert.deepEqual(imported.familiarityByRole.mid.usage.counts,{Zed:31});
+ assert.deepEqual(imported.familiarityByRole.support,row);
+ assert.deepEqual(read(),imported);
+ f.summary={...f.summary,usage:usage({Ahri:31}).usage};
+ const corrected=read();
+ assert.deepEqual(corrected.familiarityByRole.mid.usage.counts,{Ahri:31},'a corrected import may have the same sample size');
+ peer.championUsage=usage({});
+ const empty=read();
+ assert.ok(empty.familiarityRevision>corrected.familiarityRevision);
+ assert.equal(empty.familiarityByRole.support,undefined);
+ assert.ok(!empty.roomFamiliarity.some(r=>r.member===row.member));
+ assert.deepEqual(empty.familiarityByRole.mid,corrected.familiarityByRole.mid);
+ assert.deepEqual(read(),empty);
+});
+
 test('unconfirmed, stale and conflicting member bindings never assign another profile',()=>{
  for(const mutate of [f=>{f.room.members[1].nick='阿青#CN1';f.room.memberBindings=[];},f=>f.room.memberBindingGameId='102',f=>f.client.session.myTeam[1].nameVisibilityType='HIDDEN',f=>f.room.members.push({...f.room.members[1]}),f=>f.client.party.members.push({...f.client.party.members[1]}),f=>f.room.members[1].share.pick.role='mid',f=>f.room.members[1].online=false,f=>f.room.link='reconnecting',f=>f.client.party.status='unknown',f=>f.room.memberBindings[0].cellId=0]){
   const f=binding();mutate(f);assert.equal(roomFamiliarityContext(f).familiarityByRole.support,undefined);

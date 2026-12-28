@@ -375,6 +375,43 @@ test('a manual Hex reference during an actual Rift game remains compact without 
  }finally{s.guide.destroy();}
 });
 
+test('Rift recovery before the first live read waits for the matching hero and respects a later close',async()=>{
+ const s=guideOwner({mode:'rift',preferences:{guideAutoShow:false}});try{
+  s.current(null);await s.guide.phase('InProgress',true);
+  s.guide.show();s.ready();await s.guide.recover();s.ready();
+  assert(s.legacy().visible);assert.equal(s.micro().length,0);
+  for(const current of [null,{mode:'rift',id:'Ashe'},{mode:'hex',id:'Yasuo'}]){
+   s.current(current);s.guide.publish();s.ready();assert.equal(s.micro().length,0);
+  }
+  s.current({mode:'rift',id:'Yasuo'});s.guide.publish();s.ready();
+  assert.equal(s.micro().length,1);
+  const [economy]=s.micro();assert(economy.visible);
+  for(let i=0;i<4;i++)s.guide.publish();
+  assert.equal(economy.shows,1);
+  await s.call(economy,'hex-micro-control','economy','hide');
+  s.current(null);s.guide.publish();s.current({mode:'rift',id:'Yasuo'});s.guide.publish();
+  assert(!economy.visible);
+ }finally{s.guide.destroy();}
+});
+
+test('a delayed Rift read cannot carry an economy request through hide, game change or out-of-game preview',async()=>{
+ for(const reason of ['hide','new-game','preview','disabled']){
+  const preferences={guideAutoShow:false,guideEconomy:reason!=='disabled'};
+  const s=guideOwner({mode:'rift',preferences});try{
+   s.current(null);await s.guide.phase(reason==='preview'?'ChampSelect':'InProgress',true);
+   s.guide.show();s.ready();
+   if(reason==='hide')s.guide.hide();
+   if(reason==='new-game')s.state().match.gameId='2';
+   await s.guide.phase('InProgress',true);
+   s.current({mode:'rift',id:'Yasuo'});s.guide.publish();s.ready();
+   assert.equal(s.micro().length,0,reason);
+   if(reason==='disabled'){
+    preferences.guideEconomy=true;s.guide.publish();s.ready();assert(s.micro()[0].visible);
+   }
+  }finally{s.guide.destroy();}
+ }
+});
+
 test('Rift economy-only hotkey closes and restores; feature opt-outs restore only existing display intent',async()=>{
  const preferences={guideAutoShow:true,guideEconomy:true,guideEquipment:false,guideSkills:false,guideJungle:false},s=guideOwner({mode:'rift',preferences});try{
   await s.guide.phase('InProgress',true);s.ready();assert.equal(s.micro().length,1);const economy=s.micro()[0];assert(economy.visible);assert.equal(s.legacy(),undefined);

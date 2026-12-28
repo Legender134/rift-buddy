@@ -7,6 +7,7 @@ import {promisify} from 'node:util';
 import {EventEmitter} from 'node:events';
 import {fileURLToPath} from 'node:url';
 import {buildHexOcrWorker, createPersistentOcrWorker} from '../services/hex-card-ocr.mjs';
+import {decodePng} from '../services/hex-card-matcher.mjs';
 import {createRoomService} from '../services/room.mjs';
 import {ROOM_PROTOCOL, makeMemberId, sanitizeMemberId, sanitizeShare, validateHello, validateWelcome, validateJoin, validateLeave} from '../src/core/room.mjs';
 import {relayHello, validateRelayHello, relayWelcome, relayJoin, relayLeave, sanitizeRelayState, sanitizeRelayStateFrame} from '../src/core/room-relay.mjs';
@@ -36,7 +37,7 @@ $g.Dispose(); $bmp.Dispose(); $ms.Dispose()
 
 test('native WinRT hex-ocr-worker compiles cleanly, recognizes in-memory PNG without temp files and distinguishes error states', {skip: process.platform !== 'win32'}, async t => {
   const dir = await withTempDir(t, 'phase4-native-ocr-');
-  const exe = await buildHexOcrWorker(dir, path.join(root, 'electron/hex-ocr-worker.cs'));
+  const exe = await buildHexOcrWorker(dir, path.join(root, 'electron/hex-ocr-worker.cs').replaceAll('\\', '/'));
   const stat = await fs.stat(exe);
   assert.ok(stat.size > 2000 && stat.size < 100000, `unexpected native OCR binary size: ${stat.size}`);
 
@@ -66,9 +67,49 @@ test('native WinRT hex-ocr-worker compiles cleanly, recognizes in-memory PNG wit
       assert.equal(worker.lastStatus(), 'ok');
       assert.ok(rows.length >= 1, 'expected at least one OCR line');
       assert.ok(rows.some(r => /海克斯|测试/.test(r.text)), `unexpected OCR output: ${JSON.stringify(rows)}`);
+      const {width, height, data} = decodePng(png);
+      const pixels = Buffer.from(data);
+      for (let i = 0; i < pixels.length; i += 4) {
+        [pixels[i], pixels[i + 2]] = [pixels[i + 2], pixels[i]];
+      }
+      const raw = {getSize: () => ({width, height}), toBitmap: () => pixels, toPNG: () => assert.fail('PNG encoder called')};
+      // Payloads longer than the pipe buffer must retain both binary control
+      // bytes and the next command even when reads span frame boundaries.
+      const solid = Buffer.alloc(pixels.length, Buffer.from([13, 10, 0, 255]));
+      const mixed = await Promise.all([
+        worker.recognizeImage(raw),
+        worker.recognizeImage({...raw, toBitmap: () => solid}),
+        worker.recognizeFrame(png),
+        worker.recognizeImage(raw),
+      ]);
+      assert.deepEqual(mixed.map(frame => frame.rows), [rows, [], rows, rows]);
+      assert.deepEqual(mixed.map(frame => frame.status), ['ok', 'empty', 'ok', 'ok']);
+      let pngCalls = 0;
+      for (const toBitmap of [() => pixels.subarray(4), () => { throw Error('bitmap unavailable'); }]) {
+        const fallback = await worker.recognizeImage({...raw, toBitmap, toPNG: () => { pngCalls++; return png; }});
+        assert.deepEqual(fallback.rows, rows);
+      }
+      assert.equal(pngCalls, 2);
     } else {
       assert.equal(worker.lastStatus(), 'no_language_pack');
     }
+    const beforeAtlas = worker.lastStatus();
+    for (const invalid of [[], [''], ['two\nlines'], ['字'.repeat(17)], Array(9).fill('选择')]) {
+      assert.equal(await worker.renderTitles(invalid), null);
+      assert.equal(await worker.renderTitles(invalid, {compact: true}), null);
+      assert.equal(await worker.renderTitles(invalid, {fine: true}), null);
+    }
+    const atlas = await worker.renderTitles(['珠光护手', '虚幻武器'], {wait: true});
+    if (atlas) {
+      assert.equal(decodePng(atlas).height, 256);
+      const small = await worker.renderTitles(['珠光护手', '虚幻武器'], {compact: true});
+      assert.equal(decodePng(small).height, 504);
+      const fine = await worker.renderTitles(['珠光护手', '虚幻武器'], {fine: true});
+      assert.equal(decodePng(fine).height, 384);
+      assert.deepEqual(await worker.recognizeLines(png), rows);
+      assert.equal(worker.titlesPreparing(), false);
+    }
+    assert.equal(worker.lastStatus(), beforeAtlas, 'optional title rendering does not overwrite the OCR status');
     const filesInDir = await fs.readdir(dir);
     assert.equal(filesInDir.some(f => f.endsWith('.png')), false, 'native OCR must not write temp PNGs');
   } finally {
@@ -236,12 +277,14 @@ test('native hex-ocr-worker rejects PATH: / arbitrary file paths directly via st
   try {
     const ready = await nextLine();
     assert.ok(ready.startsWith('READY '));
+    assert.equal(JSON.parse(ready.slice(6)).bgra, true);
     child.stdin.write(`PATH:${path.join(root, 'assets/icon.png')}\n`);
     const resp = JSON.parse(await nextLine());
     assert.ok(['decode_error', 'no_language_pack'].includes(resp.status));
     assert.deepEqual(resp.rows, []);
-    child.stdin.write('EXIT\n');
-    child.stdin.end();
+    child.stdin.end('BGRA:2147483647:2147483647\n');
+    const invalid = JSON.parse(await nextLine());
+    assert.deepEqual(invalid, {status: 'decode_error', rows: []});
   } finally {
     await new Promise(resolve => {
       if (child.exitCode !== null) return resolve();

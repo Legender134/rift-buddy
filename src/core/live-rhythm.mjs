@@ -1,10 +1,17 @@
 // PC Summoner's Rift rules. Swiftplay and unconfirmed queues have different
 // objectives: do not silently apply this schedule to them.
 import {objectiveCoordination} from './objective-coordination.mjs';
-export const OBJECTIVE_RULES={patch:'16.20',reviewedAt:'2026-10-08',sources:[
+const prior={patch:'16.20',reviewedAt:'2026-10-08',sources:[
  'https://www.leagueoflegends.com/en-us/news/game-updates/patch-9-23-notes/',
  'https://www.leagueoflegends.com/en-au/news/game-updates/patch-25-09-notes/',
  'https://www.leagueoflegends.com/en-us/news/game-updates/patch-26-1-notes/'
+]};
+export const OBJECTIVE_RULES={patch:'16.24',reviewedAt:'2026-12-28',sources:[
+ ...prior.sources,
+ 'https://www.leagueoflegends.com/en-us/news/game-updates/league-of-legends-patch-26-24-notes/',
+ 'https://wiki.leagueoflegends.com/en-us/Dragon',
+ 'https://wiki.leagueoflegends.com/en-us/Voidgrub',
+ 'https://wiki.leagueoflegends.com/en-us/Rift_Herald'
 ]};
 const normalQueues=new Set([400,420,430,440,490]);
 const objectiveNames={DragonKill:'元素亚龙',BaronKill:'纳什男爵',HeraldKill:'峡谷先锋',HordeKill:'虚空巢虫',AtakhanKill:'厄塔汗',TurretKilled:'防御塔'};
@@ -13,10 +20,13 @@ const prepare={jungle:'先规划刷野方向和惩戒，确认队友能否先到
 export function objectiveRhythm({live,role,patch,plan,champion,confirmed=false,protectId,data}={}){
  const time=live?.gameTime;
  if(!live?.matched||!Number.isFinite(time)||time<0)return {available:false,reason:'进入本局并读取游戏时间后显示资源准备。',rows:[],recent:[]};
- const feed=live.objectives,events=feed?.available&&Array.isArray(feed.events)?feed.events.filter(e=>Number.isFinite(e.time)&&e.time<=time+2):[];
+ const feed=live.objectives;
+ const input=feed?.available===true&&Array.isArray(feed.events)?feed.events:null;
+ const events=input?input.filter(e=>Number.isFinite(e?.time)&&e.time>=0&&e.time<=time+2):[];
  const recent=events.filter(e=>Object.hasOwn(objectiveNames,e.kind)).slice(-5).reverse().map(e=>({...e,label:e.kind==='DragonKill'&&e.dragon==='Elder'?'远古巨龙':objectiveNames[e.kind]}));
  if(live.mapId!==11||!normalQueues.has(live.queueId))return {available:false,reason:live.queueId===480?'快速模式资源规则不同，当前只显示已读取的资源击杀事件。':'当前队列规则尚未确认，只显示已读取的资源击杀事件。',rows:[],recent};
- const rows=[],stale=patch!==OBJECTIVE_RULES.patch;
+ const rules=patch===prior.patch?prior:OBJECTIVE_RULES;
+ const rows=[],stale=patch!==rules.patch;
  const row=(id,name,spawn,basis)=>{
   const remaining=Math.max(0,spawn-time),due=time>=spawn;
   rows.push({id,name,spawn,remaining,state:due?'check':remaining<=60?'prepare':'waiting',basis,
@@ -24,15 +34,17 @@ export function objectiveRhythm({live,role,patch,plan,champion,confirmed=false,p
    action:due?'计时到达不代表资源仍在；先看小地图与队友，再决定是否争夺。':remaining<=90?(prepare[role]||prepare.mid):`在 ${clockLabel(spawn)} 前安排补给与兵线。`});
  };
  const drakes=events.filter(e=>e.kind==='DragonKill'),last=drakes.at(-1),elder=drakes.some(e=>e.dragon==='Elder');
- const history=feed?.historyComplete===true;
- const completeSides=history&&drakes.every(e=>e.side&&e.dragon);
+ const history=!!input&&feed.historyComplete===true&&input.length===events.length;
+ const completeSides=history&&drakes.every(e=>(e.side==='ally'||e.side==='enemy')&&e.dragon);
  const counts={ally:0,enemy:0};for(const e of drakes)if(e.dragon!=='Elder'&&e.side)counts[e.side]++;
  const soul=completeSides&&(counts.ally>=4||counts.enemy>=4);
  if(last&&(last.dragon==='Elder'||soul))row('elder','远古巨龙',last.time+360,'公开击杀事件 + 6 分钟');
  else if(last&&completeSides&&!elder)row('dragon','元素亚龙',last.time+300,'公开击杀事件 + 5 分钟');
  else if(history&&!last)row('dragon','元素亚龙',300,'首次出现时间');
  else rows.push({id:'dragon',name:'龙区',state:'unknown',label:'龙魂阶段待确认',action:'事件未完整读取或击杀队伍不明，请看游戏内龙区计时；不会把远古龙误算成元素龙。',basis:'公开事件不足'});
- if(!events.some(e=>e.kind==='HeraldKill')&&time<1200){
+ // Stop the reference at the normal despawn. Combat may extend it briefly,
+ // but this feed cannot establish whether the monster is in combat.
+ if(!events.some(e=>e.kind==='HeraldKill')&&time<1185){
   if(time<885&&!events.some(e=>e.kind==='HordeKill'))row('grubs','虚空巢虫',480,'首次出现时间 · 14:45 前窗口');
   row('herald','峡谷先锋',900,'首次出现时间');
  }
@@ -43,7 +55,7 @@ export function objectiveRhythm({live,role,patch,plan,champion,confirmed=false,p
  else rows.push({id:'baron',name:'纳什男爵',state:'observed',label:`上次击杀 ${clockLabel(baron.time)}`,action:'下一次出现请看游戏内大龙计时，回城后提前与队友一起排视野。',basis:'公开击杀事件'});
  rows.sort((a,b)=>(a.remaining??Infinity)-(b.remaining??Infinity));
  for(const resource of rows){const coordination=objectiveCoordination({plan,champion,role,resource,confirmed,protectId,data});if(coordination)resource.coordination=coordination;}
- return {available:true,rows,recent,counts:completeSides?counts:null,soul:completeSides?soul:null,stale,rules:OBJECTIVE_RULES,reason:!feed?.available?'资源事件暂不可读，仅保留首次出现时间参考。':!history?'事件历史不完整，龙魂与未观测的击杀待确认。':''};
+ return {available:true,rows,recent,counts:completeSides?counts:null,soul:completeSides?soul:null,stale,rules,historyComplete:history,reason:!feed?.available?'资源事件暂不可读，仅保留首次出现时间参考。':!history?'事件历史不完整，龙魂与未观测的击杀待确认。':''};
 }
 const transformed=new Set(['Elise','Jayce','Nidalee','Udyr','Karma']);
 const itemTips={

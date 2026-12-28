@@ -4,6 +4,8 @@ import {isReadableHexData,currentHexRegionalStatistics,validHexCounts} from './h
 import {requiresHexUltimate,disablesHexUltimate} from './hex-mechanics.mjs';
 import {hexCatalogDisabled} from './hex-catalog.mjs';
 import {hexMechanismProfile} from './hex-mechanism-profile.mjs';
+import {indexHexPriors} from './hex-augment-prior.mjs';
+export {hexPosterior} from './hex-augment-prior.mjs';
 
 const cache=new WeakMap();
 const round2=n=>Math.round(n*100)/100;
@@ -21,17 +23,10 @@ function regionalRows(stats,catalog){
  return rows;
 }
 
-function addPrior(map,id,row){
- const total=map.get(id)||{games:0,sum:0};
- total.games+=row.games;
- total.sum+=row.games*(row.winRate-row.baselineWinRate);
- map.set(id,total);
-}
-
 function buildIndex(data){
  const catalog=new Map(),disabled=new Set(),profiles=new Map(),refs=new Map(),sources=new Map();
  const heroAugmentStats=new Map(),heroComboStats=new Map(),globalComboStats=new Map(),history=new Map();
- const globalAugmentPrior=new Map(),familyPrior=new Map(),pools=new Map(),poolSources=new Map();
+ const pools=new Map(),poolSources=new Map();
  for(const a of data.augments){
   if(!a?.name?.trim()||catalog.has(a.id))continue;
   catalog.set(a.id,a);
@@ -68,9 +63,7 @@ function buildIndex(data){
   if(!stats)continue;
   const source=stats.source;
   sources.set(hero,{source,sourceUrl:stats.sourceUrl,fetchedAt:stats.fetchedAt});
-  const family=source+':'+profile.family;
-  if(!familyPrior.has(family))familyPrior.set(family,new Map());
-  if(!globalAugmentPrior.has(source))globalAugmentPrior.set(source,new Map());
+
   // Raw-rate comparisons retain a fixed reporting cohort. The posterior
   // below accepts every measured row, including the long tail.
   const singles=new Map(),cohorts=new Map();
@@ -86,8 +79,6 @@ function buildIndex(data){
     if(!cohorts.has(rarity))cohorts.set(rarity,[]);
     cohorts.get(rarity).push(row);
    }
-   addPrior(globalAugmentPrior.get(source),row.id,row);
-   addPrior(familyPrior.get(family),row.id,row);
   }
  }
  for(const [hero,stats] of observed){
@@ -108,8 +99,9 @@ function buildIndex(data){
    globalComboStats.set(key,total);
   }
  }
+ const priors=indexHexPriors({champions,catalog,disabled,profiles,sources,heroAugmentStats});
  return {catalog,history,disabled,ultimateIds,sealsUltimate,profiles,refs,sources,pools,poolSources,heroAugmentStats,heroComboStats,
-  globalComboStats,globalAugmentPrior,familyPrior};
+  globalComboStats,priors};
 }
 
 // A generation can be shared by shallow renderer wrappers. Replace the index
@@ -123,23 +115,6 @@ export function hexStatIndex(data){
  const index=buildIndex(data);
  cache.set(key,{inputs,index});
  return index;
-}
-
-export function hexPosterior(index,hero,row){
- if(!row?.games||row.withheld)return null;
- const source=index.sources.get(hero).source,family=index.profiles.get(hero).family;
- const delta=row.winRate-row.baselineWinRate;
- // Leave this hero out at both levels. Shrink the smaller family pool to
- // the whole field and the field to neutral before updating with local games.
- const prior=(total,center,strength)=>{
-  if(!total||total.games<=row.games)return center;
-  return (total.sum-row.games*delta+strength*center)/(total.games-row.games+strength);
- };
- const global=prior(index.globalAugmentPrior.get(source)?.get(row.id),0,1000);
- const similar=family?prior(index.familyPrior.get(source+':'+family)?.get(row.id),global,800):global;
- const mean=Math.max(-4,Math.min(4,.4*global+.6*similar));
- return {global:round2(global),similar:round2(similar),mean:round2(mean),
-  delta:round2((row.games*delta+160*mean)/(row.games+160))};
 }
 
 export function hexComboStat(index,hero,offer,owned){

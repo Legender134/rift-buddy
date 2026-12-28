@@ -21,17 +21,32 @@ const ultimateRules={
 };
 export const ULTIMATE_AUGMENT_IDS=Object.freeze(Object.keys(ultimateRules).map(Number).filter(id=>id!==2134));
 
-const effectText=a=>[a?.description,a?.tooltip?.description].filter(Boolean).join('\n').replace(/<[^>]+>|\s/g,'');
+// Hot path for card comparisons. Share only immutable strings from this
+// catalogue entry. A replacement tooltip or description invalidates the hit.
+const normalized=new WeakMap();
+const compact=value=>String(value||'').replace(/<[^>]*>|\s/g,'');
+export function hexEffectText(augment){
+ const description=augment?.description,tooltip=augment?.tooltip?.description;
+ const previous=normalized.get(augment);
+ if(previous&&previous.description===description&&previous.tooltip===tooltip)return previous;
+ const text=compact(description),detail=compact(tooltip);
+ const display=String(description||tooltip||'').replace(/<br\s*\/?>/gi,'；').replace(/<[^>]+>/g,'')
+  .replace(/@[^@]+@/g,'〔动态〕').replace(/\s+/g,' ').trim();
+ const value=Object.freeze({description,tooltip,effect:description?text:detail,detail,combined:text+detail,display});
+ if(augment&&typeof augment==='object')normalized.set(augment,value);
+ return value;
+}
 export function disablesHexUltimate(augment){
- const text=effectText(augment);
+ const text=hexEffectText(augment).combined;
  return !text||/不能使用(?:你的)?终极技能|终极技能已被封印|禁用(?:你的)?终极技能/.test(text);
 }
 
 // Only exclusive R triggers/countdowns conflict. A bonus for R, a non-R
 // refund, or a granted summoner spell must not block the whole augment.
 export function requiresHexUltimate(augment,id=augment?.id){
- const text=effectText(augment);
+ const text=hexEffectText(augment).combined;
  if(!text)return ULTIMATE_AUGMENT_IDS.includes(id);
+ if(/^强化【R】技能[!！]强化版技能获得/.test(text))return true;
  if(/获得召唤师技能|非终极技能|对于终极技能|如果是终极技能/.test(text))return false;
  return /(?:施放|使用|释放)(?:你的)?终极技能(?:后|时|会)|终极技能的伤害|刷新(?:你的)?终极技能|返还(?:你的?)?终极技能[^。]*冷却|仅作用于终极技能/.test(text)
   ||/^(?:获得\d+(?:\.\d+)?终极技能急速[。.]?)+$/.test(text);

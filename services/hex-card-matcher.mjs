@@ -1,6 +1,11 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {inflateSync} from 'node:zlib';
+import {createTitleMatcher} from './hex-title-matching.mjs';
+import {iconDetail} from './hex-icon-detail.mjs';
+export {verifyIconDetail} from './hex-icon-detail.mjs';
+export {watchBandSize,computeBandSignature,bandSignatureChanged,sameBandPixels,dimSmoothBand} from './hex-band-signature.mjs';
+export {matchAugmentByText,fuseCardRecognition} from './hex-title-matching.mjs';
 
 const FEATURE_SIZE=16;
 const MASK_X=new Int8Array(FEATURE_SIZE*FEATURE_SIZE);
@@ -156,20 +161,33 @@ export function cosineSimilarity(a,b){
  return sum;
 }
 
-export async function loadAugmentTemplates({imageDir,augments=[],includeDisabled=false}){
- const templates=[];
- const seen=new Set();
+export async function loadAugmentTemplates({imageDir,augments=[],includeDisabled=false,withDetail=false}){
+ const seen=new Set(),queue=[];
  for(const aug of augments){
   if(!aug?.id||seen.has(aug.id)||!includeDisabled&&aug.catalogEnabled===false)continue;
   seen.add(aug.id);
-  const file=path.join(imageDir,`${aug.id}.png`);
-  try{
-   const bytes=await fs.readFile(file);
-   const img=decodePng(bytes);
-   const feature=extractIconFeature(img);
-   if(feature)templates.push({id:aug.id,name:aug.name,rarity:aug.rarity||null,feature});
-  }catch{}
+  queue.push(aug);
  }
+ // Bound outstanding disk reads without making catalog order (or ties)
+ // depend on which PNG the filesystem happens to return first.
+ const output=new Array(queue.length);
+ let next=0;
+ async function load(){
+  while(next<queue.length){
+   const index=next++,aug=queue[index];
+   try{
+    const bytes=await fs.readFile(path.join(imageDir,`${aug.id}.png`));
+    const img=decodePng(bytes);
+    const feature=extractIconFeature(img);
+    if(!feature)continue;
+    const template={id:aug.id,name:aug.name,rarity:aug.rarity||null,feature};
+    if(withDetail)template.detail=iconDetail(img);
+    output[index]=template;
+   }catch{}
+  }
+ }
+ await Promise.all(Array.from({length:Math.min(queue.length,8)},load));
+ const templates=output.filter(Boolean);
  getTemplateMatrix(templates);
  return templates;
 }
@@ -513,16 +531,16 @@ function createIconProbe(image,templates,slot){
   bestId(){
    return topIndices[0]>=0?templates[topIndices[0]].id:fallbackId;
   },
-  candidates({x,y,w,h}){
+  candidates({x,y,w,h},limit=5){
    if(isRepeatedCrop(x,y,w,h)){
     extractRepeatedIconFeature(image,x,y,w,feature,columnFeature);
-    return matrixMatchesForFeature(feature,templates,index,Math.min(5,templates.length),columnFeature);
+    return matrixMatchesForFeature(feature,templates,index,Math.min(limit,templates.length),columnFeature);
    }
    prepareIconSamples(image,x,y,w,h,positions);
    extractIconFeatureInto(image,positions,feature);
    return Array.isArray(templates)
-    ? matrixMatchesForFeature(feature,templates,Number.isFinite(feature[0])?index:null,Math.min(5,templates.length))
-    : referenceMatchIconFeature(feature,templates,5);
+    ? matrixMatchesForFeature(feature,templates,Number.isFinite(feature[0])?index:null,Math.min(limit,templates.length))
+    : referenceMatchIconFeature(feature,templates,limit);
   },
  };
 }
@@ -550,9 +568,8 @@ export function defaultHexCardSlots(width,height,count=3){
 
 // Ultra-fast presence probe (~5-10ms) used by the background watcher to detect
 // whether the 3-card augment selection popup is currently visible on screen.
-export function quickDetectHexCards(image,templates,{slots=null,minScore=0.68,minHits=2}={}){
+export function quickDetectHexCards(image,templates,{slots=null,minScore=0.68,minHits=2,unit=image.height}={}){
  const resolvedSlots=slots||defaultHexCardSlots(image.width,image.height);
- const unit=image.height;
  const probe=createIconProbe(image,templates);
  let hits=0,bestOverall=0;
  const slotScores=[];
@@ -576,8 +593,7 @@ export function quickDetectHexCards(image,templates,{slots=null,minScore=0.68,mi
  return {visible,hits,bestOverall:Math.round(bestOverall*10000)/10000,slotScores};
 }
 
-export function matchSingleHexCardSlot(image,templates,slot,{searchGrid=true}={}){
- const unit=image.height;
+export function matchSingleHexCardSlot(image,templates,slot,{searchGrid=true,includeTies=false,unit=image.height,snapToPixels=false}={}){
  const probe=createIconProbe(image,templates,searchGrid?slot:null);
  const baseCx=slot.iconRect.x+slot.iconRect.width/2;
  const baseCy=slot.iconRect.y+slot.iconRect.height/2;
@@ -586,6 +602,15 @@ export function matchSingleHexCardSlot(image,templates,slot,{searchGrid=true}={}
   const {x,y,width:w,height:h}=slot.iconRect;
   const score=probe.scoreRect(x,y,w,h);
   if(score!==undefined)bestHit={x,y,w,h,score};
+  // Text centering and odd icon sizes often leave a sub-cell offset.
+  // Resolve the nearest pixels before launching a full multi-scale grid.
+  if(snapToPixels&&!(score>=.94)){
+   for(const dy of [0,-1,1,-2,2])for(const dx of [0,-1,1,-2,2]){
+    if(!dx&&!dy||x+dx<0||y+dy<0||x+dx+w>image.width||y+dy+h>image.height)continue;
+    const next=probe.scoreRect(x+dx,y+dy,w,h);
+    if(next!==undefined&&(!bestHit||next>bestHit.score))bestHit={x:x+dx,y:y+dy,w,h,score:next};
+   }
+  }
  }else{
   const seeds=[];
   // Search the nominal size on a staggered grid, then revisit the strongest
@@ -675,7 +700,14 @@ export function matchSingleHexCardSlot(image,templates,slot,{searchGrid=true}={}
    }
   }
  }
- const bestCandidates=bestHit?probe.candidates(bestHit):[];
+ let bestCandidates=bestHit?probe.candidates(bestHit):[];
+ // Some families share one silhouette across more than five augments.
+ // OCR must be able to corroborate any of them, regardless of catalog order.
+ if(includeTies&&bestCandidates.length===5&&bestCandidates[0].score-bestCandidates[4].score<=0.10){
+  const all=probe.candidates(bestHit,48);
+  const distinct=all.findIndex(c=>all[0].score-c.score>0.10);
+  bestCandidates=distinct===-1?all:all.slice(0,distinct+1);
+ }
  const bestTop=bestCandidates[0]||null;
  const margin=bestCandidates.length>=2?Math.round((bestCandidates[0].score-bestCandidates[1].score)*10000)/10000:bestTop?.score||0;
  return {
@@ -693,180 +725,14 @@ export function matchHexCardsFromImage(image,templates,{slots=null,searchGrid=tr
  return resolvedSlots.map(slot=>matchSingleHexCardSlot(image,templates,slot,{searchGrid}));
 }
 
-const normalizeName=text=>String(text||'').toLowerCase().replace(/[\s·•:：\-—_'"“”‘’()（）\[\]【】,.，。!?！？]/g,'');
-function levenshteinSimilarity(a,b){
- const aLen=a.length,bLen=b.length;
- const row=new Uint16Array(bLen+1);
- for(let j=0;j<=bLen;j++)row[j]=j;
- for(let i=1;i<=aLen;i++){
-  const ca=a.charCodeAt(i-1);
-  let diagonal=row[0];
-  row[0]=i;
-  for(let j=1;j<=bLen;j++){
-   const above=row[j];
-   const sub=diagonal+(ca!==b.charCodeAt(j-1)?1:0);
-   let best=above+1;
-   if(row[j-1]+1<best)best=row[j-1]+1;
-   if(sub<best)best=sub;
-   row[j]=best;
-   diagonal=above;
-  }
- }
- return 1-row[bLen]/Math.max(aLen,bLen);
-}
-
-function diceSimilarity(a,b){
- if(a===b)return 1;
- const aLen=a.length,bLen=b.length;
- const minLen=aLen<bLen?aLen:bLen,maxLen=aLen<bLen?bLen:aLen;
- if(minLen<2)return 0;
- const ratio=minLen/maxLen;
- if(ratio>=0.65&&(a.includes(b)||b.includes(a)))return Math.min(0.96,ratio+0.25);
- const grams=new Map();
- for(let i=0;i<aLen-1;i++){const g=(a.charCodeAt(i)<<16)|a.charCodeAt(i+1);grams.set(g,(grams.get(g)||0)+1);}
- let overlap=0;
- for(let i=0;i<bLen-1;i++){const g=(b.charCodeAt(i)<<16)|b.charCodeAt(i+1);const c=grams.get(g)||0;if(c>0){overlap++;grams.set(g,c-1);}}
- const dice=(2*overlap)/(aLen+bLen-2);
- return minLen>=3&&maxLen-minLen<=2?Math.max(dice,levenshteinSimilarity(a,b)*0.94):dice;
-}
-
-// Preserve the 48-byte public summary for legacy callers. The scanner retains
-// the returned object, so its comparisons can use every native thumbnail pixel.
-const bandPixels=new WeakMap();
-export function computeBandSignature(bgraBuffer,width,height){
- const pixels=width*height;
- const signature=new Uint8Array(Math.min(48,pixels));
- const full=width===24&&height===8?new Uint8Array(192):null;
- const luminance=offset=>Math.round(0.114*bgraBuffer[offset]+0.587*bgraBuffer[offset+1]+0.299*bgraBuffer[offset+2]);
- if(full){
-  for(let i=0;i<full.length;i++)full[i]=luminance(i*4);
-  for(let i=0;i<full.length;i+=4)signature[i/4]=Math.round((full[i]+full[i+1]+full[i+2]+full[i+3])/4);
-  bandPixels.set(signature,full);
- }else for(let i=0;i<signature.length;i++)signature[i]=luminance(Math.floor((i+0.5)*pixels/signature.length)*4);
- return signature;
-}
-
-export function bandSignatureChanged(prev,next,threshold=2.5){
- if(!prev||!next||prev.length!==next.length)return true;
- const a=bandPixels.get(prev),b=bandPixels.get(next);
- if(a&&b){
-  const deltas=[0,0,0];
-  for(let i=0;i<192;i++)deltas[(i%24)>>3]+=Math.abs(a[i]-b[i]);
-  return deltas.some(delta=>delta>threshold*64);
- }
- let diff=0;
- for(let i=0;i<next.length;i++)diff+=Math.abs(prev[i]-next[i]);
- return diff>threshold*next.length;
-}
-
-export function matchAugmentByText(text,augments,topK=3){
- const clean=normalizeName(text);
- const cleanLen=clean.length;
- if(cleanLen<2)return [];
- const scored=[],exact=[];
- for(const aug of augments||[]){
-  if(!aug?.name)continue;
-  const target=normalizeName(aug.name);
-  const targetLen=target.length;
-  if(targetLen<2)continue;
-  if(clean===target){exact.push({id:aug.id,name:aug.name,score:1});continue;}
-  const minLen=cleanLen<targetLen?cleanLen:targetLen;
-  const maxLen=cleanLen<targetLen?targetLen:cleanLen;
-  if(maxLen>=7*minLen-6)continue;
-  const score=diceSimilarity(clean,target);
-  if(score>0.25)scored.push({id:aug.id,name:aug.name,score:Math.round(score*10000)/10000});
- }
- scored.sort((a,b)=>b.score-a.score);
- return exact.concat(scored).slice(0,topK);
-}
-
-export function fuseCardRecognition(iconResult,ocrText,augments,{preferIds=null}={}){
- const iconCandidates=iconResult?.candidates||[];
- const iconBest=iconResult?.best||iconCandidates[0]||null;
- const iconScore=iconBest?.score??-1;
- const tiedIcon=iconBest?(iconCandidates.length?iconCandidates:[iconBest]).filter(c=>iconBest.score-c.score<=0.005):[];
- const distinctSecond=iconCandidates.find(c=>iconBest&&iconBest.score-c.score>0.005);
- const distinctMargin=iconBest?(distinctSecond?iconBest.score-distinctSecond.score:iconBest.score):0;
- const ocrCandidates=matchAugmentByText(ocrText,augments,4);
- const ocrBest=ocrCandidates[0]||null;
- const ocrScore=ocrBest?.score??0;
-
- let id=null,confidence='low',method='none';
- const normalized=normalizeName(ocrText);
- const exact=ocrScore===1&&normalizeName(ocrBest.name)===normalized&&normalizeName(ocrCandidates[1]?.name)!==normalized;
- const tiedOcrHit=ocrCandidates.find(o=>o.score>=0.45&&ocrScore-o.score<=0.03&&tiedIcon.some(t=>t.id===o.id));
- const conflict=ocrScore>=0.82&&iconScore>=0.8&&!tiedIcon.some(t=>t.id===ocrBest.id);
- if(conflict){
-  method='conflict';
- }else if(exact&&!tiedIcon.some(t=>t.id===ocrBest.id)){
-  id=ocrBest.id;confidence='high';method='ocr';
- }else if(tiedOcrHit&&iconScore>=0.48){
-  id=tiedOcrHit.id;confidence='high';method='icon+ocr';
- }else if(ocrScore>=0.82&&(!iconBest||iconScore<0.8||tiedIcon.length>1)){
-  id=ocrBest.id;confidence='high';method='ocr';
- }else if((iconScore>=0.85&&distinctMargin>=0.01||iconScore>=0.72&&distinctMargin>=0.02)&&(ocrScore<0.64||iconScore>=0.84&&distinctMargin>=0.03)){
-  if(tiedIcon.length===1){
-   id=iconBest.id;confidence='high';method='icon';
-  }else{
-   const preferred=preferIds?tiedIcon.find(t=>preferIds.has(t.id)):null;
-   id=(preferred||tiedIcon[0]).id;confidence=preferred?'high':'medium';method='icon';
-  }
- }else if(ocrScore>=0.64){
-  id=ocrBest.id;confidence='medium';method='ocr';
- }else if(iconScore>=0.58){
-  const preferred=preferIds?tiedIcon.find(t=>preferIds.has(t.id)):null;
-  id=(preferred||iconBest).id;confidence='medium';method='icon';
- }else if(ocrScore>=0.6){
-  id=ocrBest.id;confidence='medium';method='ocr';
- }
-
- const selectedName=id&&normalizeName(augments.find(aug=>aug.id===id)?.name);
- const selectedScore=selectedName&&normalized.length>=2
-  ?Math.round(diceSimilarity(normalized,selectedName)*10000)/10000:null;
- const mergedCandidates=[];
- const seen=new Set();
- for(const c of [...(id?[{id,name:augments.find(a=>a.id===id)?.name||'',score:iconScore}]:[]),...tiedIcon,...iconCandidates,...ocrCandidates]){
-  if(!c?.id||seen.has(c.id))continue;
-  seen.add(c.id);
-  mergedCandidates.push({id:c.id,name:c.name||augments.find(a=>a.id===c.id)?.name||`#${c.id}`,score:c.score??0});
-  if(mergedCandidates.length>=4)break;
- }
-
- return {
-  slot:iconResult?.slot??0,
-  id,confidence,method,
-  iconScore:iconBest?iconScore:null,
-  ocrText:String(ocrText||'').trim(),
-  ocrScore:selectedScore,
-  candidates:mergedCandidates,
- };
-}
-
-function matchOcrCandidateText(text,augments,{preferIds=null}={}){
- const clean=normalizeName(text);
- if(clean.length<2||clean.length>16)return null;
- const matches=matchAugmentByText(clean,augments,4);
- if(!matches.length)return null;
- // For 2-char names, require an exact normalized match so random 2-char UI labels never false-positive.
- // Longer titles tolerate progressively more OCR noise.
- const viable=matches.filter(m=>{
-  const targetLen=normalizeName(m.name).length;
-  const req=Math.min(clean.length,targetLen)<=2?0.99:targetLen===3?0.66:0.64;
-  return m.score>=req;
- });
- if(!viable.length)return null;
- const topScore=viable[0].score;
- const tied=viable.filter(m=>topScore-m.score<=0.02);
- const chosen=(preferIds&&tied.find(m=>preferIds.has(m.id)))||tied[0];
- return {id:chosen.id,name:chosen.name,score:chosen.score,candidates:viable.slice(0,4),text:String(text||'').trim()};
-}
 
 function buildOcrSlot(slotIdx,hit){
  if(!hit)return null;
+ const uncertain=hit.ambiguous||hit.requiresIcon;
  return {
   slot:slotIdx,
-  id:hit.id,
-  confidence:hit.score>=0.85?'high':'medium',
+  id:uncertain?null:hit.id,
+  confidence:uncertain?'low':hit.score>=0.85?'high':'medium',
   method:'ocr',
   iconScore:null,
   ocrText:hit.text,
@@ -879,7 +745,7 @@ function buildOcrSlot(slotIdx,hit){
 // with pixel bounding boxes. Independent of resolution, DPI, aspect ratio, or HUD scale.
 // Returns exact pixel + normalized card geometry so overlays anchor pixel-perfectly above/below
 // the real in-game cards and targeted icon rescue can fill any single OCR-missed slot.
-export function detectAugmentOffersFromOcrLines(lines,augments,{imageWidth=1920,imageHeight=1080,preferIds=null,unchangedOffer=false}={}){
+export function detectAugmentOffersFromOcrLines(lines,augments,{imageWidth=1920,imageHeight=1080,unchangedOffer=false}={}){
  const W=Math.max(1,Number(imageWidth)||1920),H=Math.max(1,Number(imageHeight)||1080);
  // Without two aligned titles there is no card geometry to reuse. A single
  // title, or no titles on the unchanged hand, cannot confirm disappearance.
@@ -901,10 +767,11 @@ export function detectAugmentOffersFromOcrLines(lines,augments,{imageWidth=1920,
  if(!validLines.length)return empty;
 
  // Build candidate title hits from single lines AND vertically-wrapped 2-line titles.
+ const matchTitle=createTitleMatcher(augments);
  const rawHits=[];
  for(let i=0;i<validLines.length;i++){
   const a=validLines[i];
-  const m=matchOcrCandidateText(a.text,augments,{preferIds});
+  const m=matchTitle(a.text);
   if(m){
    rawHits.push({...m,cx:a.x+a.width/2,cy:a.y+a.height/2,x:a.x,y:a.y,width:a.width,height:a.height,span:1});
   }
@@ -915,18 +782,40 @@ export function detectAugmentOffersFromOcrLines(lines,augments,{imageWidth=1920,
    if(dy<-a.height*0.35||dy>a.height*1.45)continue;
    const cxA=a.x+a.width/2,cxB=b.x+b.width/2;
    if(Math.abs(cxA-cxB)>H*0.14)continue;
-   const merged=matchOcrCandidateText(`${a.text}${b.text}`,augments,{preferIds});
-   if(merged&&(!m||merged.score>m.score+0.05)){
+   const merged=matchTitle(`${a.text}${b.text}`);
+   // A wrapped title may begin with another complete name ("属性叠属性！").
+   // Only favor the longer name if the continuation is aligned and close.
+   const nested=merged&&m&&merged.name.includes(m.name)&&merged.score>=.70&&
+    Math.abs(cxA-cxB)<=Math.max(a.height,b.height)*.65&&
+    Math.min(a.height,b.height)>=Math.max(a.height,b.height)*.75&&dy<=a.height*.65;
+   const continuation=merged&&m&&merged.id!==m.id&&merged.name.length>m.name.length&&
+    Math.abs(cxA-cxB)<=H*0.045&&dy<=a.height*0.95&&(merged.score>=0.8||nested);
+   if(merged&&(!m||merged.score>m.score+0.05||continuation)){
     const x=Math.min(a.x,b.x),y=Math.min(a.y,b.y);
     const right=Math.max(a.x+a.width,b.x+b.width),bottom=Math.max(a.y+a.height,b.y+b.height);
-    rawHits.push({...merged,cx:(x+right)/2,cy:(y+bottom)/2,x,y,width:right-x,height:bottom-y,span:2});
+    rawHits.push({...merged,cx:(x+right)/2,cy:(y+bottom)/2,x,y,width:right-x,height:bottom-y,span:2,continuation});
    }
   }
  }
  if(rawHits.length<2)return rawHits.length?uncertain:empty;
 
- // Deduplicate spatially overlapping hits (prefer higher score, then single-line hit).
- rawHits.sort((a,b)=>b.score-a.score||a.span-b.span);
+ // A damaged wrapped prefix can leave only its repeated suffix readable
+ // ("属属性" above "属性！"). Use its column as an anchor, but let the
+ // full title crop resolve the tier instead of accepting the shorter name.
+ for(const hit of rawHits){
+  if(hit.span!==1||hit.score!==1)continue;
+  const word=hit.text.replace(/[^\p{Script=Han}]/gu,'');
+  if(word.length<2||word.length>4)continue;
+  const above=validLines.find(l=>l.y<hit.y&&l.text.includes(word)&&
+   Math.abs(l.x+l.width/2-hit.cx)<=hit.height*.8&&Math.abs(l.height-hit.height)<=hit.height*.25&&
+   hit.y-l.y>=l.height*.85&&hit.y-l.y<=l.height*1.65);
+  if(!above||!augments.some(a=>a?.catalogEnabled!==false&&a?.name?.split(word).length>=3))continue;
+  hit.ambiguous=true;
+  hit.text='';
+  hit.cy=(above.y+hit.y+hit.height)/2;
+ }
+ // Resolve nested names before deduplicating the two lines spatially.
+ rawHits.sort((a,b)=>Number(!!b.continuation)-Number(!!a.continuation)||b.score-a.score||a.span-b.span);
  const hits=[];
  for(const h of rawHits){
   if(hits.some(k=>Math.abs(k.cx-h.cx)<H*0.09&&Math.abs(k.cy-h.cy)<H*0.055))continue;
@@ -943,10 +832,18 @@ export function detectAugmentOffersFromOcrLines(lines,augments,{imageWidth=1920,
   const present=arr.filter(Boolean);
   const ids=new Set(present.map(p=>p.id));
   if(ids.size<present.length)return; // Duplicate augment ID in same offer is not a valid card row.
-  const avgScore=present.reduce((s,p)=>s+p.score,0)/present.length;
+  // A fragment of the description can match a real name and look like
+  // an inner column of a four-card row. When layouts have similar support,
+  // prefer the titles that actually share a baseline.
+  let low=Infinity,high=-Infinity,total=0;
+  for(const p of present){low=Math.min(low,p.cy);high=Math.max(high,p.cy);total+=p.score;}
+  const avgScore=total/present.length;
   const rowCenter=(centersX[0]+centersX[centersX.length-1])/2;
   const centerPenalty=Math.abs(rowCenter-midX)/H;
-  const rank=bonus+avgScore*2-centerPenalty*0.35;
+  // With only two anchors the outer span is inconclusive. Allow normal
+  // hover motion and OCR box jitter before comparing the vertical spread.
+  const spread=present.length>=3?Math.max(0,(high-low)/H-.015):0;
+  const rank=bonus+avgScore*2-centerPenalty*0.35-3*spread;
   if(!best||rank>best.rank){
    best={rank,arr,centersX,titleY,missingSlots};
   }
@@ -1015,28 +912,27 @@ export function detectAugmentOffersFromOcrLines(lines,augments,{imageWidth=1920,
     }
    }
   }
-  if(!best&&cols.length>=2){
-   for(let i=0;i<cols.length-1;i++){
-    for(let j=i+1;j<cols.length;j++){
-     const A=cols[i],B=cols[j];
-     if(A.score<0.70||B.score<0.70||A.score+B.score<1.5)continue;
-     const dx=B.cx-A.cx,titleY=(A.cy+B.cy)/2;
-     // Left + Right (Center missing)
-     if(dx>=minStep*2&&dx<=maxStep*2){
-      const mid=(A.cx+B.cx)/2;
-      if(Math.abs(mid-midX)<=centerTol){
-       consider([A,null,B],[A.cx,mid,B.cx],titleY,[1],1.5);
-      }
-     }
-     // Left + Center (Right missing)
-     if(dx>=minStep&&dx<=maxStep&&Math.abs(B.cx-midX)<=centerTol){
-      const rCx=B.cx+dx;
-      if(rCx<=W*0.95)consider([A,B,null],[A.cx,B.cx,rCx],titleY,[2],1.4);
-     }
-     // Center + Right (Left missing)
-     if(dx>=minStep&&dx<=maxStep&&Math.abs(A.cx-midX)<=centerTol){
-      const lCx=A.cx-dx;
-      if(lCx>=W*0.05)consider([null,A,B],[lCx,A.cx,B.cx],titleY,[0],1.4);
+  if((!best||best.arr.length-best.missingSlots.length===2)&&cols.length>=2){
+   // A missing title on each side of a four-card hand used to shift both
+   // surviving offers into the wrong columns. Fit both centered layouts.
+   for(let i=0;i<cols.length-1;i++)for(let j=i+1;j<cols.length;j++){
+    const A=cols[i],B=cols[j];
+    if(A.score<0.70||B.score<0.70||A.score+B.score<1.5)continue;
+    const dx=B.cx-A.cx,titleY=(A.cy+B.cy)/2;
+    for(const count of [3,4]){
+     const four=count===4;
+     for(let a=0;a<count-1;a++)for(let b=a+1;b<count;b++){
+      const step=dx/(b-a);
+      if(step<(four?minStep4:minStep)||step>maxStep)continue;
+      const left=A.cx-a*step;
+      const centerError=Math.abs(left+(count-1)*step/2-midX);
+      if(centerError>(four?H*0.055:centerTol)||left<W*0.04||left+(count-1)*step>W*0.96)continue;
+      const arr=Array(count).fill(null);
+      arr[a]=A;arr[b]=B;
+      const centers=arr.map((_,idx)=>left+step*idx);
+      const missing=arr.flatMap((p,idx)=>p?[]:[idx]);
+      const deviation=Math.abs(step/H-(four?0.3:0.345));
+      consider(arr,centers,titleY,missing,1.5-2*centerError/H-deviation-(four?0.025:0));
      }
     }
    }

@@ -4,10 +4,24 @@ export const ITEM_FAMILIES=[
  [3078,3100,3508,6662,2510],
 ];
 const itemId=item=>Number(item?.id??item);
+const alternatives=new Map();
+for(const group of ITEM_FAMILIES)for(const id of group){
+ if(!alternatives.has(id))alternatives.set(id,new Set());
+ for(const other of group)if(id!==other)alternatives.get(id).add(other);
+}
 export function isItemMutuallyExclusive(itemA,itemB){
  const a=itemId(itemA),b=itemId(itemB);
  return a===b||!!(itemA?.tags?.includes('Boots')&&itemB?.tags?.includes('Boots'))||
-  ITEM_FAMILIES.some(group=>group.includes(a)&&group.includes(b));
+  alternatives.get(a)?.has(b)===true;
+}
+
+// Return direct exclusions only. Two families can overlap without making
+// every member of one incompatible with every member of the other.
+export function conflictingItems(item,items){
+ const id=itemId(item);
+ if(item?.tags?.includes('Boots'))return Object.values(items).filter(i=>i.id!==id&&isItemMutuallyExclusive(i,item));
+ const ids=alternatives.get(id);
+ return ids?[...ids].map(key=>items[key]).filter(Boolean):[];
 }
 export function itemConflicts(id,selected){return selected.some(other=>isItemMutuallyExclusive(id,other));}
 export function filterMutuallyExclusiveItems(items,heldItems=[]){
@@ -16,17 +30,26 @@ export function filterMutuallyExclusiveItems(items,heldItems=[]){
  return result;
 }
 
+// A role reward can lack the Boots tag (e.g. 3172). Require a direct,
+// zero-combine-cost transition from a boot, not a shared movement stat.
+export function earnedBootBase(item,items){
+ if(item?.gold?.base!==0||item.from?.length!==1)return null;
+ const parent=items?.[item.from[0]];
+ return parent?.tags?.includes('Boots')?parent:null;
+}
+export const isFootwear=(item,items)=>!!(item?.tags?.includes('Boots')||earnedBootBase(item,items));
+
 // Keep the final form for display. The shop and recipe planner need the actual purchase.
 export function resolvePurchasableItem(itemId,data,mode='rift',champion){
  const map=mode==='hex'||String(mode)==='12'?'12':mode==='rift'||String(mode)==='11'?'11':null;
  let item=data.items?.[itemId];
- const seen=new Set();
- while(map&&item?.maps?.[map]&&!seen.has(item.id)&&seen.size<10){
+ let seen;
+ while(map&&item?.maps?.[map]){
   if(item.requiredAlly||item.requiredChampion&&item.requiredChampion.toLowerCase()!==String(champion?.id??champion).toLowerCase())return null;
-  seen.add(item.id);
-  const questBoot=item.tags?.includes('Boots')&&item.gold?.base===0&&item.from?.length===1&&data.items[item.from[0]]?.tags?.includes('Boots');
-  const base=item.specialRecipe||(questBoot&&item.from[0]);
+  const base=item.specialRecipe||earnedBootBase(item,data.items)?.id;
+  if(seen&&(seen.has(item.id)||seen.size>=10))return null;
   if(!base)return item.inStore&&item.gold?.purchasable!==false&&Number(item.id)!==3865?item:null;
+  (seen??=new Set()).add(item.id);
   item=data.items[base];
  }
  return null;

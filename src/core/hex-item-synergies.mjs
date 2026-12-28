@@ -4,7 +4,7 @@ import {fingerprint} from './content-fingerprint.mjs';
 import {hexRouteItemFingerprint} from './hex-routes.mjs';
 import {hexCatalogDisabled} from './hex-catalog.mjs';
 import {isReadableHexData} from './hex-data-current.mjs';
-import {itemImpact,equipmentContext,requiresUltimate} from './augment-equipment-impact.mjs';
+import {itemImpact,equipmentContext,requiresUltimate,augmentMechanism,spentEquipmentScalings} from './augment-equipment-impact.mjs';
 import {resolveGearTarget,filterMutuallyExclusiveItems} from './mechanics.mjs';
 import {hexItemConversions} from './hex-item-conversions.mjs';
 
@@ -66,6 +66,7 @@ export function hexItemSynergies({data,hero,mode='hex',owned=[],options=[],liveO
  if(mode!=='hex'||!isReadableHexData(data)||!data.champions.some(c=>c.id===hero))return [];
  const ownedIds=new Set([...new Set(owned)].slice(0,HEX_OWNED_LIMIT)),offered=new Set(liveOfferIds.slice(0,4)),held=new Set(inventoryKnown===true&&Array.isArray(inventory)?inventory.slice(0,12).filter(i=>Number.isInteger(i?.count)&&i.count>0&&i.count<=6).map(i=>Number(i.id)):[]),ids=[...new Set([...preparedItems.map(i=>Number(i?.id??i)),...held])];
  const context=equipmentContext(data,hero,routeProfile);
+ const blocked=spentEquipmentScalings([...ownedIds].map(id=>augmentMechanism(data.augments.find(a=>a.id===id))));
  const allowed=id=>resolveGearTarget(id,data,mode,hero)&&(!ownedIds.has(1004)||!requiresUltimate(data.items[id]));
  const checkedItem=id=>{const i=data.items[id],f=review.items[id];return allowed(id)&&f&&Number(i?.id)===id&&i?.maps?.['12']&&i.inStore&&i.gold?.purchasable!==false&&f.summary===hexRouteItemFingerprint(i)&&f.tooltip===fingerprint(i.tooltip)?[{id,name:i.name,description:i.description,core:true}]:[];};
  const items=filterMutuallyExclusiveItems([...held,...ids]).flatMap(checkedItem);
@@ -75,6 +76,7 @@ export function hexItemSynergies({data,hero,mode='hex',owned=[],options=[],liveO
  const exact=rules.flatMap(rule=>{
   if(!ownedIds.has(rule.id)&&!offered.has(rule.id))return [];
   const a=data.augments.find(a=>a.id===rule.id),disabled=hexCatalogDisabled(data,a);let gear=items.filter(i=>rule.items.includes(i.id)),suggested=false;
+  if(blocked.has(augmentMechanism(a)))return [];
   // Only explicitly named single-item upgrades can reveal a purchase option.
   // Keep it local to this rule: it is neither prepared gear nor inventory.
   if(!gear.length&&rule.upgrade===true&&rule.items.length===1&&itemImpact(context,data.items[rule.items[0]],a)&&filterMutuallyExclusiveItems(rule.items,ids).length){gear=rule.items.flatMap(checkedItem);suggested=gear.length>0;}
@@ -91,7 +93,7 @@ export function hexItemSynergies({data,hero,mode='hex',owned=[],options=[],liveO
  const current=[...new Set([...ownedIds,...offered])].flatMap(id=>{
   if(handled.has(id))return [];
   const a=data.augments.find(a=>a.id===id),selected=ownedIds.has(id);
-  if(!a||hexCatalogDisabled(data,a)&&!selected)return [];
+  if(!a||hexCatalogDisabled(data,a)&&!selected||blocked.has(augmentMechanism(a)))return [];
   const gear=filterMutuallyExclusiveItems([...held,...ids].filter(allowed)).flatMap(itemId=>{
    const item=data.items[itemId],impact=itemImpact(context,item,a);
    if(!impact||impact.score<=0)return [];

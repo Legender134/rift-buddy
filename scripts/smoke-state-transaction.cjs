@@ -61,7 +61,20 @@ async function run(){
  // and manual-position input must agree with the last confirmed preparation.
  await js('window.buddy.bootstrap().then(b=>window.buddy.saveState({...b.state,preferences:{...b.state.preferences,buildSource:{region:"global",tier:"emerald_plus"}}},b.state))');
  await new Promise(resolve=>{main.webContents.once('did-finish-load',resolve);main.webContents.reload();});await until(()=>js('!!document.querySelector("[data-action=recommend]")'),'Renderer reload missing');
- const openAhri=async()=>{main.webContents.send('open-build',{id:'Ahri',role:'mid',mode:'rift'});await until(()=>js('document.querySelectorAll("[data-action=build-rune]").length>1'),'Rune choices missing');await delay(250);};
+ const openAhri=async()=>{
+  main.webContents.send('open-build',{id:'Ahri',role:'mid',mode:'rift'});
+  await until(()=>js('document.querySelectorAll("[data-action=build-rune]").length>1'),'Rune choices missing');
+  // Opening a build saves the default selection, then syncs the guide in a
+  // separate transaction. Snapshot only after both reached the same choices.
+  const active=await js('document.querySelector("[data-action=build-rune].active")?.dataset.id');
+  assert.ok(active,'The default rune must be selected');
+  await until(async()=>{
+   const {guide,preparations}=JSON.parse(await fs.readFile(path.join(root,'settings.json'),'utf8'));
+   const selected=guide?.selection,prepared=preparations.find(p=>p.id==='Ahri'&&p.role==='mid'&&p.mode==='rift');
+   return selected?.id==='Ahri'&&selected.role==='mid'&&selected.mode==='rift'&&
+    prepared?.runeId===active&&selected.runeId===active&&prepared.coreId&&selected.coreId===prepared.coreId;
+  },'Initial Ahri preparation and guide did not finish syncing');
+ };
  await openAhri();
  for(const action of ['build-rune','build-core']){
   const selector='[data-action="'+action+'"]',active=await js('[...document.querySelectorAll('+JSON.stringify(selector)+')].find(b=>b.classList.contains("active"))?.dataset');

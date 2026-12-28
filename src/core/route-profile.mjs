@@ -12,7 +12,7 @@ export function itemFeatures(item){
  const onhit=speed&&(tags.includes('OnHit')||/攻击特效/.test(text))&&!crit;
  return {ap,ad,speed,crit,health,defense,utility,lethality,onhit,burn:ap&&/灼烧/.test(text)&&!/终极技能/.test(text),bruiser:ad&&!crit&&!lethality&&(health||defense),tank:!ap&&!ad&&!crit&&!speed&&(defense||health)};
 }
-export function equipmentRoute({items=[],key,champion,data,support=false}){
+export function equipmentRoute({items=[],key,champion,data,support=false,traits}){
  const records=items.map(i=>data.items[i?.id??i]).filter(i=>i&&!i.tags?.includes('Boots')).slice(0,3);
  const features=records.map(itemFeatures),count=key=>features.filter(f=>f[key]).length;
  const ap=count('ap'),ad=count('ad'),crit=count('crit'),onhit=count('onhit'),utility=count('utility');
@@ -33,7 +33,7 @@ export function equipmentRoute({items=[],key,champion,data,support=false}){
  else if(ad>=2)archetype=vector.lethality?'lethality':crit?'crit':onhit?'onhit':'bruiser';
  const category=a=>a.startsWith('ap-')?'magic':a==='hybrid'?'unknown':['tank','enchanter'].includes(a)?a:'physical';
  const kind=category(archetype),hero=data.champions?.find(c=>c.id===champion);
- const nativeMagic=hero?profile(hero).damage==='ap':category(fallback)==='magic'||key==='enchanter';
+ const nativeMagic=hero?(traits??profile(hero)).damage==='ap':category(fallback)==='magic'||key==='enchanter';
  const spellEvidence=hero?.mechanics?.spells?.some(spell=>/魔法伤害/.test(spell.description));
  const magic=(kind==='magic'||kind==='enchanter')&&(nativeMagic||!!spellEvidence);
  const physical=kind==='physical',uncertain=kind==='unknown'||['magic','enchanter'].includes(kind)&&!magic;
@@ -41,9 +41,9 @@ export function equipmentRoute({items=[],key,champion,data,support=false}){
  return {kind,archetype,vector,magic,physical,tank:kind==='tank',enchanter:kind==='enchanter',uncertain,changed:archetype!==fallback,reason};
 }
 
-export function fitsEquipmentRoute(item,route){
+export function fitsEquipmentRoute(item,route,features){
  if(!item||!route)return false;
- const f=itemFeatures(item);
+ const f=features??itemFeatures(item);
  if(item.tags?.includes('Boots'))return !(f.speed&&['ap-burst','ap-burn','lethality','tank','enchanter'].includes(route.archetype));
  if(f.utility)return route.enchanter;
  switch(route.archetype){

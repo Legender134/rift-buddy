@@ -1,5 +1,5 @@
 import {cleanChampionUsage,championUsageWeights,familiarMass} from './champion-usage.mjs';
-import {seededFraction} from './recommendation-diversity.mjs';
+import {seededFraction,seededHeroDraw} from './recommendation-diversity.mjs';
 import {draftRoleOwnedByOther,localDraftPosition} from './draft.mjs';
 const roles=['top','jungle','mid','bottom','support'];
 
@@ -40,18 +40,105 @@ export function roleFamiliarityWeights(targets,candidates,profiles){
  const weights={};for(const profile of canonicalFamiliarity(profiles))if(targets.includes(profile.role))weights[profile.role]=championUsageWeights(candidates[profile.role],profile.usage,profile.mass);
  return weights;
 }
+
+// For anonymous, unbound room summaries only, compare the group as a whole.
+// A shared favourite can cover at most one member, and a prolific member can
+// cover at most one open slot. No proposed assignment or count is returned.
+export function roomPreferences(targets,candidates,shared,history,ownRole,confidenceFor=()=>1){
+ const open=targets.flatMap((role,i)=>role!==ownRole&&!history.has(role)?[i]:[]);
+ if(!shared.length||targets.length<2||!open.length)return null;
+ const bound=new Set([...history.values()].map(row=>row.member));
+ const available=new Set(open.flatMap(i=>candidates[targets[i]].map(c=>c.id)));
+ const members=[],hints=new Map();
+ for(const {member,mass,usage} of shared){
+  if(bound.has(member)||!mass)continue;
+  const choices=Object.entries(usage.counts).filter(([id,n])=>available.has(id)&&n>=3);
+  if(!choices.length)continue;
+  const peak=Math.max(...choices.map(([,n])=>n)),weight=mass*peak/(peak+4)/Math.log1p(peak);
+  members.push(new Map(choices.map(([id,n])=>[id,weight*Math.log1p(n)])));
+  // Keep candidates during beam expansion before the final assignment is
+  // known. The best plausible member gives an upper bound for each slot.
+  for(const index of open){
+   const role=targets[index],picks=candidates[role].filter(c=>usage.counts[c.id]>=3);
+   if(!picks.length)continue;
+   const n=Math.max(...picks.map(c=>usage.counts[c.id]));
+   const strength=mass*n/(n+4)/Math.log1p(n);
+   if(!hints.has(role))hints.set(role,new Map());
+   const lane=hints.get(role);
+   for(const c of picks){
+    const value=confidenceFor(c,role)*strength*Math.log1p(usage.counts[c.id]);
+    lane.set(c.id,Math.max(value,lane.get(c.id)||0));
+   }
+  }
+ }
+ if(!members.length)return null;
+ // At most 5 open roles (32 subsets). Descending masks prevent counting a
+ // second champion for the same member in this pass.
+ const scores=new Float64Array(1<<open.length),values=new Float64Array(open.length);
+ function coverage(heroes){
+  scores.fill(-Infinity);scores[0]=0;
+  let best=0;
+  for(const choices of members){
+   for(let i=0;i<open.length;i++)values[i]=choices.get(heroes[open[i]])||0;
+   for(let mask=scores.length-2;mask>=0;mask--)for(let i=0;i<values.length;i++){
+    const bit=1<<i;
+    if(!values[i]||mask&bit)continue;
+    const value=scores[mask]+values[i];
+    if(value>scores[mask|bit])scores[mask|bit]=value;
+    if(value>best)best=value;
+   }
+  }
+  return best/Math.min(open.length,members.length);
+ }
+ return {coverage,hints};
+}
 function race(seed,key,weight){return weight>0?-Math.log(1-seededFraction(seed,key))/weight:Infinity;}
 
 // Complete bounded samples bypass partial-beam pruning. No preference can add
 // a hero excluded by the existing lane, pool, ban, ownership or lock filters.
 export function familiarityLineups(fixed,targets,candidates,weights,seed='',limit=48){
  if(!targets.some(role=>weights[role]))return [];
- const order=[...targets].sort((a,b)=>candidates[a].filter(c=>!weights[a]||weights[a][c.id]>0).length-candidates[b].filter(c=>!weights[b]||weights[b][c.id]>0).length||a.localeCompare(b)),out=[];
+ const pools=Object.fromEntries(targets.map(role=>[role,candidates[role]
+  .filter(c=>!weights[role]||weights[role][c.id]>0)
+  .map(c=>({id:c.id,weight:weights[role]?.[c.id]??1,rank:0}))]));
+ const order=[...targets].sort((a,b)=>pools[a].length-pools[b].length||a.localeCompare(b)),out=[];
+ if(!pools[order[0]].length)return out;
+ const compare=(a,b)=>a.rank-b.rank||a.id.localeCompare(b.id);
+ const occupied=fixed.map(s=>s.champion).filter(Boolean);
  for(let draw=0;draw<limit;draw++){
-  const used=new Set(fixed.map(s=>s.champion).filter(Boolean)),chosen=new Map();let steps=0;
-  const pools=Object.fromEntries(order.map(role=>[role,candidates[role].filter(c=>!weights[role]||weights[role][c.id]>0).map(c=>({id:c.id,rank:race(seed,`familiar:${draw}:${role}:${c.id}`,weights[role]?.[c.id]??1)})).sort((a,b)=>a.rank-b.rank||a.id.localeCompare(b.id))]));
-  function fill(index){if(index===order.length)return true;const role=order[index];for(const hero of pools[role]){if(++steps>256)return false;if(used.has(hero.id))continue;used.add(hero.id);chosen.set(role,hero.id);if(fill(index+1))return true;used.delete(hero.id);chosen.delete(role);}return false;}
-  if(fill(0))out.push(fixed.map(slot=>chosen.has(slot.role)?{...slot,champion:chosen.get(slot.role)}:{...slot}));
+  const used=new Set(occupied),chosen=new Map();
+  // The first free hero in a weighted ordering is its minimum free rank.
+  // Usually every lane can take that hero. Only a collision that blocks a
+  // later lane needs the full ordered backtracking search.
+  for(const role of order){
+   const random=seededHeroDraw(seed,`familiar:${draw}:${role}`);
+   let best=null;
+   for(const hero of pools[role]){
+    hero.rank=-Math.log(1-random(hero.id))/hero.weight;
+    if((!best||compare(hero,best)<0)&&!used.has(hero.id))best=hero;
+   }
+   if(best){used.add(best.id);chosen.set(role,best.id);}
+  }
+  if(chosen.size<order.length){
+   for(const role of order)pools[role].sort(compare);
+   for(const hero of chosen.values())used.delete(hero);
+   chosen.clear();
+   let steps=0;
+   function fill(index){
+    if(index===order.length)return true;
+    const role=order[index];
+    for(const hero of pools[role]){
+     if(++steps>256)return false;
+     if(used.has(hero.id))continue;
+     used.add(hero.id);chosen.set(role,hero.id);
+     if(fill(index+1))return true;
+     used.delete(hero.id);chosen.delete(role);
+    }
+    return false;
+   }
+   if(!fill(0))continue;
+  }
+  out.push(fixed.map(slot=>chosen.has(slot.role)?{...slot,champion:chosen.get(slot.role)}:{...slot}));
  }
  return out;
 }

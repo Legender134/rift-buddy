@@ -44,7 +44,14 @@ async function run(){
    await until(()=>js('document.body.textContent.includes("锁定英雄冲突")'),'Library bypassed lock: '+kind);assert.deepEqual((await state()).draft.slots,before.draft.slots);
   }await capture('library-preserves-locked-members');
  }else if(phase==='locked'){
-  await click('[data-action=navigate][data-route=favorites]');await click('[data-action=open-favorite]');const after=await state();assert.deepEqual(after.draft.slots[2],before.draft.slots[2]);assert.equal(after.draft.slots[1].champion,'Vi');assert.match(await js('document.body.textContent'),/与锁定英雄冲突/);await capture('favorite-keeps-locked-friend');
+  await click('[data-action=navigate][data-route=favorites]');await click('[data-action=open-favorite]');
+  // The conflict notice and the asynchronous save complete independently.
+  // A bootstrap started before the commit can still return the previous draft.
+  await until(async()=>{
+   const {draft}=JSON.parse(await fs.readFile(path.join(root,'settings.json'),'utf8'));
+   return draft?.slots?.[1]?.champion==='Vi';
+  },'Favorite did not persist the unlocked jungle pick');
+  const after=await state();assert.deepEqual(after.draft.slots[2],before.draft.slots[2]);assert.equal(after.draft.slots[1].champion,'Vi');assert.match(await js('document.body.textContent'),/与锁定英雄冲突/);await capture('favorite-keeps-locked-friend');
  }else{
   if(phase!=='offline'){await click('[data-action=sync]');await revealDraftAction(js,'[data-action=recommend]');await until(()=>js('document.querySelector("[data-eligibility]").dataset.eligibility!=="manual"'),'Client not synchronized');}
   if(phase.startsWith('position')){

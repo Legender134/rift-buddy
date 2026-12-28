@@ -668,6 +668,29 @@ function wave2HexHarness(getPresentation, windowOptions, {realHudLayout = false,
     }};
 }
 
+test('late recognition scores live ownership and never mixes replacement catalogs with old text',async()=>{
+  let revision=1,data={version:'first',champions:[{id:'Ashe',name:'寒冰射手'}],augments:[]};
+  const f=wave2HexHarness(undefined,undefined,{getData:()=>data,getDataRevision:()=>revision});
+  try{
+    f.scanner.setContext({active:true,foreground:true,hero:'Ashe',gameId:'321'});
+    f.setOwned([61]);
+    f.setRecognition(async()=>{f.setOwned([62]);revision++;return [];});
+    const live=await f.scanner.scan({show:false});
+    assert.deepEqual([...live.owned],[62]);
+    const file=await f.scanner.scan({show:false,imagePath:'selected-screenshot.png',owned:[63]});
+    assert.deepEqual([...file.owned],[63],'an imported image keeps its requested comparison');
+    f.setRecognition(async()=>{
+      data={...data,version:'second',augments:[{id:57,name:'different card'}]};
+      revision++;
+      return [];
+    });
+    assert.equal(await f.scanner.scan({show:false}),null);
+    assert.equal(f.results.length,2,'a stale hand was published');
+    f.setRecognition(async()=>[]);
+    assert.ok((await f.scanner.scan({show:false}))?.verdict);
+  }finally{f.scanner.destroy();}
+});
+
 test('Hex capture drops expired foreground permission before capture, after capture and during OCR',async ()=>{
   let fresh=true,ocr=0;
   const f=wave2HexHarness(undefined,undefined,{getCaptureBounds:()=>fresh?{x:0,y:0,width:1280,height:720}:null});

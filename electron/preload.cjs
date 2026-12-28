@@ -1,12 +1,16 @@
 const {contextBridge,ipcRenderer}=require('electron');
+
+// Only a fixed game snapshot format may cross the isolated bridge.
+const readGameData=(channel,format)=>format==='game-json'?ipcRenderer.invoke(channel,'game-json'):ipcRenderer.invoke(channel);
+
 contextBridge.exposeInMainWorld('buddy',Object.freeze({
- bootstrap:()=>ipcRenderer.invoke('bootstrap'),
+ bootstrap:format=>readGameData('bootstrap',format),
  hexRound:value=>ipcRenderer.invoke('hex-round',value),
  onHexRound:handler=>{const listener=(_,value)=>handler(value);ipcRenderer.on('hex-round',listener);return()=>ipcRenderer.removeListener('hex-round',listener);},
  scanHexCards:value=>ipcRenderer.invoke('hex-scan',value),
  scanHexFile:value=>ipcRenderer.invoke('hex-scan-file',value),
  onHexScanResult:handler=>{const listener=(_,value)=>handler(value);ipcRenderer.on('hex-scan-result',listener);return()=>ipcRenderer.removeListener('hex-scan-result',listener);},
- dataSnapshot:()=>ipcRenderer.invoke('data-snapshot'),
+ dataSnapshot:format=>readGameData('data-snapshot',format),
  windowInfo:()=>ipcRenderer.invoke('window-info'),
  gameDisplay:action=>ipcRenderer.invoke('game-display',action),
  presentation:change=>ipcRenderer.invoke('presentation',change),

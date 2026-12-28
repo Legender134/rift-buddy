@@ -41,7 +41,7 @@ const {createGameDisplayCoordinator}=require('./kernel/game-display-coordinator.
 const {createOpenLinkHandler}=require('./kernel/open-link-policy.cjs');
 const {buildAppUpdateBase,createAppUpdaterCoordinator}=require('./kernel/app-updater-coordinator.cjs');
 const {createRoomCoordinator}=require('./kernel/room-coordinator.cjs');
-const {projectRendererData}=require('./kernel/data-projection.cjs');
+const {projectRendererData,rendererSnapshot}=require('./kernel/data-projection.cjs');
 const preparationLedger=createPreparationLedger();
 const sharedDataFields=new Map();
 function appWindows(){return [win,companion?.getWindow()].filter(w=>w&&!w.isDestroyed());}
@@ -876,11 +876,14 @@ async function boot(){
  observeRoomMemberBindings=roomCoordinator.observeMemberBindings;
  const {queueRoomAuto,closeAutoRoomIfRevoked,clearRoomBallot,trackRoomSwitchOff}=roomCoordinator;
  guard('presentation',setPresentation);
- guard('bootstrap',async({surface})=>{
+ const readGameData=()=>({data,revision:dataRevision});
+ guard('bootstrap',async(...args)=>{
+  const {surface}=args.pop();
+  const {revision,...gameSnapshot}=await rendererSnapshot(readGameData,args[0]);
   const appUpdateStatus=appUpdate.getStatus();
-  return {data:projectRendererData(data),state,stateRevision,dataRevision,preparationSnapshot:preparationLedger.snapshot(),hexRound:hexRounds.snapshot(),surface,client:forRenderer(latestClient),championUsage:usageCollector.snapshot(),windowLayout:companion.layout(surface),desktop:true,version:app.getVersion(),dataPath:storeRoot,hotkeyAvailable,guideHotkeyAvailable,appUpdate:appUpdateStatus,appUpdateDownloadDirectory:path.resolve(appUpdateBase.tempDir)};
+  return {...gameSnapshot,state,stateRevision,dataRevision:revision,preparationSnapshot:preparationLedger.snapshot(),hexRound:hexRounds.snapshot(),surface,client:forRenderer(latestClient),championUsage:usageCollector.snapshot(),windowLayout:companion.layout(surface),desktop:true,version:app.getVersion(),dataPath:storeRoot,hotkeyAvailable,guideHotkeyAvailable,appUpdate:appUpdateStatus,appUpdateDownloadDirectory:path.resolve(appUpdateBase.tempDir)};
  },true);
- guard('data-snapshot',()=>({data:projectRendererData(data),revision:dataRevision}));
+ guard('data-snapshot',format=>rendererSnapshot(readGameData,format));
  const {windowInfo}=await import('../services/window-info.mjs');
  guard('window-info',()=>windowInfo({version:app.getVersion(),dataVersion:data.version,displays:screen.getAllDisplays(),primaryDisplayId:screen.getPrimaryDisplay().id,client:forRenderer(latestClient),companion:companion.layout(),main:win&&!win.isDestroyed()?{bounds:win.getBounds(),visible:win.isVisible(),minimized:win.isMinimized()}:null,guide:guide.windowInfo(),observedAt,observedClient:observedWindows?.client,observedGame:observedWindows?.game,gameProcessPresent:observedWindows?.gameProcessPresent,gameExclusiveFullscreen:observedWindows?.gameExclusiveFullscreen}));
  guard('companion-mode',(value,{surface})=>{if(typeof value!=='boolean')throw Error('窗口模式格式不正确');const operation=companion.setMode(value);return {...companion.layout(surface),opened:value?operation.docked:undefined,reason:operation.reason};},true);

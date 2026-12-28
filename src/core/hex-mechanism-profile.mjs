@@ -1,36 +1,33 @@
-import {disablesHexUltimate,requiresHexUltimate} from './hex-mechanics.mjs';
+import {disablesHexUltimate,hexEffectText,requiresHexUltimate} from './hex-mechanics.mjs';
+import {hexSkillSignals,matchingSkillSource} from './hex-skill-signals.mjs';
+import {abilityName,applyKitConditions,applyOfferConditions} from './hex-offer-conditions.mjs';
+import {profile as heroTraits} from './rules.mjs';
 
 const clean=text=>String(text||'').replace(/<[^>]*>|\s/g,'');
-const effect=a=>clean(a?.description||a?.tooltip?.description);
-const abilityName=skill=>skill.key+'「'+skill.name+'」';
+const effect=a=>hexEffectText(a).effect;
+
 
 // Prefer the matching ability snapshot. The game bundle also carries the
 // normalized kit and detailed spell tooltips (including empowered variants).
 export function hexMechanismProfile(data,champion){
  const reference=[data.abilityReference,data.abilities].find(r=>r?.version===data.version&&r.patch===data.patch);
  const abilities=reference?.champions?.find(row=>row.id===champion.id)?.abilities;
- const source=champion.mechanicSource?.patch===data.patch&&champion.mechanicSource.version===data.version?champion.mechanicSource:null;
+ const source=matchingSkillSource(data,champion);
  const skills=['P','Q','W','E','R'].flatMap((key,i)=>{
   const row=abilities?.find(a=>a.key===key);
-  const spell=i?source?.spells?.[i-1]:source?.passive;
+  const candidate=i?source?.spells?.[i-1]:source?.passive;
+  const spell=row?.name&&row.name!==candidate?.name?null:candidate;
   if(!row&&!spell)return [];
   const cooldown=row?.metrics?.find(m=>m.label==='冷却'&&m.unit==='秒')?.values?.[0]??spell?.cooldown?.[0];
   const description=clean(row?.description||spell?.description);
-  const text=description+clean(spell?.tooltip);
-  return [{key,name:row?.name||spell?.name,cooldown,
-   damage:/造成[^。]{0,55}伤害|伤害敌人/.test(text),
-   attack:/普攻|普通攻击|攻击速度|下次攻击|下一次攻击/.test(description),
-   burn:/灼烧|持续造成|每秒造成|烈焰焚身/.test(description),
-   protect:/(?:友军|友方英雄|队友)[^。]{0,24}(?:治疗|护盾|回复生命)|(?:治疗|护盾)[^。]{0,24}(?:友军|友方英雄|队友)/.test(description),
-   control:/晕眩|眩晕|击飞|击退|定身|禁锢|束缚|魅惑|嘲讽|恐惧|压制|抓取/.test(description),
-   dash:/冲刺|冲向|跳跃|闪烁|位移|冲锋|跃向|突进|传送至/.test(text),
-  }];
+  return [{key,name:row?.name||spell?.name,cooldown,...hexSkillSignals(description,clean(spell?.tooltip))}];
  });
  const tags=champion.tags||[];
  const ap=tags.includes('Mage'),marksman=tags.includes('Marksman');
  const family=skills.some(s=>s.protect)?'protector':marksman?'attack':skills.some(s=>s.burn)?'sustained':
   ap?'caster':tags.includes('Tank')&&skills.some(s=>s.control)?'control':skills.some(s=>s.dash)?'mobile':null;
- return {skills,ap,marksman,family,tags};
+ const traits=Array.isArray(champion.tags)?heroTraits(champion):null;
+ return {skills,ap,marksman,family,tags,build:traits?.build,manaFree:traits?.manaFree,damageWeights:traits?.damageWeights};
 }
 
 // Repeated scanner reads often have identical skill triggers. Cache only
@@ -46,11 +43,18 @@ export function hexMechanismContext({profiles,catalog,hero,owned,round,inventory
  }).filter(id=>id!==hero&&profiles.has(id)))].map(id=>profiles.get(id));
  const items=[...new Set((inventory||[]).map(i=>i.id))].map(id=>data.items?.[id]).filter(Boolean);
  const stage=[1,2,3,4].includes(round)?round:null;
- const context={...profile,skills,owned,catalog,disabled,items,round:stage,allies:team(allies),enemies:team(enemies)};
+ const context={...profile,skills,owned,catalog,disabled,items,shop:data.items,round:stage,allies:team(allies),enemies:team(enemies)};
  if(!items.length&&!context.allies.length&&!context.enemies.length){
-  if(!triggerCache.has(profiles))triggerCache.set(profiles,new Map());
-  context.cache=triggerCache.get(profiles);
-  context.key=hero+':'+stage+':'+owned.join(',')+':';
+  let hands=triggerCache.get(profiles);
+  if(!hands)triggerCache.set(profiles,hands=new Map());
+  const key=hero+':'+stage+':'+owned.join(',');
+  const triggers=hands.get(key)||new Map();
+  // Evict one old hand instead of clearing the whole index in the middle
+  // of a 200+ card overview. Live context is never stored in this cache.
+  hands.delete(key);
+  if(hands.size>=12)hands.delete(hands.keys().next().value);
+  hands.set(key,triggers);
+  context.cache=triggers;
  }
  return context;
 }
@@ -70,6 +74,14 @@ const pairs=[
  [1047,/暴击几率/,1077,/暴击.*治疗/,'提高暴击频率，增加吸血机会'],
  [1047,/暴击几率/,1080,/暴击几率.*会心防御/,'暴击率可用于会心防御，注意防御几率上限'],
  [1047,/暴击几率/,1328,/普攻.*暴击.*攻击速度/,'普攻更容易暴击，能更快叠加攻速'],
+ [3265,/额外护甲提升/,3049,/下一次普通攻击.*额外护甲/,'额外护甲也用于施法后普攻的范围伤害'],
+ [3265,/额外护甲提升/,1324,/治疗和护盾强度.*额外护甲/,'额外护甲可以提高治疗和护盾强度'],
+ [3264,/额外魔法抗性提升/,1324,/治疗和护盾强度.*魔抗/,'额外魔抗可以提高治疗和护盾强度'],
+ [1311,/法力消耗翻倍/,3051,/护盾.*花费.*法力值/,'实际消耗法力可产生护盾，留意连续施法的蓝量'],
+ [1098,/移动速度.*技能急速/,1081,/基于你的移动速度获得攻击速度/,'技能急速提供的移速还有助于提升攻击速度'],
+ [2141,/任务：拥有.*贪欲九头蛇/,2140,/贪欲九头蛇.*生命偷取/,'制作任务材料时可利用贪欲九头蛇升级，合成后的效果需另行核对'],
+ [1361,/任务：持有日炎圣盾和璀璨回响/,1319,/璀璨回响.*日炎圣盾.*献祭/,'合成前两件任务材料都能利用献祭升级'],
+ [1156,/任务：持有.*中娅沙漏/,1318,/中娅沙漏.*沃格勒特的巫师帽/,'中娅沙漏和任务奖励的凝滞状态都能利用升级'],
 ];
 
 function synergy(a,b,skills){
@@ -80,7 +92,22 @@ function synergy(a,b,skills){
  }
  for(const [first,second] of [[a,b],[b,a]]){
   const trigger=effect(first),benefit=effect(second);
+  if(/当你获得护盾时.*适应之力/.test(benefit)){
+   const shield=/脱离战斗之后获得.*护盾|降至.*生命值时.*获得.*护盾|施放你的终极技能时.*护盾/.test(trigger)||
+    /定身或缚地.*获得.*护盾/.test(trigger)&&skills.some(s=>s.control||s.ground)||
+    /每引导一秒.*护盾/.test(trigger)&&skills.some(s=>s.channel)||
+    /冲刺或闪烁后.*获得护盾/.test(trigger)&&skills.some(s=>s.dash);
+   if(shield)return '满足条件获得护盾时还有短暂的适应之力，注意冷却时间';
+  }
+  if(/(?:永久获得|获得)[\d–]+(?:（随等级）)?法术强度/.test(trigger)&&/法术强度就会获得.*护盾值/.test(benefit))
+   return '额外法强可提高护盾值，护盾耗尽后需要重置';
+  if(/获得移动速度.*技能急速/.test(trigger)&&/比目标多.*移动速度.*额外伤害/.test(benefit))
+   return '由急速获得的移速有助于拉开速度差，仍需快过目标';
+  if(/提供最大法力值/.test(trigger)&&/最大法力值.*获得提升|提升幅度基于你的最大法力值|一半的法力值/.test(benefit))
+   return '两种技能命中同一英雄获得法力值后可提高转化收益';
   if(/技能可施加攻击特效/.test(trigger)&&/灼烧攻击特效|攻击特效.*额外伤害/.test(benefit))return '技能命中可施加攻击特效，需遵守同目标触发间隔';
+  if(/^获得\d+技能急速/.test(trigger)&&/获得移动速度.*技能急速/.test(benefit))return '通用技能急速还可转为移动速度';
+  if(/获得\d+%暴击几率/.test(trigger)&&/暴击施加一次额外的攻击特效/.test(benefit))return '提高普攻暴击机会，更容易追加攻击特效';
   if(/施加.*灼烧/.test(trigger)&&/灼烧效果会降低/.test(benefit))return '额外灼烧命中英雄可缩短基础技能冷却';
   if(/永久获得\d+法术强度/.test(trigger)&&/法术强度的技能急速/.test(benefit))return '持续积累的法强还可转为技能急速';
   if(/治疗附近友军/.test(trigger)&&/治疗和护盾可以暴击/.test(benefit))return '额外的友军治疗和护盾可利用会心治疗';
@@ -88,7 +115,7 @@ function synergy(a,b,skills){
  return null;
 }
 
-export function hexPairInteractions(augment,{catalog,owned,skills=[],disabled}){
+export function hexPairInteractions(augment,{catalog,owned,skills=[],disabled,manaFree}){
  const synergies=[],conflicts=[];
  if(augment.id===1004&&disablesHexUltimate(augment)){
   for(const id of owned)if(requiresHexUltimate(catalog.get(id),id))
@@ -99,6 +126,7 @@ export function hexPairInteractions(augment,{catalog,owned,skills=[],disabled}){
  if(!conflicts.length)for(const id of owned){
   const other=catalog.get(id);
   if(!other||id===augment.id||disabled&&requiresHexUltimate(other))continue;
+  if(manaFree&&[augment.id,id].includes(1311))continue;
   const note=synergy(augment,other,skills);
   if(note)synergies.push('联动已选【'+other.name+'】'+note);
  }
@@ -108,24 +136,31 @@ export function hexPairInteractions(augment,{catalog,owned,skills=[],disabled}){
 export function evaluateHexMechanism(augment,context,equipmentFit){
  const {cache}=context;
  if(!cache)return inferMechanism(augment,context,equipmentFit);
- const key=context.key+augment.id;
- if(!cache.has(key)){
-  if(cache.size>=1024)cache.clear();
-  cache.set(key,inferMechanism(augment,context));
- }
- const result=cache.get(key);
- return {...result,conflicts:[...result.conflicts],synergies:[...result.synergies],cautions:[...result.cautions]};
+ if(!cache.has(augment))cache.set(augment,inferMechanism(augment,context));
+ const result=cache.get(augment);
+ return {...result,reasons:[...result.reasons],conflicts:[...result.conflicts],
+  synergies:[...result.synergies],cautions:[...result.cautions]};
 }
 
 function inferMechanism(augment,context,equipmentFit){
  const {skills,items,round,ap,marksman,allies,enemies}=context;
  const {synergies,conflicts}=hexPairInteractions(augment,context);
- const text=effect(augment),detail=clean(augment.tooltip?.description),reasons=[],cautions=[];
+ const {effect:text,detail}=hexEffectText(augment),reasons=[],cautions=[];
  const basic=skills.filter(s=>s.key!=='P'&&s.key!=='R');
- const damage=basic.find(s=>s.damage),protect=skills.find(s=>s.protect);
- const control=skills.find(s=>s.control),attack=basic.find(s=>s.attack),burn=skills.find(s=>s.burn);
+ const slot=text.match(/^强化【([QWER])】技能[!！]/)?.[1];
+ const applicable=slot?skills.filter(s=>s.key===slot):skills;
+ const damage=basic.find(s=>s.damage),protect=applicable.find(s=>s.protect);
+ const control=skills.find(s=>s.control)||(/缚地/.test(text)&&skills.find(s=>s.ground));
+ const attack=basic.find(s=>s.attack),burn=skills.find(s=>s.burn);
  const crit=/暴击/.test(text),spellCrit=/技能可以造成暴击|技能可产生暴击/.test(text);
- const protection=/治疗和护盾|治疗附近友军|治疗和护盾强度/.test(text);
+ const protection=/治疗(?:效果)?(?:和|或)护盾|治疗附近友军/.test(text);
+ // A known trigger can be present on the same card. Keep it distinct from
+ // merely owning a compatible spell or matching a class tag.
+ const suppliesCrit=/获得[^。]{0,28}%暴击几率/.test(text);
+ const attackProc=/暴击造成伤害.*治疗你自身|普攻在暴击时|暴击施加一次/.test(text);
+ const directFit=augment.descriptionStatus==='complete'&&Boolean(
+  suppliesCrit&&(attackProc&&marksman&&attack||spellCrit&&damage||/治疗和护盾可以暴击/.test(text)&&protect)||
+  /灼烧效果会降低/.test(text)&&burn&&damage);
  const growth=/永久获得|永久的|每次参与击杀|任务：|基于参与击杀|定身.*提供.*最大生命值/.test(text);
  let fit=0,contextScore=Math.min(10,synergies.length*6),playstyle='';
  function add(points,reason,when){
@@ -135,6 +170,7 @@ function inferMechanism(augment,context,equipmentFit){
   contextScore+=points;
   if(points<0)cautions.push(note);else reasons.push(note);
  }
+ applyKitConditions(augment,text,detail,context,add,cautions);
  if(spellCrit&&damage){
   add(ap?6:3,abilityName(damage)+'等伤害技能可暴击'+(ap&&/法术强度/.test(text)?'，法强还提供暴击率，无需转物理出装':''),'以技能爆发为主时');
  }else if(crit&&marksman&&attack&&!/适用技能|治疗和护盾/.test(text)){
@@ -150,10 +186,11 @@ function inferMechanism(augment,context,equipmentFit){
   const boost=detail.match(/友军.*变强([\d.]+%)/)?.[1];
   add(5,abilityName(protect)+'可保护友军'+(boost?'，对友军的治疗和护盾增强'+boost:''),'优先保住队友时');
  }else if(/治疗和护盾.*友军.*变强/.test(text))cautions.push('需要能作用于友军的治疗或护盾，单靠自身回复无法触发');
- if(/定身|缚地/.test(text)&&control){
-  add(4,abilityName(control)+'提供控制，命中敌方英雄并满足定身条件时触发','需要先手控制和承伤时');
+ if(/定身|缚地/.test(text)){
+  if(control)add(4,abilityName(control)+(control.control?'提供控制，命中敌方英雄并满足定身条件时触发':'可缚地，命中符合条件的敌方英雄时触发'),'需要先手控制和承伤时');
+  else cautions.push('当前技能资料未确认可由自己触发所需的控制');
  }
- if(/冲刺、跳跃|闪烁或传送类技能/.test(text)){
+ if(/冲刺、跳跃|冲刺、闪烁或传送|冲刺或闪烁后/.test(text)){
   const dash=skills.find(s=>s.dash);
   if(dash)add(2,abilityName(dash)+'有位移描述，仅适用的位移技能受益，注意强化形态限制','侧重位移和拉扯时');
   else cautions.push('尚未识别到适用位移技能');
@@ -180,7 +217,32 @@ function inferMechanism(augment,context,equipmentFit){
    add(3,abilityName(skill)+' 1级基础冷却 '+skill.cooldown+' 秒，单算 '+haste[2]+' 技能急速约 '+seconds+' 秒','需要更频繁施法时');
   }
  }
+ if(slot){
+  const target=applicable[0];
+  if(target?.damage&&!protect)add(3,abilityName(target)+'有伤害效果，强化只作用于该技能','围绕该技能输出时');
+  if(!target)cautions.push('当前无法确认'+slot+'技能可以受益');
+ }
+ for(const id of context.owned){
+  const other=effect(context.catalog.get(id));
+  if(/将法术强度转化为额外攻击力/.test(text)&&/法术强度的技能急速|法术强度就会获得.*护盾/.test(other)||
+     /将法术强度转化为额外攻击力/.test(other)&&/法术强度的技能急速|法术强度就会获得.*护盾/.test(text)){
+   adjust(-4,'法强会转为额外攻击力，不能把转出的法强再计入护盾或急速收益');
+   break;
+  }
+  if(/额外生命值转化为穿甲/.test(text)&&/受益于你的最大生命值|额外生命值法术强度/.test(other)||
+     /额外生命值转化为穿甲/.test(other)&&/受益于你的最大生命值|额外生命值法术强度/.test(text)){
+   adjust(-4,'额外生命值会转为穿甲，核对转化后的生命值再判断收益');
+   break;
+  }
+  if(/装备的法力值转化为法术强度/.test(text)&&/最大法力值|一半的法力值/.test(other)||
+     /装备的法力值转化为法术强度/.test(other)&&/最大法力值|一半的法力值/.test(text)){
+   adjust(-4,'装备法力值会转为法强，不要把同一份法力值重复计入最大法力收益');
+   break;
+  }
+ }
  if(requiresHexUltimate(augment))cautions.push('主要收益依赖终极技能');
+ if(/终极技能的伤害/.test(text)&&!skills.some(s=>s.key==='R'&&s.damage))
+  cautions.push('尚未确认大招能直接造成伤害，仅施放技能不足以触发');
  if(augment.id===1004&&disablesHexUltimate(augment)){
   cautions.push('会禁用终极技能，需改用基础技能循环');
   if(skills.some(s=>s.key==='R'&&s.control))adjust(-4,'会失去大招控制');
@@ -195,6 +257,8 @@ function inferMechanism(augment,context,equipmentFit){
  // A confirmed interaction already counted by the equipment engine
  // supersedes generic inventory signals for the same card.
  const generic=!equipmentFit?.synergy&&!equipmentFit?.transitionCost;
+ const condition=applyOfferConditions(augment,text,context,generic,adjust,cautions);
+ playstyle=condition||playstyle;
  const infinity=generic&&items.find(i=>i.id===3031||i.name==='无尽之刃');
  if(crit&&infinity&&!/治疗和护盾/.test(text))adjust(4,'已购无尽之刃，可共用暴击属性');
  const sheen=items.find(i=>/咒刃/.test(i.description)||i.id===3078);
@@ -218,5 +282,5 @@ function inferMechanism(augment,context,equipmentFit){
  if(protection&&protect&&allies.some(p=>p.marksman))adjust(2,'友方有射手，可优先保护持续输出');
  if(control&&/定身|缚地/.test(text)&&allies.length>=3&&!allies.some(p=>p.skills.some(s=>s.control)))adjust(2,'已知队友控制较少，可补充先手');
  if(/适用技能/.test(text))cautions.push('适用技能以局内标记为准');
- return {fit,contextScore,playstyle,reasons,cautions,synergies,conflicts};
+ return {fit,directFit,contextScore,playstyle,reasons,cautions,synergies,conflicts};
 }

@@ -1,6 +1,6 @@
 // One idle worker per renderer. Active cancellation must terminate the worker:
 // a queued cancel message cannot interrupt synchronous recommendation search.
-import {RECOMMENDATION_FACTORY_FIELDS,splitRecommendationInput,recommendationConditionsKey} from './core/recommendation-input.mjs';
+import {RECOMMENDATION_FACTORY_FIELDS,recommendationFactoryPayload,splitRecommendationInput,recommendationConditionsKey} from './core/recommendation-input.mjs';
 export function createRecommendationRunner(createWorker,{setTimer=setTimeout,clearTimer=clearTimeout}={}){
  let worker=null,pending=null,unaccepted=null,search=null,requestId=0,factoryIdentity=null,factoryReferences=null,factoryRevision=null,factoryToken=0,conditionIdentity=null,idleTimer=null;
  const cancelled=()=>Object.assign(Error('条件已变化'),{cancelled:true});
@@ -12,6 +12,16 @@ export function createRecommendationRunner(createWorker,{setTimer=setTimeout,cle
   idleTimer=timer;
  }
  function dispose(){const task=pending;pending=null;release();task?.reject(cancelled());}
+ // Load modules during the renderer's existing debounce. No draft, account
+ // summary or catalogue is sent until the actual guarded request starts.
+ function prepareWorker(){
+  if(worker)return;
+  try{
+   const current=worker=createWorker();
+   current.onerror=current.onmessageerror=()=>{if(worker===current&&!pending)release();};
+   startIdle(current,requestId);
+  }catch{release();}
+ }
  function invalidate(){
   if(pending||unaccepted){dispose();return;}
   search=null;conditionIdentity=null;
@@ -26,10 +36,18 @@ export function createRecommendationRunner(createWorker,{setTimer=setTimeout,cle
  }
  function run(input,{manualAcceptance=false,sliceOnly=false,snapshotRevision=null}={}){
   if(pending||unaccepted)dispose();clearIdle();
+  const managed=Number.isSafeInteger(snapshotRevision)&&snapshotRevision>=0;
+  const replacing=!!input?.replace;
   let resolve,reject;const promise=new Promise((done,fail)=>{resolve=done;reject=fail;});
   const task={requestId:++requestId,promise,resolve,reject,search:null,accept:()=>{
    if(unaccepted!==task)return false;
-   if(!task.search){release();return true;}
+   if(!task.search){
+    // A replacement invalidated the entire search in the worker. Keep only
+    // the isolated data snapshot, under the same idle timeout as normal pages.
+    if(managed&&replacing){unaccepted=null;search=null;conditionIdentity=null;}
+    else release();
+    return true;
+   }
    try{
     const current=worker,accepted={handle:task.search.handle,step:task.search.step};
     current.postMessage({commit:accepted});search=accepted;unaccepted=null;
@@ -38,14 +56,13 @@ export function createRecommendationRunner(createWorker,{setTimer=setTimeout,cle
    }catch{release();return false;}
   },cancel:()=>{if(pending===task||unaccepted===task)dispose();}};pending=task;
   try{
-   const managed=Number.isSafeInteger(snapshotRevision)&&snapshotRevision>=0;
    const {factory,conditions}=splitRecommendationInput(input);
    // The renderer advances its revision when it replaces a factory snapshot.
    // Unmanaged requests still compare content, including in-place edits.
    const sameCapturedFactory=managed&&snapshotRevision===factoryRevision&&factoryReferences&&RECOMMENDATION_FACTORY_FIELDS.every(field=>factory[field]===factoryReferences[field]);
    const identity=managed?(sameCapturedFactory?factoryIdentity:Symbol()):JSON.stringify(factory);
-   const nextCondition=sliceOnly&&search?conditionIdentity:recommendationConditionsKey(input);
-   const resume=!!(worker&&search&&identity===factoryIdentity&&nextCondition===conditionIdentity&&(sliceOnly||input.continueSearch));
+   const nextCondition=replacing?null:sliceOnly&&search?conditionIdentity:recommendationConditionsKey(input);
+   const resume=!!(!replacing&&worker&&search&&identity===factoryIdentity&&nextCondition===conditionIdentity&&(sliceOnly||input.continueSearch));
    const initialize=identity!==factoryIdentity;if(initialize)factoryToken++;
    if(!worker)worker=createWorker();const current=worker;
    const fail=error=>{if(worker!==current||pending!==task)return;pending=null;release();reject(error);};
@@ -61,9 +78,9 @@ export function createRecommendationRunner(createWorker,{setTimer=setTimeout,cle
    };
    current.onerror=current.onmessageerror=()=>{if(worker!==current)return;if(pending===task)fail(Error('搭配计算未完成，请重试'));else if(!pending)release();};
    if(resume)current.postMessage({requestId:task.requestId,resume:{...search,newPage:!sliceOnly&&input.newRecommendationPage===true}});
-   else current.postMessage({requestId:task.requestId,initialize,factoryToken,...(initialize?{factory}:{}),input:{...conditions,...(input.continueSearch&&search?{searchHandle:search.handle,searchStep:search.step}:{})}});
+   else current.postMessage({requestId:task.requestId,initialize,factoryToken,...(initialize?{factory:recommendationFactoryPayload(factory)}:{}),input:{...conditions,...(!replacing&&input.continueSearch&&search?{searchHandle:search.handle,searchStep:search.step}:{})}});
   }catch(error){if(pending===task){pending=null;release();reject(error);}}
   return task;
  }
- return {run,dispose,invalidate,prepareNext};
+ return {run,dispose,invalidate,prepareWorker,prepareNext};
 }

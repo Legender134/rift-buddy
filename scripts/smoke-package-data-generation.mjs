@@ -6,7 +6,7 @@ import {once} from 'node:events';
 import {electronExecutable} from './electron-runtime.mjs';
 import {defaultState,saveState} from '../services/storage.mjs';
 import {loadServerSeed,serverBuildJobs} from '../services/server-data-collector.mjs';
-import {createGenerationRecipe,projectGenerationBundle,packGenerationBundle,generationRelease,generationBaseIdentity} from '../services/data-generation.mjs';
+import {createGenerationRecipe,createGenerationCoverage,projectGenerationBundle,packGenerationBundle,generationRelease,generationBaseIdentity} from '../services/data-generation.mjs';
 import {BUNDLED_CATALOG} from '../src/core/catalog.mjs';
 import {createSlots} from '../src/core/recommend.mjs';
 
@@ -14,8 +14,14 @@ const root=await fs.mkdtemp(path.resolve('.local/data-generation-smoke-')),seed=
 const fixtures=[];
 for(const sequence of [1,2]){
  const value=structuredClone(seed),hero=value.game.champions.find(c=>c.id==='Ahri');hero.mechanicSource.character.sha256=String(sequence).repeat(64);hero.name='阿狸·资料'+sequence;
- const recipe=createGenerationRecipe(value,serverBuildJobs(value)),packed=packGenerationBundle(projectGenerationBundle(value,recipe),recipe),publishedAt=new Date(Date.now()-60000).toISOString();
- const manifest={schema:2,version:value.game.version,patch:value.game.patch,sequence,publishedAt,checkedAt:publishedAt,files:packed.files,recipe};manifest.release=generationRelease(manifest);
+ // Match the signed feed format for partial Hex coverage. Missing entries
+ // stay missing, with the same minimum coverage checks as a real update.
+ const recipe=createGenerationRecipe(value,serverBuildJobs(value));
+ const missing=recipe.hex.filter(id=>!Object.hasOwn(value['hex-builds'].entries,id));
+ const coverage=missing.length?createGenerationCoverage(recipe,{'hex-builds':missing}):undefined;
+ const bundle=projectGenerationBundle(value,recipe,{coverage}),packed=packGenerationBundle(bundle,recipe,{coverage});
+ const publishedAt=new Date(Date.now()-60000).toISOString();
+ const manifest={schema:coverage?3:2,version:value.game.version,patch:value.game.patch,sequence,publishedAt,checkedAt:publishedAt,files:packed.files,recipe,...(coverage?{coverage}:{})};manifest.release=generationRelease(manifest);
  const payload=Buffer.from(JSON.stringify(manifest)),envelope={keyId,payload:payload.toString('base64'),signature:sign(null,payload,pair.privateKey).toString('base64')};
  fixtures.push({manifest,envelope,assets:Object.fromEntries(Object.entries(packed.assets).map(([hash,bytes])=>[hash,bytes.toString('base64')])),identity:generationBaseIdentity(value.game)});
 }

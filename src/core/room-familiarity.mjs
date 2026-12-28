@@ -11,7 +11,9 @@ export function roomFamiliarityContext({client,room,slots,scope,ownRole,summary,
  const joined=client?.connected&&room?.championUsage&&room.mode!=='idle'&&(room.transport!=='relay'||room.link==='connected');
  const roomIdentity=()=>joined?[room.transport,room.mode,room.relayUrl,room.host,room.port,room.room,room.sessionGen,room.members?.find(m=>m.self)?.memberId]:null;
  const ownershipKey=()=>JSON.stringify([!!client?.connected,client?.selectionContext,client?.session?.gameId||client?.game?.gameId,summary?.session,ownCell,client?.session?.myTeam?.filter(player=>player.cellId===ownCell).length,roomIdentity()]);
- const finish=()=>({familiarityByRole,roomFamiliarity:joined?members:[],validMembers,ownershipKey:ownershipKey(),bindingKey:JSON.stringify([
+ const importedMember=client?.connected&&summary?.cached&&summary.basis==='current-season-screenshot'?
+  'local:'+summary.session:null;
+ const finish=()=>({familiarityByRole,importedMember,roomFamiliarity:joined?members:[],validMembers,ownershipKey:ownershipKey(),bindingKey:JSON.stringify([
   ownershipKey(),ownRole,mass,playerPosition,
   slots.map(s=>[s.role,s.clientCellId,!!s.manualPosition]),
   joined?[roomIdentity(),client.party?.status,bindings]:null
@@ -34,7 +36,7 @@ export function roomFamiliarityContext({client,room,slots,scope,ownRole,summary,
   const token='room:'+room.room+':'+(peer.memberId||peer.nick);
   if(player)bindings.push([token,cell,role,hint,hidden]);
   let usage;try{usage=cleanSharedChampionUsage(peer.share?.championUsage);}catch{usage=null;}
-  const profile=usage?{member:token,mass:usage.mass,usage:usage.usage}:null;
+  const profile=usage&&Object.keys(usage.usage.counts).length?{member:token,mass:usage.mass,usage:usage.usage}:null;
   if(profile){members.push(profile);validMembers.push(token);}
   if(!player||hidden||client.party?.status!=='known'||!roles.includes(role)||reserved.has(role)||publicRole&&hint&&publicRole!==hint||familiarityByRole[role]||slots.some(slot=>slot.role===role&&Number.isInteger(slot.clientCellId)&&slot.clientCellId!==cell))continue;
   claims.push({role,profile});

@@ -168,8 +168,11 @@ test('decisions are permutation invariant and historical counts never justify a 
    const tiers=hexHeroAugmentTiers({data,hero}),byRarity=new Map();
    for(const [id,row] of tiers.byId){const list=byRarity.get(row.rarity)||[];list.push({id,...row});byRarity.set(row.rarity,list);}
    for(const rows of byRarity.values()){
-    const weak=rows.filter(r=>r.tier==='C'||r.tier==='D').map(r=>r.id);
-    const tierB=rows.find(r=>r.tier==='B')?.id;
+    // The reporting panel has a 40-game minimum independent of tier.
+    // Do not assume that the top-scoring C/B row clears that minimum.
+    const measured=rows.filter(r=>r.games>=40&&r.delta!==null);
+    const weak=measured.filter(r=>r.tier==='C'||r.tier==='D').map(r=>r.id);
+    const tierB=measured.find(r=>r.tier==='B')?.id;
     if(weak.length>=3&&tierB)return {hero,weak:weak.slice(0,3),tierB};
    }
   }

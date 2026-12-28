@@ -21,7 +21,7 @@ async function run(){
   assert.ok(Object.hasOwn(values,options.path),'Unexpected mock route '+options.path);const res=new EventEmitter();res.statusCode=200;callback(res);res.emit('data',Buffer.from(JSON.stringify(values[options.path])));res.emit('end');request.emit('close');
  }catch(error){request.emit('error',error);}});request.destroy=error=>{if(error)request.emit('error',error);};return request;};
  const execFile=(_file,_args,_options,callback)=>{if(callback)queueMicrotask(()=>callback(null,'--app-port=23456 --remoting-auth-token=isolated-hex',''));return new EventEmitter();};execFile[promisify.custom]=async()=>({stdout:'--app-port=23456 --remoting-auth-token=isolated-hex',stderr:''});cp.execFile=execFile;
- cp.spawn=file=>{assert.ok(file.endsWith('window-observer.exe'),'Unexpected process '+path.basename(file));observer=new EventEmitter();observer.stdout=new EventEmitter();observer.stdout.setEncoding=()=>{};observer.stderr=new EventEmitter();observer.stderr.setEncoding=()=>{};observer.stdin={end(){observer.exitCode=0;observer.emit('exit',0);}};observer.kill=()=>observer.stdin.end();observer.exitCode=null;return observer;};
+ cp.spawn=file=>{assert.ok(file.endsWith('window-observer.exe'),'Unexpected process '+path.basename(file));observer=publishObservation.createObserver();return observer;};
  await app.whenReady();
  const fixtureImages=new Map(),imageEntries=require(path.join(base,'services/image-cache.mjs')).imageEntries(data);let badImageRequests=0,handledImages=0;
  for(const [key,url]of imageEntries){if(fixtureImages.has(url))continue;try{fixtureImages.set(url,await fs.readFile(path.join(base,'data/images',key+'.png')));}catch{}}
@@ -81,6 +81,7 @@ async function run(){
  await until(()=>j(gear,'window.guide.bootstrap().then(p=>p.model.live?.gold===425)'),'Live data did not appear after guide recovery');
  const totals=()=>j(economy,`(()=>{const row=document.querySelector('.hex-economy-totals');if(!row)return null;const diff=row.querySelector('b'),rect=row.getBoundingClientRect();return {ally:row.querySelector('.ally').textContent,enemy:row.querySelector('.enemy').textContent,diff:diff.textContent,color:getComputedStyle(diff).color,fits:rect.bottom<=innerHeight&&rect.right<=innerWidth&&[...row.children].every(child=>child.getBoundingClientRect().right<=rect.right+.01)};})()`);
  await until(async()=>(await totals())?.diff==='+1,250','Complete public equipment did not show a team lead');
+ assert(economy.isVisible(),'The first matching live response must reveal the requested economy panel before capture');
  await capture('economy-team-lead.png',economy);
  assert.deepEqual(await totals(),{ally:'我 1,500',enemy:'敌 250',diff:'+1,250',color:'rgb(124, 230, 163)',fits:true});
  const mirroredHero=data.champions.find(row=>row.id==='LeeSin').name;
@@ -96,6 +97,12 @@ async function run(){
  },'Economy hover did not open');
  const economyTipText=()=>j(economyTip,'document.querySelector("p").textContent');
  assert.match(await economyTipText(),/300 金/);
+ // A native hide can skip the page's visibilitychange. The tooltip should
+ // close even with the pointer still and rebind to the same slot on return.
+ economy.hide();
+ await until(()=>!economyTip.isVisible(),'Hidden economy left a price floating over the game');
+ economy.showInactive();
+ await until(async()=>economyTip.isVisible()&&(await economyTipText()).includes('300 金'),'Stationary pointer did not recover on native show');
  await aimEconomy('enemy');
  await until(async()=>economyTip.isVisible()&&(await economyTipText()).includes('50 金'),'The enemy copy of the same champion did not show its own value');
  await aimEconomy('ally');

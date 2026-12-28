@@ -30,7 +30,9 @@ export function utilityNotice(row,fit=row.recommendationFit){
  const parts=[`推荐度 ${Math.round(u.score)}`];
  if(u.personal!==null)parts.push(`意愿 ${Math.round(100*u.personal)}`);
  if(u.explicit)parts.push('命中英雄池');
- if(u.familiar)parts.push('近期玩过');
+ if(u.regular)parts.push(u.history>1?`常玩命中 ${u.regular}/${u.history}`:'常玩英雄');
+ else if(u.familiar)parts.push('近期玩过');
+ if(u.similar)parts.push('相近打法备选');
  if(Number.isFinite(fit?.score)&&fit.score<60)parts.push('低契合备选',fit.gaps?.[0]||'协同有限，先确认跟进距离和退路。');
  return `<small class="candidate-source-state">${e(parts.join(' · '))}</small>`;
 }

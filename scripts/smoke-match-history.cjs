@@ -47,7 +47,7 @@ const output=options=>{assert.equal(options.hostname,'127.0.0.1');const route=op
  throw Error('Unexpected fixture route');
 };
 https.request=(options,callback)=>{assert.equal(typeof options,'object','External URL request forbidden');const req=new EventEmitter();req.write=body=>options.body=body;req.end=()=>queueMicrotask(async()=>{try{const value=await output(options),res=new EventEmitter();res.statusCode=200;callback(res);res.emit('data',Buffer.from(JSON.stringify(value)));res.emit('end');}catch(error){req.emit('error',error);}});req.destroy=error=>{if(error)req.emit('error',error);};return req;};
-cp.spawn=()=>{observer=new EventEmitter();const current=observer;current.stdout=new EventEmitter();current.stdout.setEncoding=()=>{};current.exitCode=null;current.stdin={end(){current.exitCode=0;current.emit('exit',0);}};current.kill=()=>current.stdin.end();return current;};
+cp.spawn=()=>{observer=publishObservation.createObserver();return observer;};
 const fakeClientCommand=args=>interactionSmoke&&args?.some(value=>String(value).includes('Get-CimInstance Win32_Process'))
  ?'LeagueClientUx.exe --app-port=23456 --remoting-auth-token=isolated-history-only --riotclient-app-port=23457 --riotclient-auth-token=isolated-search-only':'';
 cp.execFile=(_file,args,options,callback)=>{queueMicrotask(()=>(typeof options==='function'?options:callback)?.(null,fakeClientCommand(args),''));return new EventEmitter();};

@@ -6,7 +6,7 @@ import {EventEmitter} from 'node:events';
 import {createRequire} from 'node:module';
 
 const source=new URL('../electron/guide-window.cjs',import.meta.url),nativeRequire=createRequire(source);
-function fixture(prepareCurrent,{autoShow=true,activateSkill=()=>false}={}){
+function fixture(prepareCurrent,{autoShow=true,activateSkill=()=>false,model}={}){
  const windows=[],handlers=new Map(),polls=[],area={x:0,y:0,width:1920,height:1040};let cursor={x:0,y:0};
  let state={selection:{id:'Ashe',role:'bottom',mode:'rift'},match:{gameId:'1'},clickThrough:true,compactBounds:{x:100,y:100,width:350,height:260}};
  class Window extends EventEmitter{
@@ -20,7 +20,7 @@ function fixture(prepareCurrent,{autoShow=true,activateSkill=()=>false}={}){
  const quiet=new Proxy({},{get:()=>()=>false});
  const skill=new Proxy({activate:activateSkill},{get:(target,key)=>target[key]||quiet[key]});
  function load(file){const module={exports:{}};vm.runInNewContext(fs.readFileSync(file,'utf8'),{module,process,setTimeout,clearTimeout,setInterval:fn=>{polls.push(fn);return {unref(){}};},clearInterval(){},require:name=>name==='electron'?electron:['./window-peek.cjs','./window-resize.cjs'].includes(name)?load(new URL('../electron/'+name.slice(2),import.meta.url)):name==='./skill-window.cjs'?()=>skill:['./jungle-window.cjs','./hex-micro-windows.cjs'].includes(name)?()=>quiet:nativeRequire(name)});return module.exports;}
- const guide=load(source)({root:'D:/isolated-guide',getState:()=>state,setState:async next=>{state=next;},getModel:()=>({mode:'rift',champion:{id:'Ashe'},live:{matched:true}}),currentSelection:()=>state.selection,prepareCurrent,isQuitting:()=>true,showMain(){},diagnostic(){},getPreferences:()=>({guideAutoShow:autoShow})});
+ const guide=load(source)({root:'D:/isolated-guide',getState:()=>state,setState:async next=>{state=next;},getModel:()=>model||({mode:'rift',champion:{id:'Ashe'},live:{matched:true}}),currentSelection:()=>state.selection,prepareCurrent,isQuitting:()=>true,showMain(){},diagnostic(){},getPreferences:()=>({guideAutoShow:autoShow})});
  const call=(window,channel,...args)=>handlers.get(channel)({sender:window.webContents,senderFrame:window.webContents.mainFrame},...args);
  return {area,screen,guide,windows,call,state:()=>state,ready:()=>windows.forEach(window=>window.emit('ready-to-show')),poll:()=>polls.forEach(fn=>fn()),cursor:value=>{cursor=value;}};
 }
@@ -115,4 +115,45 @@ test('a folded guide tab follows display changes without another publish, includ
    f.guide.destroy();for(const name of ['display-added','display-removed','display-metrics-changed'])assert.equal(f.screen.listenerCount(name),0);f.screen.emit(event,{},['workArea']);
   }finally{if(!f.guide.window()?.isDestroyed())f.guide.destroy();}
  }
+});
+
+test('unchanged HUD ticks keep native input and size settings while hover and work-area changes still apply',async()=>{
+ const f=await pointerFixture();
+ try{
+  const writes=[],limits=[];
+  f.gear.setIgnoreMouseEvents=value=>{writes.push(value);f.gear.ignored=value;};
+  f.gear.setMinimumSize=(width,height)=>limits.push([width,height]);
+  for(let i=0;i<8;i++)f.guide.publish();
+  assert.deepEqual(writes,[]);assert.deepEqual(limits,[]);
+  f.call(f.gear,'guide-hover',true);f.guide.publish();
+  f.call(f.gear,'guide-hover',false);f.guide.publish();
+  assert.deepEqual(writes,[false,true]);
+  f.area.width=310;f.guide.publish();f.guide.publish();
+  assert.deepEqual(limits,[[310,166]]);
+  f.area.width=1920;f.guide.publish();
+  assert.deepEqual(limits,[[310,166],[350,166]]);
+  const boot=await f.call(f.gear,'guide-bootstrap');
+  const saved=await f.call(f.gear,'guide-control','interaction');
+  assert.equal(boot.mousePassThrough,true);
+  assert.equal(saved.mousePassThrough,false);
+  assert.equal(saved.model.champion.id,'Ashe');
+  assert.equal(f.gear.ignored,false);
+ }finally{f.guide.destroy();}
+});
+
+test('explicit guide reads return the full current model while repeated HUD messages stay compact',async()=>{
+ const model={mode:'rift',champion:{id:'Ashe'},live:{matched:true,gold:425},runes:[{id:8005}],summoners:[{id:'SummonerFlash'}],
+  hexRoutes:[],comparison:[],hexMicroRoutes:[{sourceOnly:true,patch:'16.24'}]};
+ const f=fixture(undefined,{model});
+ try{
+  f.guide.show();f.ready();const gear=f.guide.window(),read=async()=>(await f.call(gear,'guide-bootstrap')).model;
+  const messages=()=>gear.sent.filter(e=>e.channel==='guide-update'&&e.payload.model);
+  assert.deepEqual(await read(),model);
+  const first=messages();assert(first.length>0);
+  assert.equal(first.at(-1).payload.model.runes,undefined);
+  assert.equal(first.at(-1).payload.model.live.gold,undefined);
+  model.live.gold=750;f.guide.publish();
+  assert.equal(messages().length,first.length);
+  assert.equal((await read()).live.gold,750);
+ }finally{f.guide.destroy();}
 });

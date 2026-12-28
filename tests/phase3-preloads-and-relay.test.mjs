@@ -102,6 +102,17 @@ test('all nine Electron preload bridges are frozen, expose only functions and un
   }
 });
 
+test('only the opt-in game table format crosses bootstrap and snapshot IPC', async () => {
+  const {exposed, invokes} = loadPreload('electron/preload.cjs');
+  const buddy = exposed.get('buddy');
+  for (const [method, channel] of [['bootstrap', 'bootstrap'], ['dataSnapshot', 'data-snapshot']]) {
+    await buddy[method]({format: 'game-json', extra: 42});
+    assert.deepEqual(invokes.at(-1), {channel, args: []});
+    await buddy[method]('game-json');
+    assert.deepEqual(invokes.at(-1), {channel, args: ['game-json']});
+  }
+});
+
 test('main preload normalizes boolean flags and optional cancelPreselection arguments', async () => {
   const {exposed, invokes} = loadPreload('electron/preload.cjs');
   const buddy = exposed.get('buddy');

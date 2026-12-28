@@ -13,7 +13,7 @@ import {
   resolveRuleContext,
   withRuleContext,
 } from '../src/core/rules.mjs';
-import {createRendererDataState} from '../src/renderer-data-state.mjs';
+import {createRendererDataState,decodeRendererSnapshot} from '../src/renderer-data-state.mjs';
 import {selectBuildSource} from '../src/core/build-source.mjs';
 
 const require = createRequire(import.meta.url);
@@ -122,6 +122,53 @@ test('Phase 5B data-projection omits duplicate builds map when buildSources is p
   // Fallback: when buildSources is empty/absent, builds is preserved
   const legacyOnly = {patch: '16.21', builds: {'Ashe:bottom': sampleEntry}};
   assert.equal(projectRendererData(legacyOnly), legacyOnly);
+});
+
+test('game snapshots round-trip only game tables and keep legacy requests and non-JSON values intact', async () => {
+  const {rendererSnapshot} = require('../electron/kernel/data-projection.cjs');
+  const shared = {title: '海克斯\n全角＋', games: 23};
+  const data = {
+    hexBuilds: {Ashe: shared}, hexRankings: [shared], buildSources: {a: 1}, builds: {omitted: true},
+    champions: [{id: 'Ashe'}], catalog: {duos: []}, catalogInfo: {unknown: undefined},
+    clientDictionary: {champions: []}, patch: '16.24', unknown: {a: 1},
+  };
+  const read = () => ({data, revision: 7});
+  const original = await rendererSnapshot(read);
+  assert.equal(Object.hasOwn(original, 'jsonFields'), false);
+  assert.equal(Object.hasOwn(original.data, 'builds'), false);
+  assert.equal(decodeRendererSnapshot(original), original);
+  const wire = await rendererSnapshot(read, 'game-json');
+  assert.deepEqual(new Set(wire.jsonFields), new Set(['hexBuilds', 'hexRankings', 'buildSources', 'champions', 'catalog']));
+  assert.equal(typeof wire.data.hexBuilds, 'string');
+  assert.equal(wire.data.clientDictionary, data.clientDictionary);
+  assert.equal(wire.data.unknown, data.unknown);
+  assert.deepEqual(decodeRendererSnapshot(wire), original);
+  assert.equal(data.hexBuilds.Ashe, shared);
+  assert.equal(typeof wire.data.hexBuilds, 'string');
+  assert.throws(() => decodeRendererSnapshot({...wire, jsonFields: ['constructor']}), /格式/);
+  const cycle = {}; cycle.back = cycle;
+  for (const v of [NaN, Infinity, -0, undefined, 1n, new Map(), new Date(), cycle, new Array(2)]) {
+    const record = {hexBuilds: {Ashe: v}, items: {a: 1}};
+    const result = await rendererSnapshot(() => ({data: record, revision: 2}), 'game-json');
+    assert.deepEqual(result.jsonFields, ['items']);
+    assert.equal(result.data.hexBuilds, record.hexBuilds);
+  }
+});
+
+test('interrupted snapshot encoding uses one coherent new revision, including in-place updates', async () => {
+  const {rendererSnapshot} = require('../electron/kernel/data-projection.cjs');
+  for (const replace of [true, false]) {
+    const before = {hexBuilds: {A: 1}, champions: [{id: 'A'}]};
+    let current = {data: before, revision: 4}, turns = 0;
+    const result = await rendererSnapshot(() => current, 'game-json', {budgetMs: 0, turn() {
+      turns++;
+      const after = {hexBuilds: {B: 2}, champions: [{id: 'B'}]};
+      current = replace ? {data: after, revision: 4} : {data: Object.assign(before, after), revision: 5};
+    }});
+    assert.equal(turns, 1);
+    assert.deepEqual(result, current);
+    assert.deepEqual(result.data.hexBuilds, {B: 2});
+  }
 });
 
 test('Phase 5C rules.mjs exposes immutable rule context and restores active context safely on throw', () => {

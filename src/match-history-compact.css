@@ -4,6 +4,9 @@
 .history-page .sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);padding:0;border:0}
 .history-page .muted,.history-page .btn.quiet:not(.active){color:var(--rb-muted)}
 .history-page .btn.quiet:not(.active):hover:not(:disabled){color:var(--rb-ink);background:var(--rb-raised)}
+/* A closed disclosure has no animation timeline. Use the new palette as
+   soon as its controls are laid out, including on the first frame on open. */
+.history-page details:not([open]) .btn.quiet{transition:none}
 .history-heading{margin:0 0 12px;gap:12px;display:flex;align-items:center;justify-content:space-between}
 .history-heading h1{font-size:22px;line-height:1.3;font-weight:750;letter-spacing:-0.4px}
 .history-heading p{display:none}

@@ -1,3 +1,5 @@
+import {campNames,openingCamps,rotationCamps} from './jungle-camps.mjs';
+
 // Curated mechanism-based examples, not measured fastest clears or win-rate data.
 // Mechanisms and source scope: docs/jungle-planning.md. Camp orders are editorial
 // candidates, not copied route maps or a promise about camp XP / clear times.
@@ -7,10 +9,11 @@ const profile=(slug,mechanics,beforeR,afterR,early=false,options={})=>({
  ...options
 });
 const recover=(invaded,recalled,noWindow)=>({invaded,recalled,'no-window':noWindow});
-const fullRoutes={red:['红BUFF','石甲虫','锋喙鸟','三狼','蓝BUFF','魔沼蛙'],blue:['蓝BUFF','魔沼蛙','三狼','锋喙鸟','红BUFF','石甲虫']};
+const routes=shape=>Object.fromEntries(['red','blue'].map(start=>[start,campNames(openingCamps(start,shape))]));
+const fullRoutes=routes('sweep');
 // Single-target opening trades a cross-half walk for an earlier lane check.
 // The remaining camps are optional continuation, never assumed alive or cleared.
-const singleRoutes={red:['红BUFF','蓝BUFF','魔沼蛙','三狼','锋喙鸟','石甲虫'],blue:['蓝BUFF','魔沼蛙','红BUFF','锋喙鸟','石甲虫','三狼']};
+const singleRoutes=routes('duel');
 const campHalf=camp=>['红BUFF','石甲虫','锋喙鸟'].includes(camp)?'red':'blue';
 const edgeLane=(half,side)=>side==='blue'?(half==='red'?'下路':'上路'):(half==='red'?'上路':'下路');
 export const JUNGLE_PROFILES={
@@ -83,13 +86,24 @@ export const JUNGLE_PROFILES={
   recovery:recover('E减速追兵，Q命中维持移速帮助拉开，别W跳向追兵；层数掉了也不回头续。','从安全群怪重新叠移速、Q外圈清野；不能预设回城后仍有移速层数。','E空了或没有梦尘目标就撤回营地重新叠移速，R留待下一次可靠配合。')
  })
 };
+export function rotationLines(champion,half,goal){
+ const special=champion==='Ivern';
+ const line=campNames(rotationCamps(half,special,goal)).join(' → ');
+ if(special)return [line+'画圈','同半区成熟营地安全回收，惩戒可立即释放'];
+ const next=goal==='mid'?'从边路侧往中路侧接营地，再检查中路兵线与入口。':
+  goal==='edge'?'从中路侧往边路侧接营地，最后看邻线和河道入口。':
+  goal==='small'?'此参考只看两组小营地。实际可刷时再考虑额外的增益营地。':
+  half==='blue'?'检查中/邻线 → 转锋喙鸟/石甲虫':'检查中/邻线 → 转三狼/魔沼蛙';
+ const detail=JUNGLE_PROFILES[champion]?.rotation;
+ return [line+'（实际可刷时）',detail?next+' '+detail:next];
+}
+
 export function junglePlan(champion,start,side){
  const p=JUNGLE_PROFILES[champion],special=champion==='Ivern';
  const camps=[...(p?.routes||fullRoutes)[start==='blue'?'blue':'red']];
  const opening=special?[`${start==='blue'?'蓝BUFF → 魔沼蛙 → 三狼':'红BUFF → 锋喙鸟'}依次画圈；血蓝不足可缩短`,`${start==='blue'?'转红BUFF → 锋喙鸟':'转蓝BUFF → 魔沼蛙 → 三狼'}画圈；惩戒可立即释放选定营地`,'沿安全方向回收实际已成熟的营地，不盲等','回收后比较邻线配合或补给','石甲虫按实际状态与成熟情况补']:camps;
  const end=side?edgeLane(campHalf(camps.at(-1)),side):null;
- const rotationRoute=special?[`${start==='blue'?'蓝BUFF → 魔沼蛙 → 三狼':'红BUFF → 锋喙鸟 → 石甲虫'}画圈`,'同半区成熟营地安全回收；惩戒可立即释放']:start==='blue'?['三狼 → 魔沼蛙 → 蓝BUFF（实际可刷时）','检查中/邻线 → 转锋喙鸟/石甲虫']:['锋喙鸟 → 石甲虫 → 红BUFF（实际可刷时）','检查中/邻线 → 转三狼/魔沼蛙'];
- if(p?.rotation)rotationRoute[1]+=`；${p.rotation}`;
+ const rotationRoute=rotationLines(champion,start);
  return {opening,special,profile:p,routeTitle:special?'画圈与回收示例':p?.early?'三营检查 → 无机会接着刷':'六营发育示例',
   rotationRoute,
   finish:special?'回收方向按实际安全与成熟情况调整':end?`完整示例结束靠近${end}；中路机会顺路比较`:'出生方未知：暂不指定结束靠近哪条边路',

@@ -116,3 +116,58 @@ test('managed factory initialization and changes use revision and references wit
   assert.equal(full,0);
  }finally{JSON.stringify=stringify;}
 });
+
+test('a managed replacement retains only its factory, never a prior page or an unaccepted response',async t=>{
+ const f=fixture();t.after(()=>f.runner.dispose());
+ const opts={manualAcceptance:true,snapshotRevision:5},input={...f.input,champions:[],builds:{}};
+ const first=f.runner.run(input,opts),worker=f.workers[0];
+ f.reply(worker);await first.promise;assert.ok(first.accept());
+ const result={id:'chosen',scope:'party',slots:input.slots,editableTargets:['mid'],targets:['mid'],adoptionTargets:['mid','top'],
+  trio:{id:'original',name:'原分工',extra:'unused'},analysis:{members:[{c:{large:'unused'}}]}};
+ const swap={...input,continueSearch:true,replace:{result,role:'mid'}};
+ for(let i=0;i<2;i++){
+  const change=f.runner.run(swap,opts),sent=worker.sent.at(-1);
+  assert.equal(sent.initialize,false);assert.equal(sent.resume,undefined);
+  assert.deepEqual(sent.input.replace.result,{id:'chosen',scope:'party',slots:input.slots,editableTargets:['mid'],targets:['mid'],adoptionTargets:['mid','top'],creative:{name:'原分工',id:'original'}});
+  f.reply(worker);await change.promise;assert.ok(change.accept());
+  const count=worker.sent.length;
+  f.runner.prepareNext();assert.equal(worker.sent.length,count);
+  assert.equal(worker.terminated,0);assert.equal(f.timers.size,1);
+ }
+ const next=f.runner.run({...input,continueSearch:true},opts);
+ assert.equal(worker.sent.at(-1).resume,undefined);assert.equal(worker.sent.at(-1).input.searchHandle,undefined);
+ f.reply(worker);await next.promise;next.accept();
+ const stale=f.runner.run(swap,{...opts,snapshotRevision:6});
+ assert.equal(worker.sent.at(-1).initialize,true);f.reply(worker);await stale.promise;
+ f.runner.invalidate();assert.equal(stale.accept(),false);assert.equal(worker.terminated,1);
+ assert.equal(f.timers.size,0);
+ const fresh=f.runner.run(swap,opts),newWorker=f.workers.at(-1);
+ assert.equal(newWorker.sent[0].initialize,true);f.reply(newWorker);await fresh.promise;fresh.accept();
+ const [expire]=f.timers.values();expire();assert.equal(newWorker.terminated,1);
+});
+
+test('worker build payload retains exact matchup evidence and rejection flags without guide paths',async t=>{
+ const f=fixture();t.after(()=>f.runner.dispose());
+ const ref={champion:'Ahri',role:'mid',region:'global',tier:'emerald_plus',patch:'16.24',scope:'opponent',opponent:'Zed',
+  runeSamples:90,roleSamples:4200,fetchedAt:'2026-12-09T00:00:00Z',rankedStatistics:{positions:[{role:'mid',samples:4200}]},
+  matchups:[{champion:'Zed',samples:130,wins:66}]};
+ const builds={'Ahri:mid':{...structuredClone(ref),runeOptions:[{}],skillOptions:[{}],later:[{}]}};
+ const req=f.runner.run({...f.input,builds},{snapshotRevision:0}),worker=f.workers[0];
+ assert.deepEqual(worker.sent[0].factory.builds,{'Ahri:mid':ref});
+ assert.deepEqual(builds['Ahri:mid'].runeOptions,[{}]);
+ f.reply(worker);await req.promise;
+});
+
+test('loading the worker during debounce never sends a speculative draft or disturbs active work',async t=>{
+ const f=fixture();t.after(()=>f.runner.dispose());
+ f.failConstruction();f.runner.prepareWorker();assert.equal(f.workers.length,0);
+ f.allowConstruction();f.runner.prepareWorker();f.runner.prepareWorker();
+ assert.equal(f.workers.length,1);const [first]=f.workers;assert.deepEqual(first.sent,[]);
+ first.onerror();assert.equal(first.terminated,1);assert.equal(f.timers.size,0);
+ f.runner.prepareWorker();const second=f.workers[1],expire=[...f.timers.values()][0];
+ const task=f.runner.run(f.input);f.runner.prepareWorker();expire();
+ assert.equal(second.terminated,0);assert.equal(second.sent.length,1);
+ assert.equal(second.sent[0].initialize,true);f.reply(second);await task.promise;
+ f.runner.dispose();f.runner.prepareWorker();[...f.timers.values()][0]();
+ assert.equal(f.workers[2].terminated,1);
+});

@@ -106,8 +106,8 @@ export function companionPlanView(data,plan,favorites=[],{surface='companion',it
  return s.readOnly?readOnlyConfigurationMarkup(html):html;
 }
 
-export function companionView({data,client,heroAction:actionForHero,reconnectDraft=null,hexRound=null,enemyRoles=[],displayedRoster=null,slots,unassigned,enemy=[],bans=[],scope,soloRole,partyRangeMode='auto',playerPosition=null,style,tab,results,ballotKeys=[],generating,error,preparation,plan=preparation,favorites=[],configurationStatus={},applied=false,guideAutoShow=true,appVersion='',preferences={},room=null,roomContent='',rankings='',activePlan=null,pairRefresh={},recovery,adoptedShare='',draftNotice='',preparationStatus=null,taskControls='',taskPlan=null,taskComparing=false,claimingPosition=false,showAllCandidates=false,preselection=null,connectionBusy=false}){
- if(client.mode?.id==='hex'||reconnectDraft)return hexCompanionView({data,client,reconnectDraft,slots,round:hexRound,tab,plan,favorites,configurationStatus,room,roomContent,preferences,connectionBusy});
+export function companionView({data,client,hexHistory=null,heroAction:actionForHero,reconnectDraft=null,hexRound=null,enemyRoles=[],displayedRoster=null,slots,unassigned,enemy=[],bans=[],scope,soloRole,partyRangeMode='auto',playerPosition=null,style,tab,results,ballotKeys=[],generating,error,preparation,plan=preparation,favorites=[],configurationStatus={},applied=false,guideAutoShow=true,appVersion='',preferences={},room=null,roomContent='',rankings='',activePlan=null,pairRefresh={},recovery,adoptedShare='',draftNotice='',preparationStatus=null,taskControls='',taskPlan=null,taskComparing=false,claimingPosition=false,showAllCandidates=false,preselection=null,connectionBusy=false}){
+ if(client.mode?.id==='hex'||reconnectDraft)return hexCompanionView({data,client,hexHistory,reconnectDraft,slots,round:hexRound,tab,plan,favorites,configurationStatus,room,roomContent,preferences,connectionBusy});
  const ranked=rankedDraftPolicy(client).ranked,includePreselected=!ranked&&preferences.includePreselected===true;
  const hero=id=>data.champions.find(c=>c.id===id),analysis=analyzeTeam(slots,data.champions,{catalogStatus:data.catalogInfo?.status,patch:data.patch}),live=clientDraftStatus(client,slots,data.champions);
  const own=preparation?.own,b=preparation?.build;
@@ -229,7 +229,7 @@ function companionFooter(client,busy,version){
  return `<footer class="companion-footer"><div class="companion-footer-line"><span class="companion-client-state" role="status">${clientConnectionControl(client,busy)}</span>${version?`<span class="companion-data-version" title="资料 ${e(version)}">资料 ${e(version)}</span>`:''}</div></footer>`;
 }
 
-function hexCompanionView({data,client,reconnectDraft,slots,round,tab,plan,favorites,configurationStatus,room,roomContent,preferences,connectionBusy}){
+function hexCompanionView({data,client,hexHistory,reconnectDraft,slots,round,tab,plan,favorites,configurationStatus,room,roomContent,preferences,connectionBusy}){
  const hero=data.champions.find(c=>c.id===round?.hero),boundPlan=plan?.selection.mode==='hex'&&plan.selection.id===hero?.id?plan:null;
  let workbench='';
  if(tab==='plan'){
@@ -238,7 +238,7 @@ function hexCompanionView({data,client,reconnectDraft,slots,round,tab,plan,favor
   const sourceReference=hexSourceReferenceView(data,hero,boundPlan,configurationStatus.pending,canSelect);
   workbench=hexConfigurationView({data,hero,round,plan:boundPlan,sourceReference,surface:'companion',optionLimit:hexOptionLimit(round)});
  }
- const draft=tab==='recommend'?hexDraftView({data,client:reconnectDraft||client,slots,clickPrepare:!reconnectDraft&&preferences.clickPrepare!==false,readOnly:!!reconnectDraft}):'';
+ const draft=tab==='recommend'?hexDraftView({data,client:reconnectDraft||client,slots,history:hexHistory,clickPrepare:!reconnectDraft&&preferences.clickPrepare!==false,readOnly:!!reconnectDraft}):'';
  const menu=`<details class="companion-header-menu companion-navigation-more" data-companion-disclosure="navigation">
   <summary class="companion-header-icon" title="更多" aria-label="更多"><span aria-hidden="true">⋯</span></summary>
   <div class="companion-menu-panel">${button('theme-open','配色','','quiet small')}${button('window-fold','收起侧栏','','quiet small')}</div>

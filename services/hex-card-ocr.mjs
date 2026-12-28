@@ -7,11 +7,15 @@ import {promisify} from 'node:util';
 
 const execFileAsync=promisify(execFile);
 const MAX_OCR_PNG_BYTES=16*1024*1024;
+const MAX_OCR_BITMAP_BYTES=16*1024*1024;
 const MAX_OCR_STDOUT_BUFFER=256*1024;
 const inFlightBuilds=new Map();
 
 export async function buildHexOcrWorker(directory,source=path.resolve('electron/hex-ocr-worker.cs')){
- const key=`${path.resolve(directory)}::${path.resolve(source)}`;
+ // The .NET Framework compiler misreads forward slashes in source paths.
+ // Compile the same absolute file whose contents we fingerprint.
+ source=path.resolve(source);
+ const key=`${path.resolve(directory)}::${source}`;
  if(inFlightBuilds.has(key))return inFlightBuilds.get(key);
  const task=(async()=>{
   const executable=path.join(directory,'hex-ocr-worker.exe');
@@ -34,6 +38,7 @@ export async function buildHexOcrWorker(directory,source=path.resolve('electron/
    await execFileAsync(compiler,[
     '/nologo','/target:exe','/platform:x64','/optimize+',
     `/r:${path.join(refDir,'System.Runtime.dll')}`,
+    `/r:${path.join(refDir,'System.Drawing.dll')}`,
     `/r:${path.join(refDir,'System.Runtime.WindowsRuntime.dll')}`,
     `/r:${path.join(refDir,'System.Web.Extensions.dll')}`,
     `/r:${path.join(winmdDir,'Windows.Foundation.winmd')}`,
@@ -193,6 +198,7 @@ export function createPersistentOcrWorker({root=null,executable=null,preferNativ
  let proc=null,dir=null,frameSeq=0,readyPromise=null,pending=null,disposed=false;
  let generation=0,requestQueue=Promise.resolve(),finishStartup=null;
  let nativeMode=false,nativeExecutable=null,nativeDisabled=false,lastOcrStatus='idle',engineMeta={engine:null,language:''};
+ let acceptsBgra=false,hasTitleAtlas=false,hasCompactAtlas=false,hasFineAtlas=false,canWaitForAtlas=false,preparingTitles=false;
 
  function failPending(err){
   if(!pending)return;
@@ -231,6 +237,7 @@ export function createPersistentOcrWorker({root=null,executable=null,preferNativ
   if(disposed||gen!==generation)return false;
 
   engineMeta={engine:null,language:''};
+  acceptsBgra=false;hasTitleAtlas=false;hasCompactAtlas=false;hasFineAtlas=false;canWaitForAtlas=false;preparingTitles=false;
   lastOcrStatus='unavailable';
   let command,args;
   if(bin){
@@ -312,6 +319,11 @@ export function createPersistentOcrWorker({root=null,executable=null,preferNativ
        try{
         const meta=JSON.parse(line.slice(6));
         engineMeta={engine:meta.engine===true,language:String(meta.language||'')};
+        acceptsBgra=startedInNative&&meta.bgra===true;
+        hasTitleAtlas=startedInNative&&meta.titleAtlas===true;
+        hasCompactAtlas=hasTitleAtlas&&meta.compactAtlas===true;
+        hasFineAtlas=hasTitleAtlas&&meta.fineAtlas===true;
+        canWaitForAtlas=hasTitleAtlas&&meta.waitForAtlas===true;
        }catch{}
       }
       done(true);
@@ -369,46 +381,95 @@ export function createPersistentOcrWorker({root=null,executable=null,preferNativ
   return run;
  }
 
- function recognizeFrame(pngBuffer,{timeoutMs=1800}={}){
+ function sendFrame(child,header,pixels,timeoutMs){
+  return new Promise(resolve=>{
+   const req={resolve,reject:()=>resolve({status:lastOcrStatus,rows:[]}),timer:null};
+   const abort=status=>{
+    if(pending!==req)return;
+    pending=null;
+    clearTimeout(req.timer);
+    lastOcrStatus=status;
+    // A truncated binary frame cannot be followed by another request.
+    if(proc===child){
+     try{child.kill();}catch{}
+     proc=null;readyPromise=null;
+    }
+    resolve({status,rows:[]});
+   };
+   req.timer=setTimeout(()=>abort('timeout'),timeoutMs);
+   req.timer.unref?.();
+   pending=req;
+   const wrote=err=>{if(err)abort('unavailable');};
+   try{
+    child.stdin.write(header,wrote);
+    if(pixels)child.stdin.write(pixels,wrote);
+   }catch{abort('unavailable');}
+  });
+ }
+
+ function queueFrame(pngBuffer,image,{timeoutMs=1800}={}){
   const gen=generation;
+  const invalid=()=>{lastOcrStatus='decode_error';return {status:lastOcrStatus,rows:[]};};
+  const validPng=buf=>Buffer.isBuffer(buf)&&buf.length>0&&buf.length<=MAX_OCR_PNG_BYTES;
   const exec=async()=>{
    if(disposed||gen!==generation||process.platform!=='win32')return {status:'unavailable',rows:[]};
-   if(!Buffer.isBuffer(pngBuffer)||!pngBuffer.length||pngBuffer.length>MAX_OCR_PNG_BYTES){
-    lastOcrStatus='decode_error';return {status:lastOcrStatus,rows:[]};
-   }
+   if(!image&&!validPng(pngBuffer))return invalid();
    const ok=await ensureStarted();
    if(!ok||gen!==generation||!proc||proc.killed)return {status:lastOcrStatus,rows:[]};
    if(engineMeta.engine===false)return {status:'no_language_pack',rows:[]};
    const child=proc;
-   let payloadLine;
-   if(nativeMode){
-    payloadLine='B64:'+pngBuffer.toString('base64')+'\n';
-   }else{
-    if(!dir)return {status:'unavailable',rows:[]};
-    const imgFile=path.join(dir,`frame-${(frameSeq++)&1}.png`);
-    await fs.writeFile(imgFile,pngBuffer);
-    if(proc!==child||gen!==generation)return {status:'unavailable',rows:[]};
-    payloadLine=imgFile+'\n';
-   }
-   return new Promise(resolve=>{
-    const req={resolve,reject:()=>resolve({status:lastOcrStatus,rows:[]}),timer:null};
-    req.timer=setTimeout(()=>{
-     if(pending!==req)return;
-     pending=null;
-     lastOcrStatus='timeout';
-     if(proc===child){
-      try{child.kill();}catch{}
-      proc=null;readyPromise=null;
+   // Windows NativeImage pixels are premultiplied BGRA. Only use the raw
+   // transport with a matching representation and a negotiated native worker.
+   if(image&&acceptsBgra&&typeof image.toBitmap==='function'){
+    const {width,height}=image.getSize();
+    const bytes=width*height*4;
+    if(Number.isSafeInteger(width)&&Number.isSafeInteger(height)&&width>0&&height>0&&bytes<=MAX_OCR_BITMAP_BYTES){
+     let pixels;
+     try{pixels=image.toBitmap();}catch{} // Fall back to the PNG representation below.
+     if(Buffer.isBuffer(pixels)&&pixels.length===bytes){
+      const frame=await sendFrame(child,'BGRA:'+width+':'+height+'\n',pixels,timeoutMs);
+      if(frame.status!=='decode_error'||proc!==child||gen!==generation)return frame;
+      // Unsupported bitmap conversion on this machine. Preserve the established
+      // PNG decoder for this frame and the rest of this worker's lifetime.
+      acceptsBgra=false;
      }
-     resolve({status:lastOcrStatus,rows:[]});
-    },timeoutMs);
-    req.timer.unref?.();
-    pending=req;
-    try{child.stdin.write(payloadLine);}catch{
-     clearTimeout(req.timer);pending=null;
-     lastOcrStatus='unavailable';resolve({status:lastOcrStatus,rows:[]});
     }
-   });
+   }
+   if(image){
+    pngBuffer=image.toPNG();
+    if(!validPng(pngBuffer))return invalid();
+   }
+   if(nativeMode)return sendFrame(child,'B64:'+pngBuffer.toString('base64')+'\n',null,timeoutMs);
+   if(!dir)return {status:'unavailable',rows:[]};
+   const imgFile=path.join(dir,`frame-${(frameSeq++)&1}.png`);
+   await fs.writeFile(imgFile,pngBuffer);
+   if(proc!==child||gen!==generation)return {status:'unavailable',rows:[]};
+   return sendFrame(child,imgFile+'\n',null,timeoutMs);
+  };
+  const run=requestQueue.then(exec,exec);
+  requestQueue=run.catch(()=>{});
+  return run;
+ }
+
+ const recognizeFrame=(png,options)=>queueFrame(png,null,options);
+ const recognizeImage=(image,options)=>queueFrame(null,image,options);
+
+ function renderTitles(names,{compact=false,fine=false,wait=false}={}){
+  const gen=generation;
+  if(!Array.isArray(names)||!names.length||names.length>8||
+    names.some(s=>typeof s!=='string'||!s.trim()||s.length>16||/[\u0000-\u001f]/u.test(s)))return Promise.resolve(null);
+  const body=Buffer.from(JSON.stringify(names)).toString('base64')+'\n';
+  const exec=async()=>{
+   if(disposed||gen!==generation||!hasTitleAtlas||compact&&!hasCompactAtlas||fine&&!hasFineAtlas||!proc||proc.killed)return null;
+   const prior=lastOcrStatus,child=proc;
+   const prefix=fine?'FINE:':compact?'SMALL:':wait&&canWaitForAtlas?'STATIC:':'TITLES:';
+   const frame=await sendFrame(child,prefix+body,null,prefix==='STATIC:'?1650:1000);
+   if(child!==proc||gen!==generation)return null;
+   lastOcrStatus=prior;
+   preparingTitles=frame.status==='preparing_titles';
+   if(frame.status==='font_unavailable')hasTitleAtlas=false;
+   const png=frame.rows[0]?.png;
+   return typeof png==='string'&&png.length<=220*1024?Buffer.from(png,'base64'):null;
   };
   const run=requestQueue.then(exec,exec);
   requestQueue=run.catch(()=>{});
@@ -423,7 +484,7 @@ export function createPersistentOcrWorker({root=null,executable=null,preferNativ
   generation++;
   const target=proc,starting=!!finishStartup;
   finishStartup?.(false);
-  proc=null;readyPromise=null;
+  proc=null;readyPromise=null;preparingTitles=false;
   lastOcrStatus='unavailable';
   failPending(Error('OCR worker stopped'));
   if(target){
@@ -451,6 +512,9 @@ export function createPersistentOcrWorker({root=null,executable=null,preferNativ
 
  return {
   recognizeFrame,
+  recognizeImage,
+  renderTitles,
+  titlesPreparing:()=>preparingTitles,
   recognizeLines,
   warmup,
   isReady:()=>!!(proc&&!proc.killed),

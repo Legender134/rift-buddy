@@ -2,6 +2,7 @@ import {resolveEquipmentPlan} from './equipment-plan.mjs';
 import {resolvePurchasableItem,filterMutuallyExclusiveItems} from './mechanics.mjs';
 import {fitsEquipmentRoute} from './route-profile.mjs';
 import {requiresUltimate} from './augment-equipment-impact.mjs';
+import {hexQuestReward} from './hex-equipment-quests.mjs';
 const roles={top:'上路',jungle:'打野',mid:'中路',bottom:'下路',support:'辅助'};
 export const ITEM_SET_PREFIX='rift-buddy-';
 const titlePrefix='开黑搭子 · ';
@@ -18,7 +19,12 @@ export function createItemSet(champion,build,data,selection){
  const map=build.mode==='hex'?12:11,blocks=[];
  const add=(type,list,quantities=true)=>{
   const grouped=new Map();
-  for(const item of list||[]){const id=resolvePurchasableItem(item?.id,data,map,champion)?.id;if(!id)continue;const key=String(id);grouped.set(key,quantities?(grouped.get(key)||0)+1:1);}
+  for(const item of list||[]){
+   const resolved=resolvePurchasableItem(item?.id,data,map,champion);
+   if(!resolved?.id||map===12&&hexQuestReward(resolved))continue;
+   const key=String(resolved.id);
+   grouped.set(key,quantities?(grouped.get(key)||0)+1:1);
+  }
   if(grouped.size)blocks.push({type,items:[...grouped].map(([id,count])=>({id,count}))});
  };
  add('出门购买 · 当前选择',build.start);

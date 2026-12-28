@@ -3,33 +3,28 @@ import {validateSharedEquipment} from './shared-equipment.mjs';
 import {jungleGuidance,validateJungleNotes} from './jungle-guidance.mjs';
 import {explainEquipment} from './equipment-explanations.mjs';
 import {resolveEquipmentPlan} from './equipment-plan.mjs';
-import {resolveGearTarget,itemConflicts} from './mechanics.mjs';
+import {isFootwear,resolveGearTarget,itemConflicts} from './mechanics.mjs';
 import {validateSummonerIds} from './summoner-selection.mjs';
 import {validateHexWindows} from './hex-micro.mjs';
 import {publicEquipment} from './scoreboard.mjs';
 import {getBuild,SHARDS} from './builds.mjs';
 import {ROLES,profile} from './rules.mjs';
 import {purchasePlan,liveGuideStatus,purchaseAction} from './purchase.mjs';
-import {compareAugments} from './hex-compare.mjs';
-import {hexAugmentReference} from './hex-augment-reference.mjs';
-import {hexPlayerRoutes} from './hex-routes.mjs';
-import {hexItemSynergies} from './hex-item-synergies.mjs';
-import {hexPairedMicroRoutes,hexMicroFallback} from './hex-micro-routes.mjs';
-import {hexRouteCard} from './hex-route-card.mjs';
-import {hexDecision} from './hex-decisions.mjs';
-import {isCurrentHexData,isReadableHexData,HEX_DATA_PENDING} from './hex-data-current.mjs';
+import {projectHexGuide} from './guide-hex.mjs';
+import {isCurrentHexData} from './hex-data-current.mjs';
 import {comboStage,playStage,guideMismatch,GUIDE_STAGES,gamePhase} from './guide-stage.mjs';
 import {CLIENT_POSITION_ROLES} from './draft.mjs';
 import {validateCreativePlan,creativeMemberCombo} from './creative-plan.mjs';
 import {dataStatus} from './data-status.mjs';
-import {assessSituation,chooseSituationTarget,pinnedSituationItem,situationItemIssue,inventoryFulfillsItem} from './live-situation.mjs';
+import {assessSituation,chooseSituationTarget,pinnedSituationItem} from './live-situation.mjs';
+import {inventoryView} from './shop-inventory.mjs';
 import {recommendSkill,validateSavedSkillOrder} from './skill-advice.mjs';
 export {nextSkill} from './skill-advice.mjs';
 import {aggregateCombatStats,applyLivePanel,duel} from './live-estimate.mjs';
 import {ultimateReference} from './combat-models.mjs';
 import {objectiveRhythm,powerWindows} from './live-rhythm.mjs';
 import {heroCoach} from './hero-coach.mjs';
-import {validateCustomRunePage} from './rune-page.mjs';
+import {describeRunePage,validateCustomRunePage} from './rune-page.mjs';
 
 const conditions=['ad','ap','control','heal','burst'];
 const knownLevel=n=>Number.isInteger(n)&&n>=1&&n<=30;
@@ -167,7 +162,7 @@ const clean=v=>String(v??'').replace(/<br\s*\/?>/gi,'\n').replace(/<[^>]+>/g,'')
 const item=i=>({id:String(i.id),name:i.name,cost:i.gold.total,description:clean(i.description),...(i.purchaseBase?{purchaseBase:{id:String(i.purchaseBase.id),name:i.purchaseBase.name,cost:i.purchaseBase.gold.total}}:{})});
 export function createGuideModel(data,value,live=null,current=null){
  const guide=validateGuideState(value);if(!guide)return null;
- const s=guide.selection,hexReady=s.mode==='hex'&&isCurrentHexData(data),hexReadable=s.mode==='hex'&&isReadableHexData(data),champion=data.champions.find(c=>c.id===s.id);
+ const s=guide.selection,hexReady=s.mode==='hex'&&isCurrentHexData(data),champion=data.champions.find(c=>c.id===s.id);
  if(!champion)throw Error('当前资料没有这位英雄，请重新选择');
  const mismatch=guideMismatch(s,current),liveStatus=mismatch?{matched:false,kind:mismatch,reason:mismatch==='role'?'当前位置已变化，请换入当前英雄与位置':'当前选择与这份方案不同，请重新确认'}:liveGuideStatus(live,s),matched=liveStatus.matched;
  const inventoryKnown=matched&&Array.isArray(live?.inventory)&&live.inventoryKnown!==false,inventory=inventoryKnown&&Array.isArray(live?.inventory)?live.inventory:[];
@@ -176,41 +171,17 @@ export function createGuideModel(data,value,live=null,current=null){
  const preparationItem=(i,slot)=>({...item(i),...explainEquipment({data,hero:champion,profile:build.routeProfile,item:i,slot,change:build.adjustments.find(a=>a.id===i.id)})});
  const early=build.early.map(i=>preparationItem(i,'过渡组件'));
  const preparedRoute=build.items.map(i=>({...item(i),reason:build.equipmentDecisions?.find(row=>row.id===i.id)?.reason}));
- const runeNames=new Map(data.runes.flatMap(t=>t.slots.flatMap(slot=>slot.runes.map(r=>[r.id,r.name]))));
- const referenceIds=build.reference?.augmentIds||[];
- const augmentIds=s.augmentIds.length?s.augmentIds:s.mode==='hex'&&!hexReady?[]:referenceIds.slice(0,5);
- const augmentRecord=id=>{
-  if(s.mode==='hex'&&!hexReady&&!hexReadable)return null;
-  const a=hexAugmentReference(data.augments.find(a=>a.id===id),{patch:data.patch,mode:s.mode});
-  return a?{id:a.id,name:a.name,rarity:a.rarity,description:a.description,status:a.descriptionStatus||'complete',...(a.review?{review:a.review}:{})}:null;
- };
- const augments=augmentIds.map(augmentRecord).filter(Boolean);
- const ownedAugments=s.mode==='hex'?(s.ownedAugmentIds||[]).map(id=>augmentRecord(id)||{id,name:'未收录强化 #'+id,description:'当前资料未收录，请核对局内强化。',status:'missing'}):[];
- const options=s.liveOfferIds??s.compareIds??[];
- const hexChoices=hexReady?hexDecision({data,hero:s.id,options,owned:s.ownedAugmentIds,
-  routeProfile:build.routeProfile,liveInventory:inventoryKnown?inventory:null,inventoryKnown,
-  ...(matched?{round:live.round,allies:live.allies,enemies:live.enemies}:{})}):null;
- const authored=s.mode==='hex'&&(hexReady||hexReadable)?hexPlayerRoutes({data,hero:s.id,owned:s.ownedAugmentIds,options}):[];
- const synergies=hexItemSynergies({data,hero:s.id,mode:s.mode,owned:s.ownedAugmentIds,options,routeProfile:build.routeProfile,preparedItems:preparedRoute,inventory,inventoryKnown}).filter(route=>!authored.some(other=>other.augment.id===route.augment.id));
- const hexRoutes=[...authored,...synergies].sort((a,b)=>Number(b.state==='owned')-Number(a.state==='owned')||Number(b.state==='offered')-Number(a.state==='offered'));
- const paired=hexPairedMicroRoutes({data,hero:s.id,owned:s.ownedAugmentIds,options,routes:hexRoutes,limit:30});
- const remaining=paired.some(r=>r.kind==='item-synergy')&&paired.length<3?hexMicroFallback({data,hero:s.id,items:preparedRoute.filter(i=>!paired.some(r=>r.items.some(p=>String(p.id)===String(i.id)))),augments:ownedAugments.filter(a=>!paired.some(r=>r.augments.some(p=>p.id===a.id))).map(a=>({...a,owned:true}))}):[];
- const actualAugments=[...ownedAugments.map(a=>({...a,owned:true})),...options.map(augmentRecord).filter(Boolean).map(a=>({...a,offered:true}))];
- const fallback=hexReady?hexMicroFallback({data,hero:s.id,items:preparedRoute,augments:[...ownedAugments.map(a=>({...a,owned:true})),...augments]}):hexReadable?hexMicroFallback({data,hero:s.id,items:preparedRoute,augments:actualAugments,reference:build.reference,build}):[];
- const microRoutes=(paired.length?[...paired,...(hexReadable?fallback:remaining)].slice(0,30):fallback).map(route=>({
-  ...route,
-  card:hexRouteCard(route,build),
-  augments:route.augments.map(augment=>({...augment,rarity:data.augments.find(entry=>entry.id===augment.id)?.rarity}))
- }));
+ const hex=projectHexGuide({data,selection:s,hexReady,build,preparedRoute,inventory,inventoryKnown,live:matched?live:null});
  const formalRole=current?.formalRole||(['top','jungle','mid','bottom','support'].includes(matched&&live?.position)?live.position:null);
  const swiftplay=matched&&live.queueId===480;
  const bottomQuestEligible=!swiftplay&&(!formalRole||formalRole==='bottom');
  const bottomQuestReason=!bottomQuestEligible?swiftplay?'当前快速模式不提供普通峡谷下路任务额外装备位。':`本局客户端分路为${ROLES.find(r=>r.id===formalRole)?.name}，手动方案位置不会授予下路任务额外装备位。`:'先确认本局正式下路任务已完成，鞋子已移入任务位，再使用额外装备位。';
  const bottomQuestConfirmed=guide.bottomQuestConfirmed===true&&!mismatch&&bottomQuestEligible;
- const situation=assessSituation({data,champion:champion.id,build,selection:s,live:matched?{...live,inventory}:null,enabled:guide.liveAdvice});
+ const bagView=inventoryView(data,inventory);
+ const situation=assessSituation({data,bagView,champion:champion.id,build,selection:s,live:matched?{...live,inventory,inventoryKnown}:null,enabled:guide.liveAdvice});
  // Current raw/source readiness does not renew the old situation rules.
  if(s.mode==='hex'&&!hexReady){situation.signals=[];situation.candidates=[];situation.preferred=null;situation.automatic=false;situation.stale=true;situation.summary='当前模式局势规则待核，保留来源装备参考。';}
- const completeGear=resolveEquipmentPlan({data,build,selection:s,live:matched?{...live,matched:true}:null,completedItems:guide.completedItems,purchaseTarget:guide.purchaseTarget,signals:situation.signals,enabled:guide.liveAdvice,bottomQuestConfirmed,bottomQuestEligible});
+ const completeGear=resolveEquipmentPlan({data,bagView,build,selection:s,live:matched?{...live,matched:true}:null,completedItems:guide.completedItems,purchaseTarget:guide.purchaseTarget,signals:situation.signals,enabled:guide.liveAdvice,bottomQuestConfirmed,bottomQuestEligible});
  // Every displayed complete item participates in the same purchase plan and
  // explicit offline progress controls. Filling a runtime route never changes
  // the player's saved core or personal later-item selections.
@@ -218,8 +189,8 @@ export function createGuideModel(data,value,live=null,current=null){
  const pendingQuestId=completeGear.slotLimit===7&&route.length>6?route[6].id:null;
  const completedItems=guide.completedItems.filter(id=>validIds.has(id)&&!(id===pendingQuestId&&!bottomQuestConfirmed));
  const purchase=purchasePlan(route,data.items,inventory,inventoryKnown?live.gold:null);
- const autoCompletedItems=inventoryKnown?purchase.filter(i=>i.owned||i.upgrade&&i.baseOwned||inventoryFulfillsItem({data,id:i.id,inventory})).map(i=>i.id):[];
- const itemIssue=i=>pendingQuestId===String(i.id)&&!bottomQuestConfirmed?bottomQuestReason:inventoryKnown?situationItemIssue({data,id:i.id,inventory}):null;
+ const autoCompletedItems=inventoryKnown?purchase.filter(i=>i.owned||i.upgrade&&i.baseOwned||bagView.owns(i.id)).map(i=>i.id):[];
+ const itemIssue=i=>pendingQuestId===String(i.id)&&!bottomQuestConfirmed?bottomQuestReason:inventoryKnown?bagView.issue(i.id):null;
  const routeBlocked=route.filter(i=>!autoCompletedItems.includes(i.id)&&itemIssue(i)).map(i=>({id:i.id,name:i.name,reason:itemIssue(i)}));
  const targetBlockedReason=guide.purchaseTarget?itemIssue({id:guide.purchaseTarget}):null;
  const laterChoices=(build.laterOptions||[]).map(row=>{const choice=item(row.items[0]),selected=build.selectedLaterIds.includes(Number(choice.id));return {...choice,why:row.why,tradeoff:row.tradeoff,trigger:row.trigger,reason:row.reason,selected,fitsRoute:row.fitsRoute,blockedReason:selected?null:itemIssue(choice)|| (itemConflicts(Number(choice.id),preparedRoute.map(i=>Number(i.id)))?'与当前路线互斥，请先取消冲突备选':null)};});
@@ -227,13 +198,15 @@ export function createGuideModel(data,value,live=null,current=null){
  const mainNext=route.find(i=>!(matched?autoCompletedItems:completedItems).includes(i.id)&&!itemIssue(i))||null;
  const pinned=guide.purchaseTargetKind==='situation'&&(s.mode!=='hex'||hexReady)?pinnedSituationItem({data,id:guide.purchaseTarget,mode:s.mode,champion:champion.id,inventory:matched?inventory:[]}):null;
  const choices=[...new Map([...preparedRoute,...route,...early,...[...situation.candidates,...completeGear.alternatives].map(c=>({...item(data.items[c.id]),why:c.why,tradeoff:c.tradeoff,trigger:c.trigger,reason:c.reason})),...(pinned?[item(pinned)]:[])].map(i=>[i.id,i])).values()];
- const shoppingTargets=choices.map(i=>({...i,kind:i.id===String(build.boots)?'鞋子':validIds.has(i.id)?'路线成装':preparedRoute.some(p=>p.id===i.id)?'原准备':build.early.some(early=>String(early.id)===i.id)?'提前应对':'局势备选',owned:inventoryKnown&&(inventoryFulfillsItem({data,id:i.id,inventory})||purchasePlan([i],data.items,inventory,live.gold)[0].owned),blockedReason:itemIssue(i)}));
+ const shoppingTargets=choices.map(i=>({...i,kind:isFootwear(data.items[i.id],data.items)?'鞋子':validIds.has(i.id)?'路线成装':preparedRoute.some(p=>p.id===i.id)?'原准备':build.early.some(early=>String(early.id)===i.id)?'提前应对':'局势备选',owned:inventoryKnown&&bagView.owns(i.id),blockedReason:itemIssue(i)}));
  const chosen=shoppingTargets.find(i=>i.id===guide.purchaseTarget&&!i.owned&&!i.blockedReason&&(matched||!completedItems.includes(i.id)));
  // Route-wide allocation is retained for display, but earlier blocked goals
  // must not reserve the components needed for the actual next purchase.
  const mainPurchase=inventoryKnown&&mainNext?purchasePlan([mainNext],data.items,inventory,live.gold):[];
  const suggested=inventoryKnown&&!targetBlockedReason?chooseSituationTarget({situation,mainNext,purchase:mainPurchase,gold:live.gold}):null;
- const next=chosen||(suggested?choices.find(i=>i.id===suggested.id):null)||mainNext,targetPlan=next?purchasePlan([next],data.items,inventory,inventoryKnown?live.gold:null)[0]:null;
+ const next=chosen||(suggested?choices.find(i=>i.id===suggested.id):null)||mainNext;
+ const targetPlan=next?.id&&next.id===mainPurchase[0]?.id?mainPurchase[0]:
+  next?purchasePlan([next],data.items,inventory,inventoryKnown?live.gold:null)[0]:null;
  const liveModel=matched?{matched:true,inventoryKnown,gold:live.gold,level:live.level,skills:live.skills,inventory:live.inventory,gameTime:live.gameTime,mapId:live.mapId,queueId:live.queueId,objectives:live.objectives,at:live.at}:liveStatus;
  const skillAdvice=build.unavailable||s.mode==='hex'&&!hexReady?{next:null,base:null,changed:false,priority:null,reason:build.configurationNote||'当前模式技能规则待核，请以局内为准。',caution:''}:recommendSkill({champion:champion.id,role:s.role,priority:build.priority,first:build.first,order:build.skillOrder,live:liveModel,signals:situation.signals,custom:!!s.customSkillOrder||!!build.combo||build.loadoutId!=='default'||!!s.skillId&&s.skillId!==build.skillChoices[0]?.id,reviewed:!situation.stale});
  const nextCandidate=situation.candidates.find(c=>c.id===next?.id);
@@ -307,20 +280,21 @@ export function createGuideModel(data,value,live=null,current=null){
    skillsNote:ownSelf?'对方技能按等级总点数近似':'双方技能按等级总点数近似',
    at:live.at};
  })():null;
+ const objectives=s.mode==='rift'?objectiveRhythm({live:liveModel,role:s.role,patch:data.patch,plan:build.combo?.creativePlan,champion:s.id,confirmed:current?.comboKnown===true&&!mismatch,protectId:s.protectId,data}):null;
  return {selection:s,champion:{id:champion.id,name:champion.name,title:champion.title},version:data.version,role:ROLES.find(r=>r.id===s.role).name,mode:s.mode,matchId:guide.match?.gameId||null,
-  jungle:jungleGuidance({champion:s.id,role:s.role,mode:s.mode,patch:data.patch,live:matched?{...live,matched:true}:null,notes:guide.jungleNotes,combo:build.combo,matchId:guide.match?.gameId}),completeGear,hexEquipmentPlan:build.hexEquipmentPlan,compact:guide.compact,jungleWidget:guide.jungleWidget,skillWidget:guide.skillWidget,laterChoices,laterNeeded,maxLaterItems:build.maxLaterItems,unavailableLaterOptions:build.unavailableLaterOptions||[],
+  jungle:jungleGuidance({data,objectives,champion:s.id,role:s.role,mode:s.mode,patch:data.patch,live:matched?{...live,matched:true}:null,notes:guide.jungleNotes,combo:build.combo,matchId:guide.match?.gameId}),completeGear,hexEquipmentPlan:build.hexEquipmentPlan,compact:guide.compact,jungleWidget:guide.jungleWidget,skillWidget:guide.skillWidget,laterChoices,laterNeeded,maxLaterItems:build.maxLaterItems,unavailableLaterOptions:build.unavailableLaterOptions||[],
   start:build.start.map(i=>preparationItem(i,'出门购买')),granted:(build.granted||[]).map(item),early,route,completedItems,autoCompletedItems,purchase,next,targetPlan,shoppingTargets,purchaseTarget:chosen?.id||'',targetFallback:!!guide.purchaseTarget&&!chosen,action,
   phase:s.mode==='rift'?gamePhase({...liveModel,role:s.role},action,next||null):null,
-  objectives:s.mode==='rift'?objectiveRhythm({live:liveModel,role:s.role,patch:data.patch,plan:build.combo?.creativePlan,champion:s.id,confirmed:current?.comboKnown===true&&!mismatch,protectId:s.protectId,data}):null,
+  objectives,
   powers:s.mode==='rift'?powerWindows({champion:s.id,role:s.role,live:liveModel,data,route}):null,
   coach:s.mode==='rift'?heroCoach({data,champion,role:s.role,priority:build.priority,enemyId:selectedOpponent?.id,combo:build.combo,focus:s.combatFocus,stage:playStage(liveModel,guide.stage||'auto'),ownSkills:liveModel.skills}):null,
   equipment:publicEquipment(data,matched?live:null),estimate,combatUnavailable,ultimateReference:ultimate,customDuel,duelPick:guide.duelPick||null,duelOptions,bottomQuest:s.bottomQuestPlan&&build.boots?{confirmed:bottomQuestConfirmed,itemId:pendingQuestId,eligible:bottomQuestEligible,reason:bottomQuestReason}:null,routeBlocked,targetBlockedReason,
   live:liveModel,nextSkill:skillAdvice.next,skillAdvice,situation,nextReason,nextCaution:nextCandidate?.caution||'静态价格与合成条件以游戏商店为准。',liveAdvice:guide.liveAdvice,automaticTarget:!!(!chosen&&suggested&&suggested.id===next?.id),
   priority:build.priority,first:build.first,skillOrder:build.skillOrder,skillNote:build.selectedSkill?.when,skillMechanism:build.skillMechanism,attributePlan:build.attributePlan,skillTitle:build.selectedSkill?.name,skillPatch:build.selectedSkill?.patch,skillStale:build.selectedSkill?.stale,skillSources:build.selectedSkill?.sources,skillReference:build.selectedSkill?.reference,skillSourceUrl:build.selectedSkill?.sourceUrl,skillSource:build.selectedSkill?.source||'机制整理',summoners:build.summoners.map(id=>({id,name:data.spells[id].name})),
-  runes:build.runePage?.selectedPerkIds.map(id=>({id,name:runeNames.get(id)||SHARDS[id]}))||[],
+  runes:describeRunePage(build.runePage,data.runes,SHARDS),
   title:build.title,sourceOpponentName:s.sourceOpponent?(data.champions.find(c=>c.id===s.sourceOpponent)?.name||s.sourceOpponent):null,runeTitle:build.selectedRune?.name||null,combo:build.combo,comboConfirmed:current?.comboKnown===true&&!mismatch,selectionWarnings:build.selectionWarnings,tips:build.tips,adjustments:build.adjustments,source:build.source,sourceNote:build.sourceNote,configurationNote:build.configurationNote,configurationSources:build.configurationSources,sourceUrl:build.reference?.sourceUrl||null,fetchedAt:build.reference?.fetchedAt||null,
   buildOrigin:{label:build.reference?'OP.GG':build.sharedEquipment?'队友出装':build.source==='资料待更新'?build.source:'人工参考',patch:build.displayRulesPatch==='来源版本未单独记录'?null:build.displayRulesPatch||build.rulesPatch,stale:build.referenceStale||build.stale},
-  rulesDate:build.rulesDate,stale:build.stale,status:dataStatus(data,build),stage:guide.stage||'auto',stageHint:comboStage(build.combo,liveModel,guide.stage||'auto'),support:build.support,augments,ownedAugments,hexMicroRoutes:microRoutes,hexMicroPending:!hexReady?HEX_DATA_PENDING:'该英雄的配套路线尚待核对；可在主界面查看单项强化与装备来源。',hexRoutes:hexReady?hexRoutes:authored,hexItemSynergies:synergies,augmentKind:s.augmentIds.length?'我的强化备选':'英雄强化参考',hexDecision:hexChoices?{reroll:hexChoices.reroll,set:hexChoices.set}:null,comparison:hexChoices?.rows||(s.mode==='hex'&&!hexReady?[]:compareAugments({champion,options,owned:s.ownedAugmentIds,augments:data.augments,buildKey:build.key,patch:data.patch,mode:s.mode})),
+  rulesDate:build.rulesDate,stale:build.stale,status:dataStatus(data,build),stage:guide.stage||'auto',stageHint:comboStage(build.combo,liveModel,guide.stage||'auto'),support:build.support,...hex,
   collapsed:guide.collapsed,clickThrough:guide.clickThrough,opacity:guide.opacity,imageOverrides:data.imageOverrides||{}};
 }
 export function currentPlayerSelection(session,champions,slots=[]){

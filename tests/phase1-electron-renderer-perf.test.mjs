@@ -351,7 +351,7 @@ test('Hex capture bounds fullscreen thumbnails and crops windowed games against 
   ipcMain:{handle(){},removeHandler(){}}
  };
  const context={module,require:name=>name==='electron'?electron:{},clearTimeout,clearInterval};
- vm.runInNewContext(source.replace(' async function recognizeFallbackIconSlots',' globalThis.capture=captureGameImage;\n async function recognizeFallbackIconSlots'),context);
+ vm.runInNewContext(source.replace(' async function captureGameImage',' globalThis.capture=captureGameImage;\n async function captureGameImage'),context);
  const scanner=module.exports({getGameBounds:()=>game,getCaptureBounds:()=>game,isQuitting:()=>false,
   readDiagnosticImage:async path=>{assert.equal(path,'selected.png');return selected;}});
  try{
@@ -541,6 +541,28 @@ test('Hex economy starts pointer polling when shown while suspended',async()=>{
   f.micro.hide();
   assert.equal(economy.isVisible(),false);
   assert.equal(f.rate(),0);
+ }finally{f.micro.destroy();}
+});
+
+test('Hiding a micro window clears its own tooltip and rechecks a stationary pointer once on restore',async()=>{
+ const f=await microPerfFixture();
+ try{
+  f.micro.show();const [win]=f.windows;win.emit('ready-to-show');
+  const {context}=f.call('hex-micro-bootstrap');
+  const request=()=>f.call('hex-micro-hover',{context,id:'Yasuo',side:'ally',index:0,rect:{x:8,y:32,width:24,height:24}});
+  const point={x:20,y:44};
+  f.setCursor({x:win.bounds.x+point.x,y:win.bounds.y+point.y});f.tick();
+  assert.equal(await request(),true);
+  const tip=f.windows[1];assert.ok(tip.isVisible());
+  win.hide();
+  assert.equal(tip.isVisible(),false);assert.equal(f.rate(),0);
+  assert.deepEqual(win.pointer,[point,null],'the renderer must drop its cached hover even when visibilitychange never fires');
+  win.showInactive();f.tick(25);
+  assert.deepEqual(win.pointer,[point,null,point]);assert.equal(await request(),true);
+  assert.ok(tip.isVisible());
+  f.micro.suspend();assert.equal(tip.isVisible(),false);assert.equal(f.rate(),0);
+  assert.deepEqual(win.pointer,[point,null,point,null]);
+  f.micro.resume();f.tick(25);assert.deepEqual(win.pointer,[point,null,point,null,point]);
  }finally{f.micro.destroy();}
 });
 

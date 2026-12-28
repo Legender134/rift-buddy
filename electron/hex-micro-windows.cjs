@@ -95,6 +95,11 @@ module.exports=function createHexMicroWindows({root,getState,setState,getPayload
   return content.pending;
  }
  function resetPointer(e){
+  // A native hide can skip visibilitychange. Clear the renderer's dedup key
+  // before the next show forwards the same pointer position.
+  if(e.lastPointer&&e.lastPointer!=='out'&&e.win&&!e.win.isDestroyed()&&!e.win.webContents.isDestroyed?.()){
+   e.win.webContents.send('hex-micro-pointer',null);
+  }
   if(!e.lastIgnore&&e.win&&!e.win.isDestroyed())e.win.setIgnoreMouseEvents(true,{forward:true});
   e.lastIgnore=true;e.lastPointer=null;
  }
@@ -148,7 +153,11 @@ module.exports=function createHexMicroWindows({root,getState,setState,getPayload
   const url=pathToFileURL(path.join(root,'src/hex-micro.html')).href;win.webContents.on('will-navigate',(event,next)=>{if(next!==url)event.preventDefault();});
   win.once('ready-to-show',()=>{if(e.win!==win||win.isDestroyed())return;e.ready=true;publish();win.webContents.send('hex-micro-measure');});
   win.on('show',syncPointerTimer);
-  win.on('hide',()=>{if(e.win===win){resetPointer(e);syncPointerTimer();}});
+  win.on('hide',()=>{
+   if(e.win!==win)return;
+   if(tipKind===kind)hideTooltip();
+   resetPointer(e);syncPointerTimer();
+  });
   win.on('move',()=>{if(e.adjusting||resetting||!e.ready||flushing)return;const bounds=win.getBounds();if(e.expectedBounds&&['x','y'].every(key=>Math.abs(bounds[key]-e.expectedBounds[key])<=2))return;if(tipKind===kind)hideTooltip();clearTimeout(e.timer);e.timer=setTimeout(()=>remember(kind),350);});
   win.on('close',event=>{if(!isQuitting()){event.preventDefault();close(kind);}});
   win.on('closed',()=>{clearTimeout(e.timer);e.timer=null;e.peek.unfold();e.win=null;e.ready=false;e.last='';e.regions=[];resetPointer(e);hideTooltip();syncPointerTimer();});win.loadFile(path.join(root,'src/hex-micro.html'));

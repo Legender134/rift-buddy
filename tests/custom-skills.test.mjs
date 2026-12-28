@@ -40,3 +40,25 @@ test('custom skill choices persist with runes, source refresh and favorites and 
  assert.notEqual(id,buildFavoriteId({...selection,build:getBuild(hero,'mid',data)}));
  const live={matched:true,level:3,skills:{Q:0,W:1,E:0,R:0}};assert.equal(nextSkill('Galio',b.priority,b.first,live,b.skillOrder),b.skillOrder[1]);
 });
+
+test('editable completion and live continuation agree on default openings and deliberately skipped stances',()=>{
+ const sets=[
+  ['Ahri','QWE',null,null],['Khazix','QWE',null,null],['Viktor','EQW',null,null],
+  ['Azir','WQE',null,null],['Jayce','QEW','QEW',null],['Nidalee','QEW','QEW',null],
+  ['Udyr','RWEQ','RWE','RWERRWRWRWRWWEE'],['Udyr','WQER','WQW','WQWEWQWQWQWQQEE'],
+  ['Udyr','RWEQ','RWE','RWE'],['Elise','QWE','WQE','WQEQQRQWQWRWWEE'],
+ ];
+ for(const [id,priority,first,order] of sets){
+  const preview=fillSkillOrder(order||'',id,{priority,first});
+  assert(legalSkillOrder(preview,id));assert.equal(preview.length,18);
+  if(id==='Ahri')assert.equal(preview.slice(0,3),'QWE');
+  if(id==='Udyr'&&order.length===15)assert.equal(preview.slice(15),'EEE');
+  const skills={Q:0,W:0,E:0,R:['Jayce','Nidalee','Elise'].includes(id)?1:0};
+  for(let level=1;level<=18;level++){
+   const next=nextSkill(id,priority,first,{matched:true,level,skills},order);
+   assert.equal(next,preview[level-1],id+' level '+level);
+   skills[next]++;
+   assert.equal(nextSkill(id,priority,first,{matched:true,level,skills},order),null);
+  }
+ }
+});

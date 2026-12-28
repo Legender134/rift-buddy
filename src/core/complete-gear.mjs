@@ -1,13 +1,13 @@
 import {requiresUltimate} from './augment-equipment-impact.mjs';
-import {itemConflicts,resolveGearTarget} from './mechanics.mjs';
+import {isFootwear,itemConflicts,resolveGearTarget} from './mechanics.mjs';
 import {explainEquipment} from './equipment-explanations.mjs';
 import {equipmentRoute,fixedEngine,fitsEquipmentRoute} from './route-profile.mjs';
-import {purchasePlan} from './purchase.mjs';
-import {inventoryFulfillsItem,situationItemIssue} from './live-situation.mjs';
+import {purchaseProgress,inventorySlotsFull} from './purchase.mjs';
+import {hexQuestState} from './hex-equipment-quests.mjs';
+import {inventoryFulfillsItem,situationItemIssue,inventoryView} from './shop-inventory.mjs';
+import {allyHealingReduction,canAdaptShop,healingReduction,penetrationTarget} from './shop-pressure.mjs';
 import {equipmentUse,equipmentCondition,verifiedEquipmentEffect} from './equipment-notes.mjs';
 
-const normalQueues=new Set([400,420,430,440]);
-const antiheal=new Set(['3076','3075','3916','3165','3123','3033','6609']);
 const idOf=value=>String(typeof value==='object'?value.id:value);
 const clean=value=>String(value||'').replace(/<[^>]*>/g,'');
 
@@ -19,7 +19,7 @@ export function preparationEquipment(data,build,selection={id:build.champion,rol
 
 // This is an explained, temporary in-game route. It never changes a saved
 // preparation, spends gold, sells an item or claims a statistically best build.
-export function completeGearPlan({data,build,selection,live=null,completedItems=[],purchaseTarget=null,signals=[],enabled=true,bottomQuestConfirmed=false,bottomQuestEligible=true}){
+export function completeGearPlan({data,build,selection,live=null,bagView,completedItems=[],purchaseTarget=null,signals=[],enabled=true,bottomQuestConfirmed=false,bottomQuestEligible=true}){
  const map=selection.mode==='rift'?'11':'12',records=data.items;
  const item=id=>records[String(id)],available=id=>{
   const r=item(id);return !!(r?.maps?.[map]&&r.inStore&&r.gold?.purchasable!==false&&!r.requiredAlly&&(!r.requiredChampion||r.requiredChampion===selection.id));
@@ -30,8 +30,10 @@ export function completeGearPlan({data,build,selection,live=null,completedItems=
  };
  const inventoryKnown=live?.matched===true&&Array.isArray(live.inventory)&&live.inventoryKnown!==false;
  const inventory=inventoryKnown&&Array.isArray(live.inventory)?live.inventory.filter(i=>i.count>0):[];
- const held=[...new Set(inventory.map(idOf))];
- const owns=id=>inventoryKnown&&inventoryFulfillsItem({data,id:String(item(id)?.specialRecipe||id),inventory});
+ const view=bagView??inventoryView(data,inventory);
+ const held=[...new Set(view.held)];
+ const boot=id=>isFootwear(item(id),records);
+ const owns=id=>inventoryKnown&&view.owns(item(id)?.specialRecipe||id);
  // Manual marks advance the offline plan only. Never use them as inventory,
  // component credit or evidence for adapting the route, even with a partial Live read.
  const manualIds=new Set(live?.matched===true?[]:completedItems.map(String));
@@ -39,18 +41,22 @@ export function completeGearPlan({data,build,selection,live=null,completedItems=
  const slotLimit=build.support?5:selection.bottomQuestPlan&&build.boots&&bottomQuestEligible?7:6;
  const profile=build.routeProfile||equipmentRoute({items:build.items,key:build.key,champion:selection.id,data,support:build.support});
  const base=build.items.map(idOf).slice(0,slotLimit),baseSet=new Set(base),notes=[];
- const route=[...base];
+ const quests=selection.mode==='hex'?hexQuestState(data,build.hexEquipmentPlan?.ownedAugments,inventory):null;
+ const route=[];
+ for(const id of base)if(!quests||quests.canAdd(id,route))route.push(id);
  const pinned=new Set([...base.filter(id=>build.sharedEquipment||build.lockedIds?.includes(Number(id))),...(selection.laterIds||[]).map(String),...(selection.bootsId?[String(build.boots)]:[])]);
+ if(selection.coreId||selection.coreIndex>0)for(const id of base.filter(id=>!boot(id)).slice(0,3))pinned.add(id);
+ const prepared=new Set((build.adjustments||[]).map(row=>String(row.id)));
  const invested=new Set();
- const protectedSlot=id=>invested.has(id)||pinned.has(id)||fixedEngine(id,profile)||String(purchaseTarget)===id;
+ const protectedSlot=id=>invested.has(id)||pinned.has(id)||prepared.has(id)||fixedEngine(id,profile)||String(purchaseTarget)===id;
  const noUltimate=selection.mode==='hex'&&build.hexEquipmentPlan?.ownedAugments.some(a=>a.id===1004);
- const append=id=>{id=String(id);if(route.length<slotLimit&&available(id)&&(!noUltimate||!requiresUltimate(item(id)))&&!itemConflicts(Number(id),route.map(Number))&&!situationItemIssue({data,id,inventory:route.map(id=>({id,count:1}))})){route.push(id);return true;}return false;};
+ const append=id=>{id=String(id);if(route.length<slotLimit&&available(id)&&(!quests||quests.canAdd(id,route))&&(!noUltimate||!requiresUltimate(item(id)))&&!itemConflicts(Number(id),route.map(Number))&&!situationItemIssue({data,id,inventory:route.map(id=>({id,count:1}))})){route.push(id);return true;}return false;};
  // The source's complete-item candidates are independent alternatives. Fill
 // empty slots with compatible reference picks, without saving that as a user choice.
  for(const row of build.laterOptions||[])if(row.fitsRoute!==false&&fitsEquipmentRoute(row.items?.[0],profile))append(idOf(row.items[0]));
  const baseline=[...route];
  if(inventoryKnown){
-  const plans=purchasePlan(route.map(id=>resolveGearTarget(id,data,map,selection.id)||{id}),records,inventory,live.gold);
+  const plans=purchaseProgress(route.map(id=>resolveGearTarget(id,data,map,selection.id)||{id}),records,inventory);
   for(const p of plans)if(!p.owned&&p.credit>0&&p.credit>=p.remaining)invested.add(p.id);
  }
  for(const owned of held.filter(full))for(let n=route.length-1;n>=0;n--)if(route[n]!==owned&&!owns(route[n])&&situationItemIssue({data,id:route[n],inventory:[{id:owned,count:1}]})){
@@ -59,24 +65,37 @@ export function completeGearPlan({data,build,selection,live=null,completedItems=
  const alreadyFinished=held.filter(id=>item(id)?.maps?.[map]&&full(id)&&!route.some(target=>build.items.some(i=>idOf(i)===target&&String(i.purchaseBase?.id)===id)||owns(target)&&inventoryFulfillsItem({data,id:target,inventory:[{id,count:1}]})));
  for(const id of alreadyFinished){
   if(route.includes(id)||noUltimate&&requiresUltimate(item(id)))continue;
-  if(route.length>=slotLimit){const at=route.findLastIndex(target=>!owns(target)&&!protectedSlot(target)&&!item(target)?.tags?.includes('Boots'));if(at>=0)route.splice(at,1);}
+  if(route.length>=slotLimit){
+   // A late inventory can arrive after an offline plan was rendered. An
+   // unbought engine or automatic boot cannot occupy a finished item's slot.
+   const replaceable=target=>!owns(target)&&!pinned.has(target)&&String(purchaseTarget)!==target;
+   let at=route.findLastIndex(target=>replaceable(target)&&!protectedSlot(target)&&!boot(target));
+   if(at<0)at=route.findLastIndex(target=>replaceable(target)&&!invested.has(target)&&!boot(target));
+   if(at<0)at=route.findLastIndex(replaceable);
+   if(at<0){
+    at=route.findLastIndex(target=>!owns(target));
+    if(at>=0)notes.push('已购成装占用装备位，暂时放不下所选的'+item(route[at]).name+'。原准备已保留。');
+   }
+   if(at>=0)route.splice(at,1);
+  }
   if(route.length<slotLimit)route.unshift(id);
  }
- for(const row of build.laterOptions||[])if(row.fitsRoute!==false&&fitsEquipmentRoute(row.items?.[0],profile)&&!situationItemIssue({data,id:idOf(row.items[0]),inventory}))append(idOf(row.items[0]));
+ for(const row of build.laterOptions||[])if(row.fitsRoute!==false&&fitsEquipmentRoute(row.items?.[0],profile)&&!view.issue(idOf(row.items[0])))append(idOf(row.items[0]));
  // These two templates use a conditional resistance item, not a combo
  // interaction. Only an explicit physical-pressure choice may replace it.
  const physicalBranch=['trio-frontline','trio-jungle-frontline'].includes(build.loadoutId)&&!selection.coreId&&!(selection.conditions||[]).includes('ap')&&signals.some(s=>s.kind==='physical'&&s.source==='manual')&&!signals.some(s=>s.kind==='magic'&&s.source==='manual');
  const conditionalDefense=physicalBranch&&base[1]==='2504'&&!owns('2504')&&!pinned.has('2504')&&String(purchaseTarget)!=='2504'?'2504':null;
  // Preserve the selected combo's first two interaction items and every item
 // actually finished. Existing component investment also protects the next goal.
- const protectedIds=new Set([...base.filter(id=>!item(id)?.tags?.includes('Boots')).slice(0,2).filter(id=>id!==conditionalDefense),...route.filter(protectedSlot),...held.filter(full)]);
- if(conditionalDefense&&inventoryKnown&&purchasePlan([{id:conditionalDefense}],records,inventory,live.gold)[0]?.credit>0)protectedIds.add(conditionalDefense);
- const originalNext=route.find(id=>!owns(id)),credit=originalNext&&inventoryKnown?purchasePlan([build.items.find(i=>idOf(i)===originalNext)||{id:originalNext}],records,inventory,live.gold)[0]:null;
+ const protectedIds=new Set([...base.filter(id=>!boot(id)).slice(0,2).filter(id=>id!==conditionalDefense),...route.filter(protectedSlot),...held.filter(full)]);
+ if(conditionalDefense&&inventoryKnown&&purchaseProgress([{id:conditionalDefense}],records,inventory)[0]?.credit>0)protectedIds.add(conditionalDefense);
+ const originalNext=route.find(id=>!owns(id)),credit=originalNext&&inventoryKnown?purchaseProgress([build.items.find(i=>idOf(i)===originalNext)||{id:originalNext}],records,inventory)[0]:null;
  if(credit&&(credit.credit>=item(originalNext).gold.total*.5||Number.isFinite(live.gold)&&credit.remaining<=live.gold))protectedIds.add(originalNext);
- const automatic=enabled&&selection.mode==='rift'&&!build.referenceStale&&inventoryKnown&&live.teamKnown===true&&normalQueues.has(live.queueId);
- const roster=automatic&&Array.isArray(live.roster)?live.roster:[];
- const allies=roster.filter(p=>p.side==='ally'&&!p.self&&p.itemsKnown);
- const teamAntiheal=allies.filter(p=>(p.inventory||[]).some(i=>i.count>0&&antiheal.has(idOf(i))&&verifiedEquipmentEffect(item(i.id))&&available(i.id)));
+ const fullBag=inventorySlotsFull(inventory);
+ const eligible=enabled&&selection.mode==='rift'&&inventoryKnown&&canAdaptShop(live,build);
+ const automatic=eligible&&!fullBag;
+ const teamAntiheal=eligible&&allyHealingReduction(data,live);
+ const ownAntiheal=healingReduction(data,inventory);
  const candidates=[];
  const add=(signal,id,reason,caution)=>{
   id=String(id);if(!available(id)||!verifiedEquipmentEffect(item(id))||!full(id)||owns(id)||candidates.some(c=>c.id===id))return;
@@ -84,18 +103,21 @@ export function completeGearPlan({data,build,selection,live=null,completedItems=
   const heldConflict=held.find(old=>old!==id&&itemConflicts(Number(id),[Number(old)]));
   const pinnedConflict=conflicts.find(old=>protectedIds.has(old));
   const blockedReason=heldConflict?'与已持有的'+item(heldConflict)?.name+'互斥；先在商店决定是否换装':pinnedConflict?'需改动已选核心或个人备选 '+item(pinnedConflict)?.name:null;
-  candidates.push({id,name:item(id).name,kind:signal.kind,when:equipmentCondition(signal.kind),use:equipmentUse(item(id),data.patch),source:signal.source,priority:signal.priority||0,evidence:clean(signal.evidence),reason:clean(signal.evidence)+'。'+reason,caution,blockedReason,alreadyPlanned:route.includes(id),teamAntiheal:signal.kind==='healing'&&teamAntiheal.length>0});
+  candidates.push({id,name:item(id).name,kind:signal.kind,when:equipmentCondition(signal.kind),use:equipmentUse(item(id),data.patch),source:signal.source,priority:signal.priority||0,evidence:clean(signal.evidence),reason:clean(signal.evidence)+'。'+reason,caution,blockedReason,alreadyPlanned:route.includes(id),teamAntiheal:signal.kind==='healing'&&teamAntiheal});
  };
- const penetration=profile.archetype==='bruiser'?'3071':profile.archetype==='lethality'?'6694':'3036';
+ const penetration=penetrationTarget('armor',profile,route),spellPenetration=penetrationTarget('resist',profile,route);
+ const pressureReason=penetration==='3071'?'需要持续打出物理伤害才能逐层降低护甲。':
+  penetration==='3302'?'持续普攻英雄交替触发的双穿适合特效路线。':'对手已投入护甲，比较百分比护甲穿透。';
  for(const signal of signals){
   if(signal.kind==='resist'&&profile.enchanter)notes.push('对手已投入魔抗；当前是增益保护路线，保留辅助装备，让负责输出的队友比较穿透。');
-  if(signal.kind==='armor'&&profile.physical)add(signal,penetration,'考虑百分比护甲穿透；排在两件打法核心之后，替换尚未购买的后续装备。','只在你需要持续攻击这些护甲目标时提前；穿透家族不能并购，不能由装备投入推断其实际抗性。');
-  if(signal.kind==='resist'&&profile.magic&&!profile.enchanter)add(signal,'3135','考虑百分比法术穿透，保留两件打法核心。','需要你稳定造成魔法伤害；法穿家族互斥，法强投入不能代表全部伤害类型。');
+  if(signal.kind==='armor'&&profile.physical)add(signal,penetration,pressureReason+'保留前两件打法核心。','只在你需要持续攻击这些护甲目标时提前；穿透家族不能并购，不能由装备投入推断其实际抗性。');
+  if(signal.kind==='resist'&&profile.magic&&!profile.enchanter)add(signal,spellPenetration,'考虑百分比法术穿透，保留两件打法核心。','需要你稳定造成魔法伤害；法穿家族互斥，法强投入不能代表全部伤害类型。');
   if(signal.kind==='magic'&&!held.some(id=>item(id)?.tags?.includes('SpellBlock')&&full(id)))add(signal,profile.tank?'2504':profile.enchanter?'3190':profile.magic?'3102':profile.physical?'3156':null,'将适合当前路线的魔法防御成装提前到两件核心之后。','防御会推迟输出；已选血手、盾弓等护盾家族与饮魔刀可能互斥，主动/护盾触发要以游戏内说明为准。');
   if(signal.kind==='physical'&&profile.tank)add(signal,'3143','考虑护甲成装；若主要威胁依靠暴击普攻，兰顿的减暴击与主动减速更有价值。','物理技能、真实伤害或远处法术并不等于暴击普攻压力；需玩家核对伤害方式并手动使用主动。');
-  if(signal.kind==='healing'){
+  if(signal.kind==='healing'&&!ownAntiheal){
    if(profile.tank)add(signal,'3075','只在你能承受目标普攻、需要自己覆盖重伤时考虑荆棘之甲。','被普攻才能给攻击者施加重伤，不能可靠覆盖远处治疗目标；先和队友分工。');
    else if(profile.magic&&!profile.enchanter)add(signal,'3165','需要你用魔法伤害稳定触发重伤。','已有队友重伤时不自动重复购买；不要仅因有回复就牺牲关键输出。');
+   else if(profile.physical&&profile.archetype==='bruiser')add(signal,'6609','持续造成物理伤害时可以挂重伤，生命值适合需要近身作战的路线。','需要自己持续接触治疗目标；已有重伤小件或队友覆盖时不急着升级。');
    else if(profile.physical&&profile.archetype==='crit')add(signal,'3033','需要你用物理伤害触发重伤，兼顾护甲穿透。','与其他百分比穿甲家族互斥；已有队友重伤时先沟通覆盖。');
   }
   if(signal.kind==='survival')add(signal,profile.magic&&!profile.enchanter?'3157':profile.tank||profile.enchanter?'3190':profile.physical?'3026':null,'按你手动标记的保命需要安排完整装备。','中娅/鸟盾需要主动使用；复活位置危险时仍会再次被击杀。');
@@ -105,7 +127,7 @@ export function completeGearPlan({data,build,selection,live=null,completedItems=
  // source and zero priority prevent them from silently changing the route.
  const conditional=(kind,id,reason,caution)=>add({kind,source:'conditional',priority:0,evidence:'条件备选，尚未确认本局需要'},id,reason,caution);
  if(profile.physical){
-  conditional('armor',penetration,'需要持续处理护甲目标时比较百分比穿透成装。','与其他百分比穿甲家族互斥；需替换后续一格，不能全部叠买。');
+  conditional('armor',penetration,penetration==='3071'||penetration==='3302'?pressureReason:'需要持续处理护甲目标时比较百分比穿透成装。','与其他百分比穿甲家族互斥；需替换后续一格，不能全部叠买。');
   conditional('magic','3156','主要威胁是魔法爆发、需要自己承接时比较饮魔刀路线。','可能与已选护盾家族互斥；会延后输出，不凭法强装备判断实际伤害。');
   conditional('survival','3026','有队友接应、需要第二次进场机会时比较守护天使。','复活位置仍危险时可能再次被击杀；不要当作可随意进场。');
   if(profile.archetype==='crit')conditional('healing','3033','需要自己用物理伤害覆盖治疗目标时比较凡性的提醒。','先和队友沟通重伤覆盖；与其他百分比穿甲互斥。');
@@ -114,7 +136,7 @@ export function completeGearPlan({data,build,selection,live=null,completedItems=
   conditional('control','3222','需要帮关键队友解除可被净化的控制时比较米凯尔的祝福。','不能解除所有控制；具体控制类型、施放范围和主动时机须在游戏内核对。');
   conditional('teamProtection','3107','需要为聚集作战的队友补充范围治疗时比较救赎。','治疗有落地延迟，先看队友是否能留在范围内，不代替及时保护技能。');
  }else if(profile.magic){
-  conditional('resist','3135','需要自己持续处理魔抗目标时比较百分比法穿。','法穿家族互斥；无法稳定命中时并不能解决输出问题。');
+  conditional('resist',spellPenetration,'需要自己持续处理魔抗目标时比较百分比法穿。','法穿家族互斥；无法稳定命中时并不能解决输出问题。');
   conditional('survival','3157','需要承接敌方爆发或等待队友跟进时比较中娅。','主动由玩家使用；金身结束后仍需退路与接应。');
   conditional('magic','3102','关键单次技能会阻止你进场或施法时比较女妖面纱。','护盾可能被消耗技能提前打掉；不能当所有控制免疫。');
  }else if(profile.tank){
@@ -130,15 +152,16 @@ export function completeGearPlan({data,build,selection,live=null,completedItems=
   const chosen=candidates.find(c=>!c.blockedReason&&!c.teamAntiheal&&(c.source==='manual'||c.priority>=65)&&(c.kind!=='physical'||conditionalDefense&&!protectedIds.has(conditionalDefense)));
   if(chosen){
    const id=chosen.id,oldIndex=route.indexOf(id),conflictIndex=route.findIndex(old=>old!==id&&itemConflicts(Number(id),[Number(old)]));
-   const replaceAt=conflictIndex>=0?conflictIndex:chosen.kind==='physical'&&conditionalDefense?route.indexOf(conditionalDefense):route.findIndex((old,n)=>n>=2&&!protectedIds.has(old)&&!owns(old)&&!item(old)?.tags?.includes('Boots'));
+   const replaceAt=conflictIndex>=0?conflictIndex:chosen.kind==='physical'&&conditionalDefense?route.indexOf(conditionalDefense):route.findIndex((old,n)=>n>=2&&!protectedIds.has(old)&&!owns(old)&&!boot(old));
    if(oldIndex>=0&&!protectedIds.has(id)){
-    const firstUnowned=route.findIndex(old=>!owns(old)&&!protectedIds.has(old)&&!item(old)?.tags?.includes('Boots'));
+    const firstUnowned=route.findIndex(old=>!owns(old)&&!protectedIds.has(old)&&!boot(old));
     if(firstUnowned>=0&&oldIndex>firstUnowned){route.splice(oldIndex,1);route.splice(firstUnowned,0,id);updates.push({...chosen,replaces:null,change:'提前'});}
    }else if(oldIndex<0&&replaceAt>=0){const old=route[replaceAt];route.splice(replaceAt,1,id);updates.push({...chosen,replaces:old,change:'替换后续'});}
   }
  }
- if(teamAntiheal.length)notes.push('队友公开装备已有重伤；先约定覆盖对象，保留自己的核心。');
- if(!automatic)notes.push(!enabled?'局势调整已关闭；保留原准备和备选。':!inventoryKnown?'本局背包尚未完整读取，暂不改动完整路线。':build.referenceStale?'方案或规则需要复核，暂停自动改路线。':'队列或双方公开数据尚未确认，保留原路线。');
+ if(teamAntiheal)notes.push('队友公开装备已有重伤；先约定覆盖对象，保留自己的核心。');
+ if(eligible&&fullBag)notes.push('背包已满，保留当前合成路线。核对能用现有组件合成的目标。');
+ if(!eligible)notes.push(!enabled?'局势调整已关闭；保留原准备和备选。':!inventoryKnown?'本局背包尚未完整读取，暂不改动完整路线。':build.referenceStale||build.stale?'方案或规则需要复核，暂停自动改路线。':'队列或双方公开数据尚未确认，保留原路线。');
  if(route.length<slotLimit)notes.push('当前来源没有足够适合路线的成装候选；空余装备位由玩家选择，不以不合适装备凑满。');
  const pendingQuest=slotLimit===7&&route.length===7&&!bottomQuestConfirmed&&!owns(route[6]);
  if(pendingQuest)manualIds.delete(route[6]);
@@ -146,10 +169,27 @@ export function completeGearPlan({data,build,selection,live=null,completedItems=
  if(selection.bottomQuestPlan&&!bottomQuestEligible)notes.unshift('本局正式位置或队列不满足下路第七件条件，按六格参考。');
  const manualProgress=route.some(planned);
  if(manualProgress)notes.unshift('按已保存的手动计划标记推进；尚未读取真实背包，标记不代表已持有。');
- const explanation=(id,change)=>explainEquipment({data,hero:selection.id,profile,item:item(id),slot:item(id).tags?.includes('Boots')?'鞋子':!baseSet.has(id)||build.selectedLaterIds?.includes(Number(id))?'后续':'核心',
+ const explanation=(id,change,use)=>explainEquipment({data,hero:selection.id,profile,item:item(id),use,slot:boot(id)?'鞋子':!baseSet.has(id)||build.selectedLaterIds?.includes(Number(id))?'后续':'核心',
   change:change||(invested.has(id)?{evidence:'已有组件覆盖至少一半价格'}:null)||build.adjustments?.find(row=>row.id===Number(id)),impact:build.hexEquipmentPlan?.items.find(i=>i.id===Number(id))?.impact,locked:pinned.has(id),owned:owns(id)});
- const describe=(id,original=false)=>({pending:pendingQuest&&route[6]===id,id,name:item(id)?.name||id,cost:item(id)?.gold?.total??null,use:equipmentUse(item(id),data.patch),description:clean(item(id)?.description),owned:owns(id),planned:planned(id),fromPreparation:baseSet.has(id),suggested:!baseSet.has(id),protected:protectedIds.has(id),...explanation(id,original?null:updates.find(c=>c.id===id))});
- const next=route.find(id=>!owns(id)&&!planned(id)&&!(pendingQuest&&route[6]===id));
- return {pendingQuest,manualProgress,automatic,changed:JSON.stringify(route)!==JSON.stringify(baseline),rulesPatch:data.patch,route:route.map(id=>describe(id)),baseline:baseline.map(id=>describe(id,true)),next:next?describe(next):null,updates:updates.map(c=>({...c,...explanation(c.id,c)})),alternatives:candidates.filter(c=>!c.alreadyPlanned&&!updates.some(u=>u.id===c.id)).slice(0,3).map(c=>({...c,...explanation(c.id,c)})),notes,slotLimit,reservedSupport:!!build.support,
+ // Descriptions contain only primitive fields. Reuse the expensive effect
+ // lookup, but give the UI independent records for baseline, next and route.
+ const describe=(id,change)=>{
+  const record=item(id),use=equipmentUse(record);
+  return {pending:pendingQuest&&route[6]===id,id,name:record?.name||id,cost:record?.gold?.total??null,
+   use,description:clean(record?.description),owned:owns(id),planned:planned(id),fromPreparation:baseSet.has(id),
+   suggested:!baseSet.has(id),protected:protectedIds.has(id),...explanation(id,change,use)};
+ };
+ const current=route.map(id=>describe(id,updates.find(c=>c.id===id)));
+ const original=baseline.map(id=>{
+  const active=current.find(row=>row.id===id);
+  return active&&!updates.some(c=>c.id===id)?{...active}:describe(id);
+ });
+ const next=current.find(row=>!row.owned&&!row.planned&&!row.pending);
+ const changed=route.length!==baseline.length||route.some((id,index)=>id!==baseline[index]);
+ const describeChange=c=>({...c,...explanation(c.id,c,c.use)});
+ return {pendingQuest,manualProgress,automatic,changed,rulesPatch:data.patch,
+  route:current,baseline:original,next:next?{...next}:null,updates:updates.map(describeChange),
+  alternatives:candidates.filter(c=>!c.alreadyPlanned&&!updates.some(u=>u.id===c.id)).slice(0,3).map(describeChange),
+  notes,slotLimit,reservedSupport:!!build.support,
   basis:automatic?'按公开装备与手动局势更新，优先保留已买装备和玩法核心':'原准备与后续成装参考',caution:'顺序是机制建议；先核对兵线、回城和商店，不自动购买、出售或改动保存方案。'};
 }

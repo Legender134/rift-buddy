@@ -5,6 +5,24 @@ import {confirmedDraftBans,publicDraftTeam} from './ranked-draft.mjs';
 // and are replaced transactionally by renderer-data-state.
 // Everything draft-dependent is still compared by content on every new action.
 export const RECOMMENDATION_FACTORY_FIELDS=['catalog','champions','builds','pairStatistics'];
+// Draft search reads position frequencies and matchup evidence. Item paths,
+// spells and full rune pages belong to the guide and never enter this worker.
+// Keep the source, scope, timestamp and all validation inputs of the evidence.
+export function recommendationFactoryPayload(factory){
+ const {builds}=factory;
+ if(!builds)return factory;
+ const references=Object.entries(builds).map(([key,ref])=>{
+  if(!ref?.champion||!ref.role)return [key,ref];
+  const {champion,role,patch,region,tier,scope,opponent,fetchedAt,roleSamples,runeSamples,rankedStatistics,matchups}=ref;
+  return [key,{champion,role,patch,region,tier,scope,opponent,fetchedAt,roleSamples,runeSamples,rankedStatistics,matchups}];
+ });
+ return {...factory,builds:Object.fromEntries(references)};
+}
+function replacementResult(result){
+ const {slots,id,scope,editableTargets,targets,adoptionTargets}=result;
+ const plan=result.trio||result.duo||result.creativePlan||result.creative;
+ return {slots,id,scope,editableTargets,targets,adoptionTargets,...(plan?{creative:{id:plan.id,name:plan.name}}:{})};
+}
 const trimSession=value=>!value?value:{gameId:value.gameId,localPlayerCellId:value.localPlayerCellId,allowDuplicatePicks:value.allowDuplicatePicks,bans:confirmedDraftBans(value),
  myTeam:value.myTeam?.map(player=>({cellId:player.cellId,championId:player.championId,championPickIntent:player.championPickIntent,assignedPosition:player.assignedPosition,pickState:player.pickState})),
  theirTeam:value.theirTeam?.map(player=>({cellId:player.cellId,championId:player.championId,championPickIntent:player.championPickIntent,assignedPosition:player.assignedPosition,pickState:player.pickState})),
@@ -17,6 +35,7 @@ export function splitRecommendationInput(input){
  delete conditions.factoryGeneration;delete conditions.staticRevision;
  conditions.clientSession=trimSession(conditions.clientSession);conditions.fitSession=trimSession(conditions.fitSession);
  conditions.rankedDraft=rankedInput(conditions.rankedDraft);conditions.party=partyInput(conditions.party);
+ if(conditions.replace?.result)conditions.replace={role:conditions.replace.role,result:replacementResult(conditions.replace.result)};
  if(Array.isArray(conditions.sourceRoles))conditions.sourceRoles=conditions.sourceRoles.map(row=>({champion:row.champion,role:row.role}));
  return {factory,conditions};
 }

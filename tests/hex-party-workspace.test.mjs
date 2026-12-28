@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import vm from 'node:vm';
 import game from '../data/game.json' with {type:'json'};
 import builds from '../data/hex-builds.json' with {type:'json'};
 
@@ -8,6 +10,7 @@ import {preparationEquipment} from '../src/core/complete-gear.mjs';
 import {configurationChoices} from '../src/core/configuration-choices.mjs';
 import {validatePreparation} from '../src/core/preparation.mjs';
 import {hexPartyCells,hexPartyDraft} from '../src/core/hex-party-draft.mjs';
+import {createRecommendationFamiliarityState} from '../src/core/recommendation-familiarity-state.mjs';
 import {hexDraftProfile} from '../src/core/hex-draft-profiles.mjs';
 import {characterSourceURL,dataDragonMechanicURL} from '../src/core/mechanic-source.mjs';
 import {hexChampionStatistics,normalizeHexChampionStatistics} from '../src/core/hex-champion-statistics.mjs';
@@ -27,6 +30,92 @@ test('party scope uses current public cells, keeps ordinary teammates fixed and 
  }));}
  assert.equal(model.board.find(r=>r.hero.id==='Lux').selected,'self');assert.equal(model.board.find(r=>r.hero.id==='Ashe').selected,'teammate');
  assert.deepEqual(hexPartyCells(c,[{clientCellId:2,partyManual:true,party:false},{clientCellId:0,partyManual:true,party:false}]),[0]);assert.deepEqual(c,before);
+});
+function wideBench(){
+ const c=client(),favorites=['Gangplank','Graves','JarvanIV'],excluded=new Set([...c.session.myTeam.map(p=>p.championId),...favorites.map(key)]);
+ c.party.members=c.session.myTeam.map(({cellId})=>({cellId}));
+ c.session.bench.championIds=[...data.champions.filter(h=>!excluded.has(h.key)).slice(0,47).map(h=>h.key),...favorites.map(key)];
+ return {data,client:c,history:{usage:{sampled:84,counts:{Gangplank:55,Graves:18,JarvanIV:11}},mass:.85}};
+}
+test('shared bench finds legal mains beyond hero 32 while preserving the public board and coverage',()=>{
+ const input=wideBench(),neutral=hexPartyDraft({...input,history:null}),model=hexPartyDraft(input);
+ const self=row=>row.members.find(p=>p.self).hero.id;
+ assert.equal(self(model.lineups[0]),'Gangplank');
+ assert.notEqual(self(neutral.lineups[0]),self(model.lineups[0]));
+ assert.deepEqual(new Set(model.lineups.map(self)),new Set(Object.keys(input.history.usage.counts)));
+ assert.deepEqual(model.board,neutral.board);
+ assert.deepEqual(model.lineups.map(r=>r.fit),neutral.lineups.map(r=>r.fit));
+ assert.equal(new Set(model.lineups.map(r=>r.members.map(p=>p.hero.id).sort().join())).size,6);
+ for(const row of model.lineups)assert.equal(new Set(row.members.map(p=>p.hero.key)).size,5);
+ for(const history of [{...input.history,mass:0},{usage:{sampled:2,counts:{Graves:2}}},{usage:{sampled:1,counts:{Graves:20}}}]){
+  assert.deepEqual(hexPartyDraft({...input,history}),neutral);
+ }
+});
+test('Hex main and companion show the same preferred pick and never apply it in read-only recovery',()=>{
+ const input=wideBench(),{history,...props}=input;
+ const first=html=>html.split('class="hex-party-lineup"')[1].match(/data-id="([^"]+)"/)[1];
+ assert.equal(first(hexDraftView(input)),'Gangplank');
+ assert.equal(first(companionView({...props,tab:'recommend',hexHistory:history})),'Gangplank');
+ assert.equal(hexDraftView({...input,readOnly:true}),hexDraftView({...props,readOnly:true}));
+ assert.doesNotMatch(hexDraftView(input),/sampled|familiarityMass|"counts"/);
+});
+test('a stale shared bench cannot assign a held hero to another cell or promote a disabled favorite',()=>{
+ const c=client();
+ c.session.bench.championIds.push(key('Veigar'),key('Xerath'));
+ const history={usage:{sampled:90,counts:{Veigar:45,Malphite:45}},mass:1};
+ c.eligibility={context:pickEligibilityContext(c.session),localPlayerCellId:0,receivedAt:new Date().toISOString(),pickable:[key('Lux'),key('Xerath')],disabled:[key('Malphite')]};
+ const model=hexPartyDraft({data,client:c,history});
+ assert.ok(model.lineups.length);
+ assert.equal(model.board.filter(p=>p.hero.id==='Xerath').length,1);
+ for(const row of model.lineups)for(const p of row.members){
+  assert.ok(p.hero.id==='Xerath'||p.hero.key===c.session.myTeam[p.cellId].championId);
+ }
+});
+test('Hex preferences follow a single live cell and account, freeze partial scans and drop on revocation',()=>{
+ const {client:c,history}=wideBench(),state=createRecommendationFamiliarityState();
+ const a={...history,status:'loading',session:'a'.repeat(32)},next={...a,status:'ready',usage:{sampled:20,counts:{Xerath:20}}};
+ const read=(summary,client=c,mass=.85)=>state.hexBench(client,summary,mass);
+ const first=read(a);
+ assert.deepEqual(first,history);
+ assert.equal(read(next),first);
+ assert.deepEqual(read(next,c,.5),{usage:a.usage,mass:.5});
+ const imported={...next,cached:true,basis:'current-season-screenshot'};
+ assert.deepEqual(read(imported),{usage:next.usage,mass:.85});
+ assert.equal(read(imported),read(imported));
+ assert.deepEqual(read({...a,session:'b'.repeat(32)}),history);
+ assert.deepEqual(read(next,{...c,session:{...c.session,gameId:2}}).usage,next.usage);
+ for(const invalid of [{...c,connected:false},{...c,phase:'Lobby'},{...c,mode:{id:'rift'}},
+  {...c,session:{...c.session,myTeam:[...c.session.myTeam,c.session.myTeam[0]]}}]){
+  assert.equal(read(a,invalid),null);
+  assert.deepEqual(read(a),history);
+ }
+ assert.equal(read({...a,session:''}),null);
+ assert.equal(read({...a,status:'offline',cached:true}),null);
+ assert.equal(read({...a,usage:{sampled:1,counts:{Lux:3}}}),null);
+ assert.equal(read(a,c,0),null);
+});
+test('the renderer adopts Hex history once, clears it on revocation and does not launch a Rift search',()=>{
+ const source=fs.readFileSync(new URL('../src/app.mjs',import.meta.url),'utf8');
+ const part=(a,b)=>source.slice(source.indexOf(a),source.indexOf(b,source.indexOf(a)));
+ let renders=0;
+ const context=vm.createContext({client:client(),saved:{preferences:{familiarityMass:.85}},data,
+  championUsage:null,history:{observeClient(){}},ongoing:{observeClient(){}},windowLayout:{docked:false},
+  route:'draft',results:[],offset:0,createRecommendationFamiliarityState,
+  markResultStale(){},cancelRecommendation(){},render(){renders++;},queueCompanionRecommendation(){},
+  recommendationInput:()=>assert.fail('Unexpected Rift request'),recommendationKey:()=>assert.fail('Unexpected Rift comparison')});
+ vm.runInContext(part('const recommendationFamiliarity=createRecommendationFamiliarityState();','function currentRoleEvidence(')+
+  part('function acceptChampionUsage(','const historyTooltips='),context);
+ const session='c'.repeat(32),usage={sampled:12,counts:{Xerath:12}};
+ context.acceptChampionUsage({session,revision:1,status:'loading',usage});
+ assert.equal(renders,1);
+ context.acceptChampionUsage({session,revision:2,status:'ready',usage:{sampled:40,counts:{Xerath:38,Lux:2}}});
+ assert.equal(renders,1);
+ assert.deepEqual(context.hexBenchHistory().usage,usage);
+ context.acceptChampionUsage({session:'',revision:3,status:'offline'});
+ assert.equal(context.hexBenchHistory(),null);
+ assert.equal(renders,2);
+ context.acceptChampionUsage({session,revision:2,status:'ready',usage});
+ assert.equal(context.hexBenchHistory(),null);
 });
 test('fresh local eligibility does not borrow ownership for friends, and stale restrictions are not reused',()=>{
  const c=client();c.eligibility={context:pickEligibilityContext(c.session),localPlayerCellId:0,receivedAt:new Date().toISOString(),pickable:[key('Lux')],disabled:[key('Malphite')]};

@@ -25,7 +25,7 @@ import {pregameControls} from './pregame-controls-view.mjs';
 import {publicDraftTeam,rankedDraftPolicy,selectionReferenceScope} from './core/ranked-draft.mjs';
 import {resolvedRankedDraft,enemyRolesSignature} from './core/enemy-roles.mjs';
 import {createPreparationContext} from './core/preparation-context.mjs';
-import {createRendererDataState,awaitDataOperation,hasDataRevision} from './renderer-data-state.mjs';
+import {createRendererDataState,decodeRendererSnapshot,awaitDataOperation,hasDataRevision} from './renderer-data-state.mjs';
 import {createRecommendationRunner} from './recommendation-runner.mjs';
 import {RECOMMENDATION_FACTORY_FIELDS,recommendationConditionsKey} from './core/recommendation-input.mjs';
 let enemyRolePending=false;
@@ -303,9 +303,13 @@ const history=createHistoryController({request:historyRequest,analyze:analyzeAka
 function acceptChampionUsage(value){
  if(!value||!Number.isSafeInteger(value.revision)||championUsage&&value.revision<=championUsage.revision)return;
  const accountChanged=!!championUsage&&value.session!==championUsage.session;
- const before=data?recommendationKey(recommendationInput()):null;
+ // Bench updates have no assigned lanes. Compare the adopted local profile
+ // without building a Rift search or invalidating it on every scanned page.
+ const activePreference=()=>client.mode?.id==='hex'?hexBenchHistory():recommendationKey(recommendationInput());
+ const before=data?activePreference():null;
  championUsage=value;const observed={...client,historySession:value.session||''};history.observeClient(observed);ongoing.observeClient(observed);
- if(accountChanged||before&&before!==recommendationKey(recommendationInput())){markResultStale();cancelRecommendation({releaseFactory:accountChanged});results=[];offset=0;if(data){if(windowLayout.docked||route==='draft')render();queueCompanionRecommendation();}}
+ const changed=data&&before!==activePreference();
+ if(accountChanged||changed){markResultStale();cancelRecommendation({releaseFactory:accountChanged});results=[];offset=0;if(data){if(windowLayout.docked||route==='draft')render();queueCompanionRecommendation();}}
  if(route==='history'&&data){if(!patchChampionUsage(app,value,data,{mass:saved.preferences.familiarityMass}))render();history.autoLoadOwn(client,value).catch(error=>toast(error.message,true));}
 }
 const historyTooltips=bindHistoryTooltips({document,getData:()=>data,
@@ -730,6 +734,7 @@ function queueCompanionRecommendation(){
  clearTimeout(autoRecommendTimer);
  if((!windowLayout.docked&&route!=='draft')||generating||syncing||['party','context'].includes(scope)&&!slots.some(slot=>slot.party)||['InProgress','GameStart','Reconnect','WaitingForStats','PreEndOfGame','EndOfGame'].includes(client.phase)||client.mode?.id==='hex')return;
  const key=recommendationKey(recommendationInput());if(key===autoRecommendationKey||key===resultsSignature&&results.length)return;
+ recommendationRunner?.prepareWorker();
  autoRecommendTimer=setTimeout(()=>{if((!windowLayout.docked&&route!=='draft')||generating||syncing)return;autoRecommendationKey=key;generate(false,true);},80);
 }
 function acceptWindowLayout(value){
@@ -935,7 +940,7 @@ function drainExternalState(){
 let deferredPrivacy=false;
 let dataReady=false;
 const dataState=createRendererDataState({getSource:()=>lockedBuildSource||saved?.preferences.buildSource,
- requestSnapshot:()=>api.dataSnapshot?api.dataSnapshot():api.bootstrap().then(value=>({data:value.data,revision:value.dataRevision||0})),
+ requestSnapshot:()=>api.dataSnapshot?api.dataSnapshot('game-json').then(decodeRendererSnapshot):api.bootstrap().then(value=>({data:value.data,revision:value.dataRevision||0})),
  beforeApply:change=>dataReady&&change.origin==='remote'&&!change.statusOnly?recommendationKey(recommendationInput()):null,
  onChange:acceptDataState,onError:error=>{if(dataReady)toast('资料同步未完成，继续保留已接受的资料：'+error.message,true);}});
 function acceptDataState(change,before){
@@ -1165,7 +1170,7 @@ function render(){
   const focusScope=JSON.stringify([client.connected,client.phase,client.game?.gameId||'',own,client.mode?.id||'']);
   if(plan)maybeRefreshBuild(plan.selection.id,plan.selection.role,plan.selection.mode);
   const restoreHex=preserveHexInput(app);
-  lastRenderedClient=clientRenderIdentity(client);replacingApp=true;try{app.innerHTML=companionView({data,client,heroAction:renderedHeroAction,reconnectDraft,partyRangeMode:partyRangeMode(saved.draft?.partyRangeMode),displayedRoster:companionDisplayRoster(),hexRound:hexRoundForHero(hexRoundSnapshot,companionPreview?.id)||hexRoundSnapshot.live||hexRoundSnapshot.manual,enemyRoles:saved.draft?.enemyRoles,connectionBusy:manualSyncing,slots,unassigned,enemy,bans:clientBans,scope,soloRole,playerPosition:saved.draft?.playerPosition,preselection:displayedPreselection(),style,tab:companionTab,results,ballotKeys:room?.mode!=='idle'&&room?.ballots?results.map(r=>proposalKey(roomResultProposal(r))):[],generating,error:recommendationError,preparation,plan,favorites:saved.favorites,preferences:{...saved.preferences,ongoing:{...saved.preferences.ongoing,streamer:history.state.streamer}},room,roomContent:companionTab==='room'?roomPanelHTML():'',rankings:companionTab==='rankings'?rankingContent(true):'',activePlan:activeCreativePlan,adoptedShare:lastAdoptedRoomShare,draftNotice:draftPositionNotice()||creativePlanNotice,preparationStatus:clientPreparing?{message:'正在预选并配置…'}:ownPrepared&&clientPreparationStatuses.get(clientPreparationKey(client,ownPrepared)),configurationStatus:{heroStatistics:plan?championStatisticsView(client,data,plan.selection):'',rankedAdvice:plan?rankedConfigurationAdvice(client,data,plan.selection,plan.build,saved.draft?.enemyRoles):null,pending:clientPreparing||runeApplying||!!itemSetPending,itemSetStatuses,clientControls:clientControls(plan,'companion'),refreshing:refreshingBuilds.has(configurationKey),error:buildErrors.get(configurationKey),enemyIds:publicMatchupIds(),publicContext:matchupPreparationContext(),opponentId:plan?chosenMatchupOpponent(plan.selection)?.id||'':'',matchupStatus:plan?matchupFocusStatus(plan.selection):'',opponentRefresh:plan?opponentRefreshStatus(plan.selection):{}},applied:!!preparation&&runeAppliedKeys.has(runeApplicationKey(own,preparation.build.role,preparation.build.runePage)),guideAutoShow:saved.preferences.guideAutoShow!==false,appVersion:boot.version,pairRefresh:pairRefreshStatus(),recovery:stateRecovery,taskControls:taskControls(prepared.task),taskPlan:prepared.task,taskComparing:draftComparing,claimingPosition:claiming,showAllCandidates}).replaceAll('loading="lazy"','loading="eager"');}finally{replacingApp=false;}
+  lastRenderedClient=clientRenderIdentity(client);replacingApp=true;try{app.innerHTML=companionView({data,client,hexHistory:hexBenchHistory(),heroAction:renderedHeroAction,reconnectDraft,partyRangeMode:partyRangeMode(saved.draft?.partyRangeMode),displayedRoster:companionDisplayRoster(),hexRound:hexRoundForHero(hexRoundSnapshot,companionPreview?.id)||hexRoundSnapshot.live||hexRoundSnapshot.manual,enemyRoles:saved.draft?.enemyRoles,connectionBusy:manualSyncing,slots,unassigned,enemy,bans:clientBans,scope,soloRole,playerPosition:saved.draft?.playerPosition,preselection:displayedPreselection(),style,tab:companionTab,results,ballotKeys:room?.mode!=='idle'&&room?.ballots?results.map(r=>proposalKey(roomResultProposal(r))):[],generating,error:recommendationError,preparation,plan,favorites:saved.favorites,preferences:{...saved.preferences,ongoing:{...saved.preferences.ongoing,streamer:history.state.streamer}},room,roomContent:companionTab==='room'?roomPanelHTML():'',rankings:companionTab==='rankings'?rankingContent(true):'',activePlan:activeCreativePlan,adoptedShare:lastAdoptedRoomShare,draftNotice:draftPositionNotice()||creativePlanNotice,preparationStatus:clientPreparing?{message:'正在预选并配置…'}:ownPrepared&&clientPreparationStatuses.get(clientPreparationKey(client,ownPrepared)),configurationStatus:{heroStatistics:plan?championStatisticsView(client,data,plan.selection):'',rankedAdvice:plan?rankedConfigurationAdvice(client,data,plan.selection,plan.build,saved.draft?.enemyRoles):null,pending:clientPreparing||runeApplying||!!itemSetPending,itemSetStatuses,clientControls:clientControls(plan,'companion'),refreshing:refreshingBuilds.has(configurationKey),error:buildErrors.get(configurationKey),enemyIds:publicMatchupIds(),publicContext:matchupPreparationContext(),opponentId:plan?chosenMatchupOpponent(plan.selection)?.id||'':'',matchupStatus:plan?matchupFocusStatus(plan.selection):'',opponentRefresh:plan?opponentRefreshStatus(plan.selection):{}},applied:!!preparation&&runeAppliedKeys.has(runeApplicationKey(own,preparation.build.role,preparation.build.runePage)),guideAutoShow:saved.preferences.guideAutoShow!==false,appVersion:boot.version,pairRefresh:pairRefreshStatus(),recovery:stateRecovery,taskControls:taskControls(prepared.task),taskPlan:prepared.task,taskComparing:draftComparing,claimingPosition:claiming,showAllCandidates}).replaceAll('loading="lazy"','loading="eager"');}finally{replacingApp=false;}
   const content=document.querySelector('.companion-content');content.dataset.view=view;content.dataset.disclosureScope=disclosureScope;content.dataset.focusScope=focusScope;
   renderedDisclosureScope='companion:'+disclosureScope;disclosureState.restore(renderedDisclosureScope,app);markNewRoomProposals(previousProposals);
   if(poolSelection){const input=[...app.querySelectorAll('.hex-config-pool-tabs input')].find(node=>node.name===poolSelection.name&&node.value===poolSelection.value);if(input)input.checked=true;}
@@ -2014,7 +2019,7 @@ function migrateBpPrivateSlots(previous,next,removeMissing=false){
 }
 
 function renderDraft(){
- if(client.mode?.id==='hex')return `<section class="hex-main-workspace recommendation-ui" data-scroll-key="hex-main"><div class="draft-result-actions">${ownTaskPreparation()?.selection.mode==='hex'?button('task-configuration','我的配置','','small'):''}</div>${hexDraftView({data,client,slots,clickPrepare:saved.preferences.clickPrepare!==false})}</section>`;
+ if(client.mode?.id==='hex')return `<section class="hex-main-workspace recommendation-ui" data-scroll-key="hex-main"><div class="draft-result-actions">${ownTaskPreparation()?.selection.mode==='hex'?button('task-configuration','我的配置','','small'):''}</div>${hexDraftView({data,client,slots,history:hexBenchHistory(),clickPrepare:saved.preferences.clickPrepare!==false})}</section>`;
  const roster=`<div class="task-roster slots" data-ranked="${rankedDraftPolicy(client).ranked}">${slots.map(slotHTML).join('')}</div>`;
  const eligibility=localPickEligibility(client,slots,data.champions,{scope,soloRole,playerPosition:saved.draft?.playerPosition});
  const incoming=rankedCurveView(client,data,{slots,enemyRoles:saved.draft?.enemyRoles})+(rankedCurveReplacesProposals(client,data,{slots})?'':roomBallotView(room,publicDraftContext(),data.champions,{client,heroAction:renderedHeroAction,scope,soloRole:taskOwnRole(),clientSession:client.connected?client.session:null,party:currentParty(),...publicDraftOptions(),patch:data.patch,catalogStatus:data.catalogInfo?.status,streamer:!!history.state.streamer}));
@@ -2355,6 +2360,11 @@ function markResultStale(){if(detailResult){const notice=document.getElementById
 let roleEvidenceCache=null;
 let recommendationBatch=0;
 const recommendationFamiliarity=createRecommendationFamiliarityState();
+function hexBenchHistory(){
+ if(client.mode?.id!=='hex')return null;
+ const summary=recommendationFamiliarity.summaryForRecommendation(championUsage,client.connected);
+ return recommendationFamiliarity.hexBench(client,summary,saved?.preferences?.familiarityMass);
+}
 function currentRoleEvidence(){
  const keys=[data.champions,data.runes,data.items,data.buildSources,data.builds,data.patch];
  if(!roleEvidenceCache||keys.some((value,index)=>value!==roleEvidenceCache.keys[index]))roleEvidenceCache={keys,value:buildRoleEvidence(data)};
@@ -3378,7 +3388,7 @@ document.addEventListener('error',event=>{const img=event.target;if(img.tagName!
 window.addEventListener('unhandledrejection',event=>{toast(event.reason?.message||'操作失败，请重试',true);event.preventDefault();});
 let stopDataUpdates;
 window.addEventListener('pagehide',()=>{if(appUpdateStart?.waitingSource)appUpdateStart=null;stopDataUpdates?.();dataState.dispose();});
-try{api.onHexRound?.(acceptHexRound);stopDataUpdates=api.onData?.(acceptSharedData);boot=await api.bootstrap();if(boot.appUpdate)appUpdate={...boot.appUpdate,incrementalFailed:Boolean(boot.appUpdate.incrementalFailed)};saved=boot.state;try{dataState.bootstrap({data:boot.data,revision:boot.dataRevision||0});}finally{boot.data=null;}savedBase=structuredClone(saved);stateRevision=boot.stateRevision||0;stateRecovery=saved.recovery||null;
+try{api.onHexRound?.(acceptHexRound);stopDataUpdates=api.onData?.(acceptSharedData);boot=decodeRendererSnapshot(await api.bootstrap('game-json'));if(boot.appUpdate)appUpdate={...boot.appUpdate,incrementalFailed:Boolean(boot.appUpdate.incrementalFailed)};saved=boot.state;try{dataState.bootstrap({data:boot.data,revision:boot.dataRevision||0});}finally{boot.data=null;}savedBase=structuredClone(saved);stateRevision=boot.stateRevision||0;stateRecovery=saved.recovery||null;
  history.state.streamer=saved.preferences.ongoing?.streamer===true;
  ongoing.configure(saved.preferences.ongoing||{}).catch(()=>{});
  acceptHexRound(boot.hexRound);client=boot.client||client;championUsage=boot.championUsage||null;

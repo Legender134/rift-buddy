@@ -12,10 +12,10 @@ async function run(){
  registerHooks({load(url,context,next){const result=next(url,context);if(url.replaceAll('\\','/').endsWith('/resources/app.asar/services/data-feed.mjs')){const source=Buffer.from(result.source).toString(),pattern=/export const DATA_FEED_KEYS=Object\.freeze\(\{[\s\S]*?\}\);/;assert(pattern.test(source));hooked++;return {...result,source:source.replace(pattern,'export const DATA_FEED_KEYS=Object.freeze('+JSON.stringify(fixture.keys)+');')};}return result;}});
  global.fetch=async(url,options)=>{
   const value=new URL(url);assert.equal(value.origin,'https://data.riftbuddy.dpdns.org');assert.equal(options.redirect,'error');assert.equal(options.credentials,'omit');calls++;
-  const chosen=fixture.fixtures[served];let bytes;
-  if(value.pathname==='/v3/latest.json'||/^\/(?:community|community-radar|hex-rankings|hex-items|pairs|builds-extra|abilities)\/v[12]\/latest\.json$/.test(value.pathname))return new Response(null,{status:404});
-  if(value.pathname==='/v2/latest.json'){const envelope=structuredClone(chosen.envelope);if(tamper)envelope.signature=Buffer.alloc(64).toString('base64');bytes=Buffer.from(JSON.stringify(envelope));}
-  else{assert.match(value.pathname,/^\/v2\/assets\/[a-f0-9]{64}\.json\.gz$/);bytes=Buffer.from(chosen.assets[path.basename(value.pathname,'.json.gz')],'base64');}
+  const chosen=fixture.fixtures[served],protocol='/v'+chosen.manifest.schema;let bytes;
+  if((protocol==='/v2'&&value.pathname==='/v3/latest.json')||/^\/(?:community|community-radar|hex-rankings|hex-items|pairs|builds-extra|abilities)\/v[12]\/latest\.json$/.test(value.pathname))return new Response(null,{status:404});
+  if(value.pathname===protocol+'/latest.json'){const envelope=structuredClone(chosen.envelope);if(tamper)envelope.signature=Buffer.alloc(64).toString('base64');bytes=Buffer.from(JSON.stringify(envelope));}
+  else{assert.equal(path.posix.dirname(value.pathname),protocol+'/assets');assert.match(path.posix.basename(value.pathname),/^[a-f0-9]{64}\.json\.gz$/);bytes=Buffer.from(chosen.assets[path.basename(value.pathname,'.json.gz')],'base64');}
   return new Response(bytes,{headers:{'content-length':String(bytes.length)}});
  };
  https.request=(options,callback)=>{assert.equal(options.hostname,'127.0.0.1');assert.equal(options.port,23456);assert.equal(options.method||'GET','GET');const request=new EventEmitter();request.destroy=error=>{if(error)request.emit('error',error);};request.write=()=>{writes++;throw Error('No client writes permitted');};request.end=()=>queueMicrotask(()=>{
@@ -23,7 +23,7 @@ async function run(){
   const response=new EventEmitter();response.statusCode=200;callback(response);response.emit('data',Buffer.from(JSON.stringify(value)));response.emit('end');request.emit('close');
  });return request;};
  const execFile=(_file,_args,_options,callback)=>{processReads++;if(callback)queueMicrotask(()=>callback(null,'',''));return new EventEmitter();};execFile[promisify.custom]=async()=>({stdout:'',stderr:''});cp.execFile=execFile;
- cp.spawn=file=>{assert(file.endsWith('window-observer.exe'));observer=new EventEmitter();observer.stdout=new EventEmitter();observer.stdout.setEncoding=()=>{};observer.stderr=new EventEmitter();observer.stderr.setEncoding=()=>{};observer.exitCode=null;observer.stdin={end(){observer.exitCode=0;observer.emit('exit',0);}};observer.kill=()=>observer.stdin.end();return observer;};
+ cp.spawn=file=>{assert(file.endsWith('window-observer.exe'));observer=publishObservation.createObserver();return observer;};
  require(path.join(base,'electron/main.cjs'));
  let main;await until(()=>{main=windows.find(w=>w.webContents.getURL().endsWith('/src/index.html'));return main;},'Packaged main missing');
  const js=(window,code)=>window.webContents.executeJavaScript(code,true).catch(error=>{console.error('Failed isolated renderer command:',code);throw error;}),bootstrap=window=>js(window,'window.buddy.bootstrap()'),click=(window,selector)=>js(window,`document.querySelector(${JSON.stringify(selector)}).click()`);

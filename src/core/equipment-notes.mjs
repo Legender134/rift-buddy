@@ -72,6 +72,8 @@ const requirements={
  3123:['Damage',/物理伤害.*重伤/],3916:['SpellDamage',/魔法伤害.*重伤/],3076:['Armor',/被.*攻击.*重伤/],
  3035:['Damage','ArmorPenetration',/%护甲穿透/],4630:['SpellDamage','MagicPenetration',/%法术穿透/],
  3135:['SpellDamage','MagicPenetration',/%法术穿透/],3036:['Damage','ArmorPenetration',/%护甲穿透/],
+ 3302:['Damage','AttackSpeed','ArmorPenetration','MagicPenetration',/轮换/,/护甲穿透和法术穿透/],
+ 3137:['SpellDamage','MagicPenetration',/%法术穿透/,/阵亡.*友军.*治疗/],
  3071:['Damage','ArmorPenetration',/护甲降低/],6694:['Damage','ArmorPenetration',/%护甲穿透/,/减速/],
  3156:['SpellBlock','Damage',/护盾/],3102:['SpellBlock','SpellDamage',/法术护盾/],2504:['SpellBlock',/魔法护盾/],
  3143:['Armor',/暴击/,/减速/],3075:['Armor',/被.*攻击.*重伤/],3165:['SpellDamage',/魔法伤害.*重伤/],

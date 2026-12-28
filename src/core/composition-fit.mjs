@@ -1,6 +1,7 @@
 import {conventionalRole} from './rules.mjs';
 import {sidePressureActors} from './side-pressure.mjs';
 import {saturation} from './strategy.mjs';
+import {rememberSearchValue} from './search-cache.mjs';
 
 // Curated rules only. Connections and tactics share 32 points. Larger
 // teams can be asked for more sustained output and a broader damage mix.
@@ -26,7 +27,8 @@ const relationshipKey=m=>memberKey(m)+':'+((m.p.peel?1:0)|(m.p.engage?2:0)|(m.p.
 // tags. Protection and setup must come from a different member than output.
 function relationship(a,b,graph,details,key=null){
  const cache=details?null:graph?.fitCache;
- if(cache?.has(key))return cache.get(key);
+ const prior=cache?.get(key);
+ if(prior)return prior;
  let quality=0,kind='',edge=null,control=0,mechanism=null;
  const offer=(value,label)=>{if(value>quality){quality=value;kind=label;}};
  for(const [lead,follow] of [[a,b],[b,a]]){
@@ -68,16 +70,23 @@ function relationship(a,b,graph,details,key=null){
  // The cache belongs to this graph/input only and retains scalar relations,
  // with all profile/range bits used above in the key; displayed details are
  // always recomputed. Bound it instead of retaining every searched lineup.
- if(cache&&cache.size<16384)cache.set(key,result);
+ if(cache)rememberSearchValue(cache,key,result,16384);
  return result;
 }
 
 function connectionQuality(members,graph,details){
- const best=members.map(()=>0),pairs=[],mechanisms=[],matrix=members.map(()=>members.map(()=>0));let control=0;
  const keys=!details&&graph?.fitCache?members.map(relationshipKey):null;
- for(let i=0;i<members.length;i++)for(let j=i+1;j<members.length;j++){
+ if(members.length===2){
+  // With two members the best incident edge and spanning tree coincide.
+  // Keep the weighted operations identical to the general calculation.
+  const link=relationship(members[0],members[1],graph,details,keys?keys[0]+'|'+keys[1]:null);
+  return {quality:.65*link.quality+.35*link.quality,control:link.control,
+   pairs:details&&link.quality?[link]:[],mechanisms:link.mechanism?[link.mechanism]:[]};
+ }
+ const n=members.length,best=new Array(n).fill(0),pairs=[],mechanisms=[],matrix=new Array(n*n);let control=0;
+ for(let i=0;i<n;i++)for(let j=i+1;j<n;j++){
   const link=relationship(members[i],members[j],graph,details,keys?keys[i]+'|'+keys[j]:null);
-  matrix[i][j]=matrix[j][i]=link.quality;best[i]=Math.max(best[i],link.quality);best[j]=Math.max(best[j],link.quality);
+  matrix[i*n+j]=matrix[j*n+i]=link.quality;best[i]=Math.max(best[i],link.quality);best[j]=Math.max(best[j],link.quality);
   control=Math.max(control,link.control);
   if(link.mechanism)mechanisms.push(link.mechanism);
   if(details&&link.quality)pairs.push(link);
@@ -85,10 +94,15 @@ function connectionQuality(members,graph,details){
  // A maximum spanning tree asks whether everyone can join the partnership.
  // Counting every pair would give a five-person group ten opportunities to
  // earn points and a duo only one, and reward repeated copies of one function.
- const joined=new Set([0]);let tree=0;
- while(joined.size<members.length){let value=-1,next=-1;
-  for(const i of joined)for(let j=0;j<members.length;j++)if(!joined.has(j)&&matrix[i][j]>value){value=matrix[i][j];next=j;}
-  joined.add(next);tree+=value;
+ // Keep the strongest connection from the tree to each outside member.
+ // Scores are nonnegative, so -1 marks a member already in the tree.
+ const frontier=matrix.slice(0,n);frontier[0]=-1;
+ let tree=0;
+ for(let step=1;step<n;step++){
+  let next=0;
+  for(let j=1;j<n;j++)if(frontier[j]>frontier[next])next=j;
+  tree+=frontier[next];frontier[next]=-1;
+  for(let j=1;j<n;j++)if(frontier[j]>=0)frontier[j]=Math.max(frontier[j],matrix[next*n+j]);
  }
  return {quality:.65*best.reduce((sum,v)=>sum+v,0)/members.length+.35*tree/(members.length-1),pairs,control,mechanisms};
 }
@@ -101,7 +115,8 @@ function tacticalQuality(members,connections){
   // Each offer needs a different partner. In a larger team the rest
   // must also be able to reach or contribute to the proposed play.
   const partners=(test,base,id,label)=>{
-   const count=rest.filter(m=>offensive(m)&&test(m.p)).length;
+   let count=0;
+   for(const m of rest)if(offensive(m)&&test(m.p))count++;
    if(count)offer(base*(.7+.3*count/rest.length),id,label);
   };
   if(lead.p.burst&&offensive(lead))partners(p=>p.burst||p.mobility,.81,'burst','爆发抓单，技能留给同一目标');
@@ -161,7 +176,7 @@ function readinessQuality(members){
  * details:false keeps exactly the same score while skipping presentation data.
  * expectedSize is this scoring group's planned size, never five by default.
  */
-export function compositionFit(analysis,graph,{expectedSize,details=true}={}){
+export function compositionFit(analysis,graph,{expectedSize,details=true,includeTactic=false}={}){
  const all=(analysis?.members||[]).filter(m=>m?.champion);
  const requested=Math.max(all.length,Number.isFinite(expectedSize)?Math.floor(expectedSize):all.length);
  const members=all.filter(m=>m.p?.reviewed&&m.c).sort(memberOrder);
@@ -228,7 +243,7 @@ export function compositionFit(analysis,graph,{expectedSize,details=true}={}){
  // ceiling, rather than allowing one good pair to stand in for unknown allies.
  const completeness=known/requested,rawScore=clamp((subtotal-deduction)*(.6+.4*completeness),0,100*completeness);
  const score=Math.round(rawScore);
- if(!details)return {score,rawScore,known,size:requested,confidence};
+ if(!details)return {score,rawScore,known,size:requested,confidence,...(includeTactic?{tactic:tactics}:{})};
  const strengths=[];
  const strongest=[...connections.pairs].sort((a,b)=>b.quality-a.quality||`${a.a}:${a.b}`.localeCompare(`${b.a}:${b.b}`)).slice(0,2);
  for(const link of strongest)if(link.quality>=.56){const pair=members.filter(m=>[link.a,link.b].includes(m.champion)).map(name).join('与');strengths.push(`${pair}：${link.kind}${link.edge?.current?'（已核对技能条件）':''}`);}

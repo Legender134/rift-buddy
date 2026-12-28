@@ -7,7 +7,7 @@ import {validBuildSource,buildSourceLabel,selectedBuildReference,collectBuildSou
 import {profile, RULES_PATCH, RULES_VERSION, DUOS, TRIOS} from './rules.mjs';
 import {dependencyChanges} from './catalog-review.mjs';
 import {LOADOUT_DATE,LOADOUT_PATCH,RUNE_PLANS,SKILL_PLANS,loadoutOptions,loadoutSkillPlans,comboLoadout,comboSources,mechanismRuneKeys} from './loadouts.mjs';
-import {equipmentRoute,fitsEquipmentRoute} from './route-profile.mjs';
+import {equipmentRoute,fitsEquipmentRoute,itemFeatures} from './route-profile.mjs';
 import {resolveEquipmentPlan} from './equipment-plan.mjs';
 import {ownedAugmentIds} from './augment-equipment-impact.mjs';
 import {explainEquipment} from './equipment-explanations.mjs';
@@ -22,7 +22,7 @@ import {duoPlay,duoPlayText} from './duo-plays.mjs';
 import {creativeMemberCombo,validateCreativePlan} from './creative-plan.mjs';
 import {catalogEntryRevision,catalogPlanGroups,catalogPlanCurrent} from './catalog-choice.mjs';
 import {fallbackMemberPlay} from './plan-stages.mjs';
-import {validateRunePage,validateCustomRunePage} from './rune-page.mjs';
+import {describeRunePage,validateRunePage,validateCustomRunePage} from './rune-page.mjs';
 import {isCurrentHexData,HEX_DATA_PENDING} from './hex-data-current.mjs';
 export {validateRunePage} from './rune-page.mjs';
 
@@ -138,6 +138,13 @@ export function rankedClientRoles(data){
  return result;
 }
 const conflicts=itemConflicts;
+// Source pages contain IDs and one small array. Keep editable copies
+// independent, including extra metadata from a future source schema.
+function copyRunePage(page){
+ if(!Array.isArray(page?.selectedPerkIds))return structuredClone(page);
+ for(const key in page)if(key!=='selectedPerkIds'&&page[key]&&typeof page[key]==='object')return structuredClone(page);
+ return {...page,selectedPerkIds:[...page.selectedPerkIds]};
+}
 export function getBuild(champion,role,data,selection={}) {
  let {mode='rift',variant='default',conditions=[],coreIndex=0,coreId,coreAuto,loadoutId,comboId,creativePlan,runeId,customRunePage,skillId,customSkillOrder,summonerIds,startId,bootsId,laterIds=[],bottomQuestPlan=false,sourceOpponent,sharedEquipment,catalogOverride,sharedEquipmentBase=false}=selection;
  if(sharedEquipment){const base=getBuild(champion,role,data,{mode,variant,conditions,coreIndex,coreId,coreAuto,loadoutId,comboId,creativePlan,runeId,customRunePage,skillId,customSkillOrder,summonerIds,startId,bootsId,laterIds,bottomQuestPlan,sourceOpponent,catalogOverride,sharedEquipmentBase:true});const shared=sharedEquipmentBuild(base,sharedEquipment,data);return {...shared,routeProfile:equipmentRoute({...shared,champion:champion.id,data})};}
@@ -163,7 +170,7 @@ export function getBuild(champion,role,data,selection={}) {
  coreIndex=Number.isInteger(coreIndex)&&coreIndex>=0?coreIndex:0;
  if(!Array.isArray(conditions))conditions=[];
  const p=profile(champion,mode==='hex'?undefined:role);let key=p.build;
- const mechanismRunePage=page=>{const adjusted=structuredClone(page);if(p.manaFree)adjusted.selectedPerkIds=adjusted.selectedPerkIds.map(id=>id===8226?8275:id===8009&&!ENERGY_USERS.has(champion.id)?9111:id);return adjusted;};
+ const mechanismRunePage=page=>{const adjusted=copyRunePage(page);if(p.manaFree)adjusted.selectedPerkIds=adjusted.selectedPerkIds.map(id=>id===8226?8275:id===8009&&!ENERGY_USERS.has(champion.id)?9111:id);return adjusted;};
  if(champion.id==='Ashe'&&role==='support'&&mode==='rift')key='pokeSupport';
  // Solo-lane Karma/Zilean need an AP route; selected dedicated loadouts still override this base.
  if(['Karma','Zilean'].includes(champion.id)&&role==='mid')key='mage';
@@ -214,14 +221,15 @@ export function getBuild(champion,role,data,selection={}) {
  if(requested!=='default'&&!config)selectionWarnings.push('原玩法不适用于当前英雄或位置，已使用通用配置。');
  if(config)key=config.base;
  if(config&&data.catalogInfo?.loadoutStatus?.[config.id]?.stale)selectionWarnings.push('这套专用配置关联的资料已变化，请在资料依赖复核中检查后再使用。');
- const t=structuredClone(templates[key]||templates.mage);
+ const template=templates[key]||templates.mage;
+ const t={...template,items:[...template.items],late:[...template.late],start:[...template.start]};
  if(p.manaFree&&key==='mage'&&!config){
   t.items=[...templates.apAssassin.items];t.late=[...templates.apAssassin.late];t.name='无蓝耗法术基础方案';
   t.tips='核心按法强与生存机制整理，不购买无法利用的法力上限。按自己技能的实际命中、进入与退出条件使用装备，未验证最优路线。';
  }
  if(champion.id==='Samira'||champion.id==='Nilah'){t.items=[6676,3031,3072];t.late=[3036,3026];t.runes=rune(8000,8100,[8010,9111,9103,8014,8139,8135],[5005,5008,5001]);}
  if(champion.id==='Yasuo'||champion.id==='Yone')t.runes=rune(8000,8400,[8008,9111,9104,8299,8444,8451],[5005,5008,5001]);
- if(config){t.items=[...config.items];t.boots=config.boots;t.late=(loadoutId===config.id||automaticOptional)?config.late.filter(availableLoadoutItem):[...config.late];t.name=config.name;t.tips=configurationText(config,config.why);t.runes=structuredClone(runePlans[config.runes[0]].page);}
+ if(config){t.items=[...config.items];t.boots=config.boots;t.late=(loadoutId===config.id||automaticOptional)?config.late.filter(availableLoadoutItem):[...config.late];t.name=config.name;t.tips=configurationText(config,config.why);t.runes=runePlans[config.runes[0]].page;}
  t.runes=mechanismRunePage(t.runes);
  const support=role==='support'&&mode==='rift';
  bottomQuestPlan=bottomQuestPlan===true&&role==='bottom'&&mode==='rift';
@@ -243,21 +251,34 @@ export function getBuild(champion,role,data,selection={}) {
  const fallbackStart=[...t.start],fallbackBoots=t.boots,mechanismCoreIds=!config?[...t.items]:null;
  const map=mode==='hex'?'12':'11';
  const resolve=id=>resolveGearTarget(id,data,mode,champion);
- const checkCore=core=>{const items=[],unavailable=[],conflicting=[];for(const id of core.items){if(!resolve(id))unavailable.push(id);else if(itemConflicts(id,items))conflicting.push(id);else items.push(id);}return {items,unavailable,conflicting};};
+ const checkCore=core=>{
+  const items=[],unavailable=[],conflicting=[];
+  for(const id of core.items){
+   if(!resolve(id))unavailable.push(id);
+   else if(itemConflicts(id,items))conflicting.push(id);
+   else items.push(id);
+  }
+  return {items,unavailable,conflicting};
+ };
+ const checks=mode==='rift'&&ref?ref.core.map(checkCore):[];
+ const unavailableCoreRoutes=checks.map(result=>!!(result.unavailable.length||result.conflicting.length));
  if(mode==='rift'&&coreAuto===true&&!coreId&&ref)coreIndex=0;
  if(mode==='rift'&&coreAuto===true&&!coreId&&ref?.patch===data.patch){
-  const first=checkCore(ref.core[0]);
-  if(first.unavailable.length||first.conflicting.length){
-   const next=ref.core.findIndex(core=>{const checked=checkCore(core);return !checked.unavailable.length&&!checked.conflicting.length;});
+  if(unavailableCoreRoutes[0]){
+   const next=unavailableCoreRoutes.indexOf(false);
    if(next>=0){coreIndex=next;selectionWarnings.push('来源默认核心含不可用或互斥装备，自动展示同英雄同位置的另一条完整当版核心；该路线统计仅对应所列来源。');}
    else selectionWarnings.push('当前来源没有完整可用的核心路线，以下仅保留可用装备，请自行核对。');
   }else coreIndex=0;
  }
- let unavailableCore=[],conflictingCore=[];
+ let unavailableCore=[],conflictingCore=[],selectedProfile;
  if(ref){
   const core=ref.core[Math.max(0,Math.min(ref.core.length-1,coreIndex))];
-  t.items=[...core.items];if(ref.runePage)t.runes=structuredClone(ref.runePage);t.late=[];
-  {const checked=checkCore(core);t.items=checked.items;unavailableCore=checked.unavailable;conflictingCore=checked.conflicting;}
+  if(ref.runePage)t.runes=copyRunePage(ref.runePage);
+  t.late=[];
+  const checked=checks[coreIndex]||checkCore(core);
+  t.items=checked.items;
+  unavailableCore=checked.unavailable;
+  conflictingCore=checked.conflicting;
   t.boots=ref.boots[0]?.items?.[0]||null;
   if(ref.start[0]?.items?.length)t.start=[...ref.start[0].items];
   const selected=[...t.items,...(t.boots?[t.boots]:[])],lateLimit=(support?5:bottomQuestPlan&&t.boots?7:6)-selected.length;
@@ -272,7 +293,7 @@ export function getBuild(champion,role,data,selection={}) {
   // provide separate fourth/fifth/sixth purchase groups. Keep that distinction.
   // A pooled item table does not identify the chosen core's later purchases.
   // Keep it as alternatives rather than manufacturing a six-item source build.
-  const selectedProfile=equipmentRoute({items:t.items,key,champion:champion.id,data,support});
+  selectedProfile=equipmentRoute({items:t.items,key,champion:champion.id,data,support,traits:p});
   const groups=ref.laterBasis==='all-orders'?[]:ref.later;
   if(ref.laterBasis==='all-orders')for(const id of Array.isArray(laterIds)?[...new Set(laterIds)].slice(0,lateLimit):[]){
    if(ref.later.flat().some(row=>row.items.includes(id))&&laterAvailable(id)&&!conflicts(id,selected)){t.late.push(id);selected.push(id);}
@@ -288,10 +309,10 @@ export function getBuild(champion,role,data,selection={}) {
  }
  const sourceEquipmentWarnings=[];
  if(ref?.filteredCoreCount)sourceEquipmentWarnings.push(`来源中 ${ref.filteredCoreCount} 条路线含互斥装备，已过滤；其他路线仍需核对当前装备。`);
- const routeProfile=equipmentRoute({items:t.items,key,champion:champion.id,data,support});
+ const routeProfile=selectedProfile||equipmentRoute({items:t.items,key,champion:champion.id,data,support,traits:p});
  const gear=mode==='rift'?prepareGear({data,routeProfile,champion:champion.id,role,start:t.start,boots:t.boots,fallbackStart,fallbackBoots,reference:standardRef,startId,bootsId}):null;
  if(gear){t.start=gear.start;t.boots=gear.boots;selectionWarnings.push(...gear.warnings);}
- const adaptive=hexSourceOnly?{sequence:[...t.items,...(t.boots?[t.boots]:[]),...t.late],boots:t.boots,adjustments:[],early:[],routeProfile,adapted:false}:adaptEquipment({lockedIds:[...(laterIds||[]),...(selection.lockedIds||[])],items:t.items,boots:t.boots,late:t.late,key,support,champion:champion.id,conditions,data,map,bottomQuestPlan,bootsSelected:!!gear?.selectedBootsId,sourceCombination:!!ref&&mode==='rift',conditionalFrontline:['trio-frontline','trio-jungle-frontline'].includes(config?.id)&&!coreId});
+ const adaptive=hexSourceOnly?{sequence:[...t.items,...(t.boots?[t.boots]:[]),...t.late],boots:t.boots,adjustments:[],early:[],routeProfile,adapted:false}:adaptEquipment({routeProfile,lockedIds:[...(laterIds||[]),...(selection.lockedIds||[])],items:t.items,boots:t.boots,late:t.late,key,support,champion:champion.id,conditions,data,map,bottomQuestPlan,bootsSelected:!!gear?.selectedBootsId,sourceCombination:!!ref&&mode==='rift',conditionalFrontline:['trio-frontline','trio-jungle-frontline'].includes(config?.id)&&!coreId});
  if(hexSourceOnly&&conditions.length)selectionWarnings.push('当前版本的局势调整尚未复核，保留来源配置。');
  const {adjustments}=adaptive;
  const owned=mode==='hex'?ownedAugmentIds(selection):[];
@@ -317,7 +338,7 @@ export function getBuild(champion,role,data,selection={}) {
  const seen=new Set();const equipment=sequence.map(resolve).filter(i=>{if(!i||seen.has(i.id))return false;seen.add(i.id);return true;});
  const sourceCoreChanged=!!ref&&(unavailableCore.length>0||conflictingCore.length>0||ref.core[coreIndex].items.some(id=>!equipment.some(item=>Number(item.id)===id)));
  const runeOptions=[],runeSeen=new Set();
- const addRune=(option)=>{const page=option.source==='OP.GG'?structuredClone(option.page):mechanismRunePage(option.page);
+ const addRune=(option)=>{const page=option.source==='OP.GG'?copyRunePage(option.page):mechanismRunePage(option.page);
   if(!validateRunePage(page,data.runes)||runeMechanicIssue(champion.id,page))return;const identity=page.selectedPerkIds.join('-');if(runeSeen.has(identity))return;runeSeen.add(identity);runeOptions.push({...option,page});};
  const addMechanisms=()=>{if(!p.reviewed&&!config)return;const plans=config?.runes?[...config.runes]:champion.id==='DrMundo'&&key==='tank'?(role==='jungle'?['fleet','phase','grasp']:['grasp','phase']):mechanismRuneKeys(key,champion,role);if(config&&champion.id==='DrMundo'&&key==='tank')plans.push('phase');for(const id of plans){
   if(['aftershock','glacial'].includes(id)&&['DrMundo'].includes(champion.id))continue;
@@ -389,16 +410,30 @@ export function getBuild(champion,role,data,selection={}) {
  if(hexSourceOnly&&!spells.manual&&(!Array.isArray(ref.summoners)||ref.summoners.length!==2||new Set(ref.summoners).size!==2||!ref.summoners.every(id=>spells.options.includes(id)))){spells.ids=[];spells.warnings=['来源未提供当前可用的召唤师技能，请自行选择。'];}
  selectionWarnings.push(...spells.warnings);
  const sourceSummonerOptions=mode==='rift'?(standardRef?.sourceSummonerOptions||[]).filter(o=>o.ids.every(id=>spells.options.includes(id))).map(o=>({...o,patch:standardRef.patch,source:'OP.GG',sourceLabel:referenceLabel(standardRef)})):[];
- const laterOptions=ref?.laterBasis==='all-orders'?ref.later.flat().filter(row=>row.items.length===1&&row.items.every(id=>{
-  const item=data.items[id];return item&&!conflicts(id,t.items)&&id!==t.boots&&!item.tags?.some(t=>['Boots','Consumable','Trinket','Lane','Jungle'].includes(t))&&!item.requiredAlly&&(!item.requiredChampion||item.requiredChampion===champion.id)&&!item.into?.some(child=>data.items[child]?.maps?.[map]&&data.items[child]?.inStore&&!data.items[child]?.specialRecipe);
- })).map(row=>({...row,items:row.items.map(resolve).filter(Boolean)})).filter(row=>row.items.length).map(row=>({...row,fitsRoute:fitsEquipmentRoute(row.items[0],adaptive.routeProfile),...explainEquipment({data,hero:champion,profile:adaptive.routeProfile,item:row.items[0],slot:'后续'})})).sort((a,b)=>Number(t.late.includes(Number(b.items[0].id)))-Number(t.late.includes(Number(a.items[0].id)))||Number(b.fitsRoute)-Number(a.fitsRoute)||b.samples-a.samples):[];
+ const laterOptions=[];
+ if(ref?.laterBasis==='all-orders'){
+  for(const group of ref.later)for(const row of group){
+   if(row.items.length!==1)continue;
+   const id=row.items[0],record=data.items[id];
+   if(!record||conflicts(id,t.items)||id===t.boots||record.tags?.some(tag=>['Boots','Consumable','Trinket','Lane','Jungle'].includes(tag))||
+      record.requiredAlly||record.requiredChampion&&record.requiredChampion!==champion.id||
+      record.into?.some(child=>data.items[child]?.maps?.[map]&&data.items[child]?.inStore&&!data.items[child]?.specialRecipe))continue;
+   const item=resolve(id);
+   if(!item)continue;
+   const features=itemFeatures(item);
+   laterOptions.push({...row,items:[item],fitsRoute:fitsEquipmentRoute(item,adaptive.routeProfile,features),
+    ...explainEquipment({data,hero:champion,profile:adaptive.routeProfile,item,features,slot:'后续'})});
+  }
+  laterOptions.sort((a,b)=>Number(t.late.includes(Number(b.items[0].id)))-Number(t.late.includes(Number(a.items[0].id)))||
+   Number(b.fitsRoute)-Number(a.fitsRoute)||b.samples-a.samples);
+ }
  const selectedLaterIds=ref?.laterBasis==='all-orders'?t.late.filter(id=>equipment.some(i=>Number(i.id)===id)):[];
  const unavailableLaterOptions=mode==='rift'&&Array.isArray(laterIds)?[...new Set(laterIds)].filter(id=>!selectedLaterIds.includes(id)).map(id=>({id,name:data.items[id]?.name||`旧版装备 #${id}`})):[];
  const equipmentDecisions=equipment.map(item=>{
   const hit=hexEquipmentPlan?.items.find(i=>i.id===item.id);
   return hit||{id:item.id,...explainEquipment({data,hero:champion,profile:adaptive.routeProfile,item,slot:item.id===boots?'鞋子':t.late.includes(item.id)?'后续':'核心',change:adjustments.find(a=>a.id===item.id)})};
  });
- return {key,equipmentDecisions,hexEquipmentPlan,lockedIds:selection.lockedIds||[],dataPatch:data.patch,sourceOpponent:scopedRef?.opponent||null,title:ref?(referenceStale?'旧版本常用参考':mode==='hex'?'海克斯常用配置':scopedRef?'所选对手统计参考':'本版本常用配置'):t.name,champion:champion.id,role,mode,selectedCoreIndex:coreIndex,selectedCoreId:ref?'core-'+ref.core[coreIndex].items.join('-'):null,mechanismCoreIds:!ref&&!config?mechanismCoreIds:null,sourceCoreChanged,unavailableCoreRoutes:mode==='rift'&&ref?ref.core.map(core=>{const checked=checkCore(core);return !!(checked.unavailable.length||checked.conflicting.length);}):[],items:equipment,laterOptions,selectedLaterIds,unavailableLaterOptions,start:t.start.filter(id=>id!==3865).map(resolve).filter(Boolean),granted:support?[data.items[3865]].filter(Boolean):[],boots,adapted:adaptive.adapted,
+ return {key,equipmentDecisions,hexEquipmentPlan,lockedIds:selection.lockedIds||[],dataPatch:data.patch,sourceOpponent:scopedRef?.opponent||null,title:ref?(referenceStale?'旧版本常用参考':mode==='hex'?'海克斯常用配置':scopedRef?'所选对手统计参考':'本版本常用配置'):t.name,champion:champion.id,role,mode,selectedCoreIndex:coreIndex,selectedCoreId:ref?'core-'+ref.core[coreIndex].items.join('-'):null,mechanismCoreIds:!ref&&!config?mechanismCoreIds:null,sourceCoreChanged,unavailableCoreRoutes,items:equipment,laterOptions,selectedLaterIds,unavailableLaterOptions,start:t.start.filter(id=>id!==3865).map(resolve).filter(Boolean),granted:support?[data.items[3865]].filter(Boolean):[],boots,adapted:adaptive.adapted,
   loadoutId:config?.id||'default',loadoutOptions:availableLoadouts.map(option=>({...option,why:configurationText(option,option.why)})),configurationNote:config?configurationText(config,config.why):null,configurationTextPatch:config?.patch||null,configurationTextDate:config?.reviewedAt||null,configurationSources:config?.sources||[],combo:duo?{...(creative?{origin:'creative',creativePlan:validateCreativePlan(creative),dataVersion:creative.dataVersion,rulesVersion:creative.rulesVersion,createdAt:creative.createdAt,verified:false}:{}),id:duo.id,title:duo.name,patch:duo.patch,reviewedAt:duo.reviewedAt,plan:duo.plan,risk:play?.risk||duo.risk,sources:comboSources(duo),preferred,members:(duo.members||[{champion:duo.carry,role:'bottom'},{champion:duo.support,role:'support'}]).filter(m=>m.champion!==champion.id),ownJob:play?.ownJob||duo.members?.find(m=>m.champion===champion.id&&m.role===role)?.job||null,steps:play?.steps||duo.steps||[],window:play?.window||duo.window||null,early:play?.early||duo.early||null,economy:play?.economy||duo.economy||null,play}:null,runeOptions,selectedRuneId:chosenRune?.id||null,selectedRune:chosenRune||null,selectionWarnings,sourceEquipmentWarnings,
   support,early:[...new Set([...(config?.early?.filter(id=>!(loadoutId===config.id||automaticOptional)||availableLoadoutItem(id))||ref?.core[Math.min(ref.core.length-1,coreIndex)]?.early||[]),...adaptive.early])].filter(id=>!t.start.includes(id)).map(resolve).filter(Boolean),runePage:valid&&mode==='rift'?runePage:null,runeValid:valid,summoners:spells.ids,summonerOptions:spells.options,sourceSummonerOptions,selectedSummonerIds:spells.selectedSummonerIds,summonerManual:spells.manual,hasManualSummoners:summonerIds!==undefined,
   skillChoices,defaultSkillId:defaultSkill?.id||null,selectedSkillId:selectedSkill?.id||null,selectedSkill,skillOrder:selectedSkill?.order||null,skillMechanism:hexSourceOnly?'':skillMechanismNote(champion.id),attributePlan:hexSourceOnly?null:attributePreparation(champion.id),priority:champion.id==='Aphelios'?null:hexSourceOnly?ref.priority:selectedSkill?selectedSkill.priority||orderPriority(selectedSkill.order,champion.id):config?.priority||ref?.priority||skillOrders[champion.id]||null,first:hexSourceOnly||champion.id==='Aphelios'?null:selectedSkill?.order.slice(0,3)||config?.first||(champion.id==='Udyr'?(role==='jungle'?'QRW':'RWR'):champion.id==='Qiyana'&&role==='jungle'?'QWE':firstLevels[champion.id])||null,tips:mode==='hex'||!support?t.tips.replace(/保留辅助装升级位。|辅助位保留工资装升级位。/g,''):t.tips,adjustments,
@@ -410,7 +445,6 @@ export function getBuild(champion,role,data,selection={}) {
  };
 }
 export function buildAsText(build, champion, data) {
- const runeNames=new Map(data.runes.flatMap(t=>t.slots.flatMap(s=>s.runes.map(r=>[r.id,r.name]))));
  return [
   `${champion.name} · ${build.title} · 资料 ${data.version}`,
   build.combo?`组合：${build.combo.title}；${build.combo.plan}`:'',
@@ -420,7 +454,7 @@ export function buildAsText(build, champion, data) {
   build.granted?.length?`位置任务：${build.granted.map(i=>i.name).join('、')}由峡谷辅助任务自动给予，以客户端正式位置为准。`:'',
   `装备：${build.items.map(i=>i.name+(i.purchaseBase?`（购买${i.purchaseBase.name}后升级）`:'')).join(' → ')}${build.support?'（另保留辅助装升级位）':''}`,
   build.early?.length?`提前购买：${build.early.map(i=>i.name).join('、')}`:'',
-  build.runePage?`符文：${build.runePage.selectedPerkIds.map(id=>runeNames.get(id)||SHARDS[id]).join(' / ')}`:build.mode==='hex'?'海克斯模式请以局内强化选择和实际规则为准。':'符文暂不可用，请核对当前资料版本。',
+  build.runePage?`符文：${describeRunePage(build.runePage,data.runes,SHARDS).map(r=>r.name).join(' / ')}`:build.mode==='hex'?'海克斯模式请以局内强化选择和实际规则为准。':'符文暂不可用，请核对当前资料版本。',
   build.selectedRune?`符文选择：${build.selectedRune.name}；${build.selectedRune.when}`:'',
   build.summoners.length?`召唤师技能：${build.summoners.map((id,index)=>(index?'F':'D')+' '+data.spells[id].name).join(' / ')}`:'',
   build.attributePlan?`属性加点：${attributeReference(build.attributePlan,build.dataPatch)}；${build.attributePlan.action} ${build.attributePlan.note}（${build.attributePlan.source} · ${build.attributePlan.patch}）`:build.skillOrder?`加点节点（前 ${build.skillOrder.length} 个技能点）：${build.skillOrder.split('').join(' > ')}；${build.selectedSkill?.when||'根据实时已点技能继续补齐。'}`:build.priority?`加点优先：${build.priority.split('').join(' > ')}；常规英雄通常优先 R，一级技能按对线或入侵调整。`:'',

@@ -419,8 +419,13 @@ test('C-P1-01 bundled three-by-three offers validate the snapshot once, with exa
  const run=()=>evaluateHexOffers({data:{...data,hexBuilds:builds},hero,offers:[1180,1390,3081],owned:[1047,1029,1056]});
  const result=run();
  assert.equal(result.bestId,1180);
+ // Bundled Ahri, three positive posteriors. With no pair or item bonus,
+ // raw = 4.3*d*(1-80/(400+n)) + f*160/(160+n), for f = 2, 4, 0.
+ // 100/(1+exp(-raw/25)) gives 64.130119, 59.271971 and 60.462757.
+ assert.deepEqual(result.cards.map(c=>[c.id,c.games,c.posterior.delta,c.equipmentScore]),[
+  [1180,573,3.57,0],[1390,1122,2.18,0],[3081,1088,2.61,0]]);
  assert.deepEqual(result.cards.map(c=>[c.id,c.score,c.rankingScore,c.comboStat]),[
-  [1180,63.54,63.54,null],[1390,61.89,61.89,null],[3081,58.85,58.85,null]]);
+  [1180,64.13,64.13,null],[1390,59.27,59.27,null],[3081,60.46,60.46,null]]);
  assert.equal(scans,1);
  benchmark(t,'Hex offers',run);
  assert.equal(scans,1);
@@ -440,14 +445,15 @@ test('C-P1-02 compact scoring equals full explanations across all bundled champi
 });
 
 test('C-P1-02 worker search preserves exact scores and ordering for multiple scopes and styles',t=>{
- // Captured independently from Algorithm V2 (f70577e0) with the bundled 16.24.1 data and the same inputs.
+ // Public pressure now contributes once per distinct opponent. These
+ // 16.24.1 rows were checked against eager rendering and independent sums.
  const cases=[
-  ['party','fun',enemies,[['Seraphine,Varus,Rakan',67.230666],['Lucian,Veigar,Leona',66.269171],['Diana,Caitlyn,Brand',66.107236],
-   ['Vex,Samira,Morgana',65.499862],['Cassiopeia,Corki,TahmKench',66.022196],['Gragas,MissFortune,Zyra',67.111841]]],
-  ['bot','balanced',['Jinx','Zed'],[['Ashe,Seraphine',65.42947],['MissFortune,Neeko',65.179477],['Varus,Rell',64.236147],
-   ['Seraphine,Maokai',63.491897],['Varus,Rakan',65.331952],['Samira,Heimerdinger',62.695897]]],
-  ['context','wild',['Ornn','Ashe','Sona'],[['Viktor,Corki,Rakan',67.46214],['Irelia,Swain,Neeko',65.949832],['Azir,Lucian,Galio',66.404208],
-   ['Zyra,Jhin,Janna',66.044932],['Diana,Caitlyn,Maokai',64.995658],['Syndra,Samira,Zyra',64.912585]]],
+  ['party','fun',enemies,[['Seraphine,Varus,Rakan',66.430666],['Malzahar,Senna,Galio',65.527644],['Diana,Caitlyn,Brand',64.907236],
+   ['Vex,Samira,Morgana',64.699862],['Cassiopeia,Corki,TahmKench',65.222196],['Yone,Twitch,Blitzcrank',64.015706]]],
+  ['bot','balanced',['Jinx','Zed'],[['Ashe,Seraphine',64.42947],['MissFortune,Morgana',63.823027],['Seraphine,Pyke',63.949137],
+   ['Tristana,Amumu',62.236147],['Ezreal,Lux',63.339897],['Yunara,Rakan',64.412147]]],
+  ['context','wild',['Ornn','Ashe','Sona'],[['Viktor,Corki,Rakan',66.128807],['Zyra,Jhin,Janna',64.711599],['Gragas,Nilah,Xerath',64.420145],
+   ['Brand,Yunara,Thresh',65.104385],['Diana,Caitlyn,Maokai',62.662325],['Syndra,Samira,Zyra',63.245918]]],
   ['solo','balanced',[],[['Darius',57.8],['Fiora',57.8],['Sett',57.2],
    ['Camille',57.8],['Zaahen',57.2],['Renekton',57.8]]],
  ];

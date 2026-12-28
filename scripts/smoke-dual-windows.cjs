@@ -4,7 +4,21 @@ const publishObservation=require('./smoke-window-observation.cjs');
 const fs=require('node:fs/promises'),path=require('node:path'),assert=require('node:assert/strict'),https=require('node:https'),cp=require('node:child_process'),{EventEmitter}=require('node:events');
 const root=path.resolve(process.env.RIFT_BUDDY_USER_DATA),windows=[],handlers=new Map(),shortcuts=new Map();let startupHeld=false,resumeStartup=null,startupCatalogRevision=0,bootstrapCalls=0,trayMenu=null,resumeDialog=null,holdDerivedMainId=null,resumeDerived=null,derivedRaceRejections=0,mockClientOffline=false,holdClientStatus=false,resumeClientStatus=null;
 // All test windows stay hidden. No real LCU, native observer or source requests.
-app.on('browser-window-created',(_event,window)=>{windows.push(window);window.show=()=>{};window.showInactive=()=>{};window.focus=()=>{};window.fixtureHideCount=0;const hide=window.hide.bind(window);window.hide=()=>{window.fixtureHideCount++;hide();};window.webContents.setBackgroundThrottling(false);});globalShortcut.register=(key,callback)=>{shortcuts.set(key,callback);return false;};
+app.on('browser-window-created',(_event,window)=>{
+ windows.push(window);
+ // Only a visible main window is eligible for automatic game-time release.
+ // Preserve this lifecycle while keeping the real BrowserWindow off screen.
+ const hide=window.hide.bind(window);
+ window.nativeVisible=window.isVisible.bind(window);
+ let visible=false;
+ window.isVisible=()=>visible;
+ window.show=window.showInactive=()=>{visible=true;};
+ window.focus=()=>{};
+ window.fixtureHideCount=0;
+ window.hide=()=>{visible=false;window.fixtureHideCount++;hide();};
+ window.webContents.setBackgroundThrottling(false);
+});
+globalShortcut.register=(key,callback)=>{shortcuts.set(key,callback);return false;};
 const setMenu=Tray.prototype.setContextMenu;Tray.prototype.setContextMenu=function(menu){trayMenu=menu;return setMenu.call(this,menu);};dialog.showOpenDialog=()=>new Promise(resolve=>{resumeDialog=resolve;});
 const handle=ipcMain.handle.bind(ipcMain);ipcMain.handle=(name,handler)=>{handlers.set(name,handler);handle(name,async(...args)=>{if(name==='bootstrap')bootstrapCalls++;if(name==='room-status'&&!startupHeld){startupHeld=true;await new Promise(resolve=>{resumeStartup=resolve;});}if(name==='client-status'&&mockClientOffline)return {connected:false,phase:'Offline',message:'隔离连接断开'};if(name==='client-status'&&holdClientStatus)await new Promise(resolve=>{resumeClientStatus=resolve;});const held=name==='save-state'&&args[0].sender.id===holdDerivedMainId&&args[1]?.draft?.soloRole==='jungle'&&!args[1]?.draft?.playerPosition;if(held){holdDerivedMainId=null;await new Promise(resolve=>{resumeDerived=resolve;});}try{return await handler(...args);}catch(error){if(held&&/选人配置同时发生变化/.test(error.message))derivedRaceRejections++;throw error;}});};
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
@@ -29,7 +43,7 @@ async function run(){
   assert.equal(options.path,'/lol-perks/v1/pages/44');assert.equal(options.method,'PUT');writes++;page={...JSON.parse(options.body),id:44,isEditable:true};return page;
  };
  https.request=(options,callback)=>{const req=new EventEmitter();req.write=body=>{options.body=body;};req.end=()=>queueMicrotask(()=>{const send=()=>{try{const result=output(options),res=new EventEmitter();res.statusCode=200;callback(res);res.emit('data',Buffer.from(JSON.stringify(result)));res.emit('end');req.emit('close');}catch(error){req.emit('error',error);}};if(holdRune&&options.method==='PUT')resumeRune=send;else send();});req.destroy=error=>{if(error)req.emit('error',error);};return req;};
- cp.spawn=file=>{assert.ok(file.endsWith('window-observer.exe'),'Unexpected native subprocess');observer=new EventEmitter();observer.stdout=new EventEmitter();observer.stdout.setEncoding=()=>{};observer.stdin={end(){observer.exitCode=0;observer.emit('exit',0);}};observer.exitCode=null;observer.kill=()=>observer.stdin.end();return observer;};
+ cp.spawn=file=>{assert.ok(file.endsWith('window-observer.exe'),'Unexpected native subprocess');observer=publishObservation.createObserver();return observer;};
  cp.execFile=(file,args,options,callback)=>{assert.ok(file.endsWith('csc.exe'),'Unexpected native compilation');queueMicrotask(()=>(typeof options==='function'?options:callback)?.(null,'',''));return new EventEmitter();};
  require(path.join(base,'electron/main.cjs'));
  let main,side;await until(()=>{main=windows.find(w=>!w.isDestroyed()&&w.webContents.getURL().endsWith('/src/index.html'));return main;},'Main window missing');
@@ -40,6 +54,10 @@ async function run(){
  await until(()=>resumeStartup,'Renderer did not reach the held startup call');
  const startupEvent={sender:main.webContents,senderFrame:main.webContents.mainFrame};
  const startupBefore=await handlers.get('data-snapshot')(startupEvent),startupEntry=structuredClone(startupBefore.data.catalog.duos[0]);
+ const packed=await handlers.get('data-snapshot')(startupEvent,'game-json');
+ const {decodeRendererSnapshot}=await import(pathToFileURL(path.join(base,'src/renderer-data-state.mjs')));
+ assert.ok(packed.jsonFields?.includes('hexBuilds'),'Expected the actual packaged game tables to use the compact path');
+ assert.deepEqual(decodeRendererSnapshot(packed),startupBefore,'Serialized game tables must preserve the full data snapshot');
  startupEntry.id='local-startup-fixture';startupEntry.name='启动更新甲';
  const startupFirst=await handlers.get('catalog-personal')(startupEvent,startupEntry);
  startupEntry.name='启动更新乙';const startupLast=await handlers.get('catalog-personal')(startupEvent,startupEntry);
@@ -125,16 +143,24 @@ async function run(){
  await click(main,'[data-action=close]');await click(main,'[data-action=navigate][data-route=draft]');await js(main,'window.buddy.presentation({field:"textScale",value:1})');
  const beforeBootstrap=bootstrapCalls,beforeRequests=requests;for(let n=0;n<5;n++)snapshot();await delay(350);assert.equal(bootstrapCalls,beforeBootstrap,'Observer ticks re-bootstrap full data');assert.equal(requests,beforeRequests,'Observer ticks duplicate client/source polling');
  // Each fold action targets its own window and has an independent restore tab.
+ // The narrow-theme test above deliberately resizes the content area.
+ // Native frames round separately at fractional DPI. Check placement after
+ // that resize, then require an exact restore of the frame that was folded.
+ const beforeFold=side.getBounds();
+ for(const key of Object.keys(initialBounds))assert.ok(Math.abs(beforeFold[key]-initialBounds[key])<=3,'Theme resize changed sidebar '+key);
  const mainHides=main.fixtureHideCount,sideHides=side.fixtureHideCount;
  await click(main,'[data-action=window-fold]');await until(()=>main.fixtureHideCount===mainHides+1,'Main fold did not hide main');assert.equal(side.fixtureHideCount,sideHides,'Main fold must not hide sidebar');
- let mainPeek;await until(async()=>{for(const w of windows.filter(w=>!w.isDestroyed()&&w.webContents.getURL().endsWith('/src/peek.html')))if(await js(w,'window.windowPeek.bootstrap().then(p=>p.title==="完整助手")')){mainPeek=w;return true;}return false;},'Main restore tab missing');
+ // A restored tab is hidden immediately but may still be in the window
+ // list until disposal. Its renderer can disappear during a bootstrap call.
+ const visibleTabs=()=>windows.filter(w=>!w.isDestroyed()&&w.isVisible()&&w.webContents.getURL().endsWith('/src/peek.html'));
+ let mainPeek;await until(async()=>{for(const w of visibleTabs())if(await js(w,'window.windowPeek.bootstrap().then(p=>p.title==="完整助手")')){mainPeek=w;return true;}return false;},'Main restore tab missing');
  await click(mainPeek,'#restore');assert.deepEqual(main.getBounds(),normal);assert.equal(side.fixtureHideCount,sideHides);
  await click(side,'[data-action=window-fold]');await until(()=>side.fixtureHideCount===sideHides+1,'Sidebar fold did not hide sidebar');assert.equal(main.fixtureHideCount,mainHides+1,'Sidebar fold must not hide main');
- let sidePeek;await until(async()=>{for(const w of windows.filter(w=>!w.isDestroyed()&&w.webContents.getURL().endsWith('/src/peek.html')))if(await js(w,'window.windowPeek.bootstrap().then(p=>p.title==="选人侧栏")')){sidePeek=w;return true;}return false;},'Sidebar restore tab missing');
- await click(sidePeek,'#restore');assert.deepEqual(side.getBounds(),initialBounds);
+ let sidePeek;await until(async()=>{for(const w of visibleTabs())if(await js(w,'window.windowPeek.bootstrap().then(p=>p.title==="选人侧栏")')){sidePeek=w;return true;}return false;},'Sidebar restore tab missing');
+ await click(sidePeek,'#restore');assert.deepEqual(side.getBounds(),beforeFold);
  await until(()=>mainPeek.isDestroyed()&&sidePeek.isDestroyed(),'Restored fold tabs retained hidden renderers');
  await click(main,'[data-action=window-fold]');let nextPeek;
- await until(()=>{nextPeek=windows.find(w=>!w.isDestroyed()&&w.webContents.getURL().endsWith('/src/peek.html'));return nextPeek;},'Main fold did not recreate its restore tab');
+ await until(()=>{nextPeek=visibleTabs()[0];return nextPeek;},'Main fold did not recreate its restore tab');
  await until(()=>js(nextPeek,'!!document.querySelector("#restore")'),'Recreated restore tab did not load');await click(nextPeek,'#restore');
  await until(()=>nextPeek.isDestroyed(),'Recreated tab renderer was not released after restore');assert.deepEqual(main.getBounds(),normal);
  // Actual UI edits cross renderer boundaries, with independent draft and hero fields.
@@ -179,8 +205,9 @@ async function run(){
  await assert.rejects(handlers.get('apply-runes')(event(main),{},context),/正在应用|配置正在处理/);resumeRune();holdRune=false;await until(()=>writes===1,'Mock rune write missing');await until(()=>js(main,'window.__runeEvents.some(event=>event.rune)||document.querySelector(".configuration-current")&&window.__runeEvents.length>0'),'Rune confirmation did not reach main');
  const both=metrics(),heaps={};for(const [name,window] of [['main',main],['sidebar',side]]){window.webContents.debugger.attach('1.3');heaps[name]={before:await window.webContents.debugger.sendCommand('Runtime.getHeapUsage')};await window.webContents.debugger.sendCommand('HeapProfiler.collectGarbage');heaps[name].after=await window.webContents.debugger.sendCommand('Runtime.getHeapUsage');window.webContents.debugger.detach();}await delay(200);const afterGC=metrics();
  await fs.writeFile(path.join(root,'main.png'),(await main.webContents.capturePage(undefined,{stayHidden:true,stayAwake:true})).toPNG());await fs.writeFile(path.join(root,'sidebar.png'),(await side.webContents.capturePage(undefined,{stayHidden:true,stayAwake:true})).toPNG());
+ assert(main.isVisible()&&!main.nativeVisible(),'Game transition requires a virtually visible main with a hidden native window');
  const savedBeforeGame=await js(main,'window.buddy.bootstrap().then(b=>b.state)'),busyDialog=js(main,'window.buddy.chooseDirectory()');await until(()=>resumeDialog,'In-flight dialog fixture did not start');
- phase='GameStart';await js(main,'window.buddy.client(true)');assert.equal(side.isDestroyed(),true);assert.deepEqual(main.getBounds(),normal);await delay(1400);assert.equal(main.isDestroyed(),false,'Main renderer was destroyed during an in-flight IPC');const gameBeforeMainRelease=metrics();resumeDialog({canceled:true,filePaths:[]});await busyDialog;
+ phase='GameStart';await js(main,'window.buddy.client(true)');assert(!main.isVisible()&&!main.nativeVisible());assert.equal(side.isDestroyed(),true);assert.deepEqual(main.getBounds(),normal);await delay(1400);assert.equal(main.isDestroyed(),false,'Main renderer was destroyed during an in-flight IPC');const gameBeforeMainRelease=metrics();resumeDialog({canceled:true,filePaths:[]});await busyDialog;
  await until(()=>main.isDestroyed(),'Hidden main renderer was not released after operations settled');await delay(300);const game=metrics();assert.equal(game.surfaces.length,0);
  const mainWindow=()=>windows.find(w=>!w.isDestroyed()&&w.webContents.getURL().endsWith('/src/index.html'));
  const gameSnapshot=()=>publishObservation(observer,{game:{...screen.dipToScreenRect(null,anchor),foreground:true,minimized:false}});
@@ -196,6 +223,7 @@ async function run(){
  // if the player closed the explicitly reopened window while that read began.
  phase='Lobby';const returnToLobby=handlers.get('client-status')(event(main),true);main.destroy();await returnToLobby;await until(()=>{main=mainWindow();return main;},'Returning from game did not recreate main');await until(()=>js(main,'!!document.querySelector("#solo-role")'),'Lobby main UI missing');assert.equal(writes,1);assert.equal(sourceFetches,0);
  const report={passed:true,source,archiveSha256:release?.archiveSha256||null,autoSync:savedBeforeGame.preferences.autoSync,dualSurfacesLoaded:true,fixedWidth:440,heightMatchesClient:true,stableRounding:true,mainBoundsPreserved:true,mutualLaneSync:true,concurrentUnrelatedSaveMerged:true,conflictingDraftRejected:true,topFrameGuard:true,explicitRuneClickOnly:true,crossWindowRuneConfirmation:true,sidebarRendererReleasedInGame:true,mainRendererReleasedInGame:true,inFlightOperationPreventsRelease:true,trayAndHotkeyRecreateMain:true,explicitReopenNotAutoHidden:true,savedStateRetainedAfterRecreate:true,lobbyRecreatesMain:true,noTickBootstrap:true,noTickRequests:true,actualRuneWrites:false,loopbackSocketsMocked:true,windowGeometryMocked:true,testWindowsHidden:true,memory:{mainOnly,both,afterGC,heaps,gameBeforeMainRelease,game}};
+ report.gameTableRoundTrip=true;
  report.startupBufferedCatalogRevision=startupCatalogRevision;report.startupRuleIndexCurrent=true;report.initialCandidatesWithoutExtraRead=true;report.sidebarNavigationToMain=true;report.backgroundInferencePreservesExplicitLane=true;report.independentFoldAndRestore=true;report.restoredPeekRenderersReleased=true;report.restoreTabRecreatedOnNextFold=true;
  report.footerConnectionAction=true;report.footerReconnectEnablesSync=true;report.footerHeight=footerHeight;report.connectionClickRuneWrites=0;report.gameTransportLossKeepsMainHidden=true;
  report.actualDragKeepsPlayerAndUsMarkAcrossRepeatedSync=true;

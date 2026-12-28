@@ -5,10 +5,19 @@ export function applyPresentation(value,{theme=true}={}){
  const p=normalizePresentation(value),root=document.documentElement;
  root.style.setProperty('--text-scale',p.textScale);
  if(!theme||root.dataset.theme===p.theme)return;
+ const previous=root.dataset.theme,next=getTheme(p.theme);
  for(const [key,color] of Object.entries(themeVariables(p.theme)))root.style.setProperty(key,color);
- root.style.setProperty('--rb-on-accent',getTheme(p.theme).scheme==='light'?'#ffffff':'#07131b');
+ root.style.setProperty('--rb-on-accent',next.scheme==='light'?'#ffffff':'#07131b');
  root.dataset.theme=p.theme;
- if(!root.classList.contains('hud-window'))root.style.colorScheme=getTheme(p.theme).scheme;
+ if(!root.classList.contains('hud-window'))root.style.colorScheme=next.scheme;
+ // Switching light/dark must change ink and background together. A hidden
+ // window can hold a button's old color at frame zero until it is shown.
+ if(previous&&getTheme(previous).scheme!==next.scheme){
+  for(const a of document.getAnimations?.()||[]){
+   const key=a.transitionProperty;
+   if(a.playState==='running'&&(key==='color'||key?.endsWith('-color')))a.finish();
+  }
+ }
 }
 export function themeDialog(value){
  const selected=normalizePresentation(value).theme;

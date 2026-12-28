@@ -14,7 +14,7 @@
  padding: 0 6px 0 9px;
  -webkit-app-region: drag;
 }
-#jungle-root > header b {flex: 1; white-space: nowrap}
+#jungle-root > header b {flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap}
 .jungle-toolbar {display: flex; flex: none; gap: 2px; -webkit-app-region: no-drag}
 #jungle-root button {
  min-width: 0;
@@ -108,6 +108,7 @@
  border-radius: 6px;
  background: var(--hud-header);
 }
+.jungle-map-box.is-rotation {height: calc(80px * var(--text-scale))}
 .jungle-map {display: block; width: 100%; height: 100%; min-height: 0}
 .jungle-map image {opacity: .66}
 .jungle-map polyline {fill: none; stroke: var(--rb-ours); stroke-width: 6; stroke-dasharray: 12 10}
@@ -119,14 +120,17 @@
 .jungle-map .current text {fill: var(--rb-on-accent)}
 .jungle-map-unknown {padding: 8px; line-height: 1.4; color: var(--hud-muted); text-align: center}
 
+.jungle-preparation {
+ color: var(--jungle-action);
+ border-inline-start: 2px solid var(--rb-ours);
+ padding-inline-start: 5px;
+ margin-block: 1px 5px;
+}
 .jungle-route-tools {display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 0}
 .jungle-route-tools:empty {display: none}
 #jungle-root .jungle-reference {margin-top: 5px; color: var(--hud-muted)}
 #jungle-root .action-tip {margin-top: 4px; color: var(--hud-muted)}
 #jungle-root .jungle-warning {
- display: flex;
- flex-direction: column;
- gap: 2px;
  flex: none;
  margin: 0 9px 5px;
  padding: 4px 6px;
@@ -135,7 +139,6 @@
  background: color-mix(in srgb, var(--rb-caution) 12%, var(--hud-bg));
  color: var(--rb-caution);
 }
-.jungle-warning span {color: var(--hud-ink)}
 #jungle-root .error {margin-top: 5px; color: var(--rb-caution)}
 
 .jungle-actions {
@@ -164,10 +167,62 @@
 #jungle-root .is-adopt {border-color: var(--rb-caution); color: var(--rb-caution)}
 #jungle-root .window-resize-grip {color: var(--hud-muted); border: 0}
 
+.jungle-toolbar button:is([data-action=plan],[data-action=lane]) {
+ width: auto;
+ padding: 0 5px;
+ font-weight: 600;
+ white-space: nowrap;
+}
+#jungle-root .jungle-toolbar button[aria-pressed=true],
+#jungle-root .jungle-inspector button[aria-pressed=true] {
+ color: var(--jungle-accent);
+ border-color: var(--rb-accent);
+ background: color-mix(in srgb, var(--rb-accent) 15%, var(--hud-header));
+}
+.jungle-inspector {padding: 4px 0 5px}
+#jungle-root .jungle-summary {font-weight: 700; color: var(--jungle-accent); margin-bottom: 6px}
+.jungle-options {
+ display: grid;
+ grid-template-columns: repeat(3,minmax(0,1fr));
+ gap: 4px;
+ margin: 5px 0;
+}
+.jungle-options.lanes {grid-template-columns: repeat(4,minmax(0,1fr))}
+.jungle-options:is(.checks,.sides) {grid-template-columns: repeat(2,minmax(0,1fr))}
+#jungle-root .jungle-inspector button {
+ padding: 2px 4px;
+ min-height: 25px;
+ background: var(--hud-header);
+ border-color: var(--hud-border-pass);
+ font-weight: 600;
+ line-height: 1.3;
+}
+.jungle-basis {display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-block: 5px}
+#jungle-root .jungle-detail {border-top: 1px solid var(--hud-border-pass); margin-top: 6px; padding-top: 5px}
+@media (max-width: 285px) {
+ #jungle-root > header {padding-inline: 6px 4px; gap: 3px}
+ .jungle-toolbar {gap: 0}
+ .jungle-toolbar button:is([data-action=plan],[data-action=lane]) {padding: 0 4px}
+ #jungle-root .jungle-chip {padding-inline: 5px}
+}
+@media (max-height: 215px) {
+ .jungle-map-box.is-rotation {height: calc(61px * var(--text-scale))}
+ .is-rotation .jungle-map text {font-size: 34px}
+}
+@media (max-height: 186px) {
+ .jungle-inspector {padding-block: 0}
+ #jungle-root .jungle-summary {margin-bottom: 2px}
+ .jungle-options {gap: 3px; margin-block: 3px}
+ #jungle-root .jungle-inspector button {min-height: 22px; padding: 1px 3px}
+ .jungle-actions {padding-block: 4px}
+ .jungle-map-box {height: calc(93px * var(--text-scale))}
+ .jungle-map text {font-size: 37px}
+ .jungle-map circle {r: 24px}
+}
 @media (forced-colors: active) {
  #jungle-root {--jungle-accent: CanvasText; --jungle-action: CanvasText}
  #jungle-root .camp-step[aria-current=step],
- #jungle-root .jungle-chip[aria-pressed=true] {outline: 2px solid Highlight; outline-offset: -2px}
+ #jungle-root button[aria-pressed=true] {outline: 2px solid Highlight; outline-offset: -2px}
  .jungle-map polyline, .jungle-map circle {stroke: CanvasText}
  .jungle-map .done circle, .jungle-map .current circle {stroke: Highlight}
  .jungle-map .current circle {fill: Highlight}

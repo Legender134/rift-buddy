@@ -53,7 +53,12 @@ self.onmessage=({data})=>{
   // Only ordinary candidates use the floor. Personal choices are qualified
   // against actual pick/position compatibility inside the search.
   const options={...input,minimumFitScore:60,stylePolicy:true,recommendationMode:input.recommendationMode??input.play?.recommendationMode};
-  if(input.replace){invalidateDraft();self.postMessage({requestId,results:orderRecommendationPage(replaceMember(input.replace.result,input.replace.role,options))});return;}
+  if(input.replace){
+   invalidateDraft();
+   if(!resources?.matches(options))resources=createRecommendationResources(options,{workerSnapshot:true});
+   const results=replaceMember(input.replace.result,input.replace.role,options,resources);
+   self.postMessage({requestId,results:orderRecommendationPage(results)});return;
+  }
   const identity=recommendationConditionsKey(input),continuing=input.continueSearch===true;
   const matches=continuing&&session&&session.identity===identity&&input.searchHandle===session.handle&&input.searchStep===session.step;
   if(matches&&session.pending)throw Error('推荐页尚未确认，请重新推荐');

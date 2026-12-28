@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import {createSlots,recommend,replaceMember} from '../src/core/recommend.mjs';
 import {recommendationKey} from '../src/core/preparation.mjs';
+import {profile} from '../src/core/rules.mjs';
+import {opponentAdjustment,opponentFit,summarizeEnemyTraits} from '../src/core/strategy.mjs';
 import {opponentFitView} from '../src/opponent-fit-view.mjs';
 import {renderResultCard} from '../src/draft-result-view.mjs';
 import {resultPlayCard} from '../src/play-card-view.mjs';
@@ -10,6 +12,41 @@ import {resultPlayCard} from '../src/play-card-view.mjs';
 const data=JSON.parse(await fs.readFile('data/game.json','utf8'));
 const input=(role,heroes)=>({slots:createSlots().map(s=>({...s,party:s.role===role})),champions:data.champions,scope:'solo',soloRole:role,style:'balanced',rolePools:{[role]:{mode:'only',heroes}},limit:heroes.length});
 const picked=(row,role)=>row.slots.find(s=>s.role===role).champion;
+
+test('each visible threat is counted once and several different responses can answer the same poke',()=>{
+ const member=id=>{
+  const c=data.champions.find(c=>c.id===id);
+  return {champion:id,c,p:profile(c)};
+ };
+ const opponents=summarizeEnemyTraits(['Ezreal','Ezreal','Unknown'],data.champions);
+ for(const [id,answer] of [['Leona','reach-poke'],['Xerath','trade-poke'],['Talon','flank-poke']]){
+  const a={members:[member(id)]},fit=opponentFit(a,opponents);
+  assert.equal(fit.adjustment,3);
+  assert.equal(opponentAdjustment(a,opponents),3);
+  assert.deepEqual(fit.factors.map(f=>[f.id,f.heroes,f.enemies]),[[answer,[id],['Ezreal']]]);
+ }
+ const team={members:['Leona','Xerath','Talon'].map(member)};
+ assert.equal(opponentFit(team,opponents).adjustment,3);
+ const known=summarizeEnemyTraits(['Ezreal','Jinx','Sion'],data.champions);
+ const fit=opponentFit({members:['Leona','Gwen'].map(member)},known);
+ assert.equal(fit.adjustment,(3+2+5)/3);
+ assert.deepEqual(fit.factors.flatMap(f=>f.enemies).sort(),['Ezreal','Jinx','Sion']);
+ assert.ok(Math.abs(fit.factors.reduce((sum,f)=>sum+f.adjustment,0)-fit.adjustment)<1e-10);
+ const dive=summarizeEnemyTraits(['Talon'],data.champions);
+ assert.equal(opponentFit({members:[member('Janna')]},dive).factors[0].id,'guard-dive');
+ assert.equal(opponentFit({members:[member('Anivia')]},dive).factors[0].id,'zone-dive');
+});
+
+test('mobility and burst must belong to one kit for a flank, and explanations name only real helpers',()=>{
+ const opponents=summarizeEnemyTraits(['Ezreal'],data.champions);
+ const make=(name,p)=>({champion:name,c:{name},p});
+ const members=[make('A',{mobility:true}),make('B',{burst:true})];
+ assert.equal(opponentAdjustment({members},opponents),0);
+ members.push(make('C',{burst:true,mobility:true}));
+ const fit=opponentFit({members},opponents);
+ assert.equal(fit.adjustment,3);
+ assert.deepEqual(fit.factors[0].heroes,['C']);
+});
 
 test('a lone mid pick is evaluated for its role rather than completing an unknown whole team',()=>{
  const rows=recommend(input('mid',['Galio','Ahri','Lux','Cassiopeia']));

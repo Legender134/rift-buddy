@@ -9,6 +9,20 @@ const imageFields=['clientDictionary','imageOverrides','items','augments','abili
 const sourceFields=['builds','buildSources','buildSource','patch'];
 const revision=value=>Number.isSafeInteger(value)&&value>=0;
 const fields=value=>value&&typeof value==='object'&&!Array.isArray(value);
+// Restore only the tables explicitly encoded by the desktop snapshot.
+// Browser previews and older desktop callers already supply objects.
+export function decodeRendererSnapshot(snapshot){
+ if(!snapshot?.jsonFields)return snapshot;
+ const {jsonFields,...decoded}=snapshot;
+ if(!Array.isArray(jsonFields)||!fields(snapshot.data))throw Error('资料快照格式不正确');
+ decoded.data={...snapshot.data};
+ for(const name of jsonFields){
+  if(typeof name!=='string'||!Object.hasOwn(decoded.data,name)||typeof decoded.data[name]!=='string')throw Error('资料表格式不正确');
+  decoded.data[name]=JSON.parse(decoded.data[name]);
+ }
+ return decoded;
+}
+
 export const hasDataRevision=value=>revision(value?.dataRevision);
 export async function awaitDataOperation(operation,state){const result=await operation;if(hasDataRevision(result))await state.waitForRevision(result.dataRevision);return result;}
 

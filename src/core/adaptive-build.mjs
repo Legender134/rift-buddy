@@ -3,14 +3,14 @@ import {verifiedEquipmentEffect} from './equipment-notes.mjs';
 import {equipmentRoute,fixedEngine} from './route-profile.mjs';
 
 // Conditions come from the user, never from inferred or hidden enemy information.
-export function adaptEquipment({items=[],boots=null,late=[],key,support,champion,conditions=[],data,map='11',bottomQuestPlan=false,bootsSelected=false,conditionalFrontline=false,sourceCombination=false,lockedIds=[]}) {
+export function adaptEquipment({items=[],boots=null,late=[],key,support,champion,conditions=[],data,map='11',bottomQuestPlan=false,bootsSelected=false,conditionalFrontline=false,sourceCombination=false,lockedIds=[],routeProfile=equipmentRoute({items,key,champion,data,support})}) {
  const activeConditions=Array.isArray(conditions)?conditions:[];
  let core=[...items],tail=[...late],shoe=boots;
  const required=[],locked=new Set(lockedIds.map(Number));
  const adjustments=[],early=[];
  const available=id=>resolvePurchasableItem(id,data,map,champion)&&verifiedEquipmentEffect(data.items[id]);
  const name=id=>data.items[id]?.name||String(id);
- const routeProfile=equipmentRoute({items,key,champion,data,support});
+
  const {tank,enchanter}=routeProfile,mage=routeProfile.kind==='magic',physical=routeProfile.physical;
  if(routeProfile.changed||routeProfile.uncertain)adjustments.push({title:'当前玩法路线',text:routeProfile.reason});
  const replace=(id,title,reason)=>{

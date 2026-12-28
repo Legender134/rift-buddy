@@ -18,70 +18,99 @@ export function strategyTraits(analysis,combo){
  if(Object.hasOwn(values,combo?.tempo))values[combo.tempo]+=6;
  return values;
 }
-// Enemy traits below come only from visibly picked enemy champions supplied by
-// the caller, including mirror drafts. They describe team functions, never win
-// rates or hidden counter relationships.
+// The individual responses are alternative ways to handle one threat.
+// A mobile champion and a separate burst champion cannot impersonate a
+// single diver. The bit set is computed per kit before combining the team.
+const PEEL=1,DPS=2,POKE=4,ENGAGE=8,ZONE=16,MOVE=32,DIVE=64,KITE=128;
+function responses(p){
+ return (p.peel?PEEL:0)|(p.sustain?DPS:0)|(p.poke?POKE:0)|(p.engage?ENGAGE:0)|
+  (p.zone?ZONE:0)|(p.mobility?MOVE:0)|(p.mobility&&p.burst?DIVE:0)|
+  (p.mobility&&(p.poke||p.sustain)?KITE:0);
+}
+// Place the strongest applicable answer first. Ties affect only the text.
+// Each line has an observable threat, a kit requirement and a decision point.
+const responsesByThreat=[
+ ['damage-frontline','前排','frontline',DPS,5,'能接持续输出，先处理安全距离内的前排，技能打完也要有撤退空间。'],
+ ['guard-engage','先手','engage',PEEL,4,'能保护被开的人，留好关键保护技能再接反打。'],
+ ['guard-dive','机动爆发','dive',PEEL,4,'能接应被切的队友，保留保护技能，别为了追人离开后排。'],
+ ['zone-engage','先手','engage',ZONE,3,'能限制跟进路线，守住入口，别把封路当成一定能打断先手。'],
+ ['kite-engage','先手','engage',KITE,3,'能边撤边打，等第一轮先手交出，再用位移调整输出位置。'],
+ ['zone-dive','机动爆发','dive',ZONE,3,'能封锁进场路线，先站在能照应队友的位置，留技能看侧翼。'],
+ ['trade-poke','消耗','poke',POKE,3,'能在团前互换消耗，利用兵线与掩护试探，状态差就先退。'],
+ ['flank-poke','消耗','poke',DIVE,3,'有侧翼接近后短打的手段，先确认视野、跟进距离与撤退路线。'],
+ ['reach-poke','消耗','poke',ENGAGE,3,'能找先手机会，确认距离和队友跟进，再尝试打断消耗。'],
+ ['space-output','持续输出','sustain',ZONE,2,'能限制输出位置，守住要道，先让对手绕行再接团。'],
+ ['burst-output','持续输出','sustain',DIVE,2,'能接近目标打短轮次，等保护技能交出，确认能撤再进场。'],
+ ['disrupt-output','持续输出','sustain',ENGAGE,2,'能尝试限制输出，控制实际命中才跟进，别无视其他人一路追击。'],
+ ['space-aoe','范围伤害','aoe',POKE,2,'能先用消耗试探，分散站位，避免多人一起进入范围技能。'],
+ ['move-aoe','范围伤害','aoe',MOVE,2,'能用位移调整位置，留好撤出空间，别同时落在同一片范围伤害里。'],
+ ['draw-peel','后排保护','peel',POKE,2,'能在接触前消耗，先观察对面保护技能是否交出，再决定是否跟进。'],
+].map(([id,label,threat,mask,weight,action])=>({id,label,threat,mask,weight,action}))
+ .sort((a,b)=>b.weight-a.weight);
+const threatKeys=['frontline','engage','peel','sustain','poke','aoe','dive'];
+
+// Resolve once per public champion. No predicted lane, spell readiness,
+// equipment or unseen teammate is needed for this comparison.
 export function summarizeEnemyTraits(enemyIds,champions){
+ const traits={count:0,frontline:0,engage:0,peel:0,sustain:0,poke:0,aoe:0,dive:0,ad:0,ap:0,members:[]};
+ if(!Array.isArray(enemyIds)||!enemyIds.length)return traits;
  const byId=new Map(champions.map(c=>[c.id,c]));
- const traits={count:0,frontline:0,engage:0,peel:0,sustain:0,poke:0,aoe:0,ad:0,ap:0,members:[]};
- for(const id of new Set((Array.isArray(enemyIds)?enemyIds:[]).filter(Boolean))){
+ for(const id of new Set(enemyIds.filter(Boolean))){
   const c=byId.get(id);if(!c)continue;
   const p=profile(c);
+  const flags=Object.fromEntries(threatKeys.map(k=>[k,k==='dive'?!!(p.mobility&&p.burst):!!p[k]]));
   traits.count++;
-  for(const k of ['frontline','engage','peel','sustain','poke','aoe'])if(p[k])traits[k]++;
+  for(const k of threatKeys)if(flags[k])traits[k]++;
   traits.ad+=p.damageWeights.ad;traits.ap+=p.damageWeights.ap;
-  traits.members.push({id:c.id,name:c.name,traits:Object.fromEntries(['frontline','engage','peel','sustain','poke','aoe'].map(k=>[k,!!p[k]]))});
+  const answers=[];
+  for(let i=0;i<responsesByThreat.length;i++)if(flags[responsesByThreat[i].threat])answers.push(i);
+  traits.members.push({id:c.id,name:c.name,traits:flags,answers});
  }
  return traits;
 }
-// A small, explicit mechanism preference, not a statistical lane matchup.
-// The same factors feed ranking and the explanation. Unknown teammates are
-// never penalized for missing functions, and enemy lanes are not inferred.
-const opponentFactors=[
- ['guard-engage','先手','engage','peel',4,'能补保护，把保护技能留给被开的人。'],
- ['damage-frontline','前排','frontline','sustain',5,'能补持续输出；先处理安全距离内的前排，技能打完也要有撤退空间。'],
- ['reach-poke','消耗','poke','engage',3,'能补先手；确认距离和队友跟进，再找打断消耗的机会。'],
- ['disrupt-output','持续输出','sustain','engage',2,'能补先手控制；控制接上才跟进，别无视其他敌人一路追击。'],
- ['space-aoe','范围伤害','aoe','poke',2,'能先用消耗试探；分散站位，避免多人一起进入范围技能。'],
-];
-const factorAdjustment=(weight,count)=>weight+Math.min(count-1,2);
-const opponentCap=12;
 
-// Enemy counts are fixed for a search. Compact beam members have profiles
-// even when teamAnalysis skips the full team trait summary.
-export function opponentAdjustment(analysis,enemyTraits){
- if(!enemyTraits?.count)return 0;
- let total=0;
- for(const factor of opponentFactors){
-  const count=enemyTraits[factor[2]];
-  if(!count)continue;
-  for(const member of analysis.members)if(member.p[factor[3]]){
-   total+=factorAdjustment(factor[4],count);
-   if(total>=opponentCap)return opponentCap;
+// Each public opponent contributes at most one response. Average over the
+// opponents with reviewed pressures, keeping the reference within 0–5.
+export function opponentAdjustment(analysis,enemyTraits,matched){
+ if(!enemyTraits?.members?.length)return 0;
+ let options=0,total=0,count=0;
+ for(const m of analysis?.members||[])options|=responses(m.p);
+ for(const enemy of enemyTraits.members){
+  if(!enemy.answers.length)continue;
+  count++;
+  for(const index of enemy.answers){
+   const answer=responsesByThreat[index];
+   if(!(answer.mask&options))continue;
+   total+=answer.weight;
+   if(matched)matched(index,enemy);
    break;
   }
  }
- return total;
+ return count?total/count:0;
 }
 export function opponentFit(analysis,enemyTraits){
- const enemies=enemyTraits?.members||[],members=analysis?.members||[],factors=[];
- for(const [id,label,enemyTrait,ownTrait,weight,action] of opponentFactors){
-  const opponents=enemies.filter(e=>e.traits[enemyTrait]),helpers=members.filter(m=>m.p[ownTrait]);
-  if(!opponents.length||!helpers.length)continue;
-  const adjustment=factorAdjustment(weight,opponents.length);
-  factors.push({id,label,adjustment,enemies:opponents.map(e=>e.id),heroes:helpers.map(m=>m.champion),
-   brief:`${opponents.map(e=>e.name).join('、')}提供${label}；${helpers.map(m=>m.c.name).join('、')}${action.split(/[，；]/)[0]}。`,
-   note:`${opponents.map(e=>e.name).join('、')}提供${label}；${helpers.map(m=>m.c.name).join('、')}${action}`});
+ const enemies=enemyTraits?.members||[],factors=[],matched=new Map();
+ const known=enemies.filter(enemy=>enemy.answers.length).length;
+ const adjustment=opponentAdjustment(analysis,enemyTraits,(key,enemy)=>{
+  if(!matched.has(key))matched.set(key,[]);
+  matched.get(key).push(enemy);
+ });
+ for(const [key,opponents] of matched){
+  const {id,label,mask,weight,action}=responsesByThreat[key];
+  const helpers=analysis.members.filter(m=>responses(m.p)&mask);
+  const text='对方'+opponents.map(e=>e.name).join('、')+'有'+label+'，'+helpers.map(m=>m.c.name).join('、');
+  factors.push({id,label,adjustment:weight*opponents.length/known,enemies:opponents.map(e=>e.id),heroes:helpers.map(m=>m.champion),
+   brief:text+action.split('，')[0]+'。',note:text+action});
  }
  factors.sort((a,b)=>b.adjustment-a.adjustment||a.id.localeCompare(b.id));
- return {count:enemies.length,enemies:enemies.map(({id,name})=>({id,name})),factors,
-  adjustment:Math.min(opponentCap,factors.reduce((sum,f)=>sum+f.adjustment,0)),
-  summary:enemies.length?`公开对手：${enemies.map(e=>e.name).join('、')}。`:'',
-  caveat:'仅覆盖已整理的排序规则，不是完整反制审查；敌方分路、出装和技能状态未确认，不代表对线胜率。'};
+ return {count:enemies.length,enemies:enemies.map(({id,name})=>({id,name})),factors,adjustment,
+  summary:enemies.length?'公开对手：'+enemies.map(e=>e.name).join('、')+'。':'',
+  caveat:'每名公开对手最多计一次，只对能判断威胁的英雄取平均。敌方分路、出装和技能状态未确认，不代表对线胜率。'};
 }
 export function threatNotes(analysis,enemyTraits){
  if(!enemyTraits||!enemyTraits.count)return [];
  const t=analysis.traits,e=enemyTraits,notes=[];
+ if(e.dive&&!t.peel)notes.push(t.zone?'对方有机动爆发，留封路技能看侧翼，撤退时互相接应':'对方有机动爆发，提前确认侧翼视野和撤退路线，别让后排落单');
  if(e.engage>=2&&!t.peel)notes.push('对方先手较多，我方保护偏少，注意站位分散、留好自保技能');
  if(e.engage>=2&&t.peel)notes.push('对方先手较多，我方有保护手段，把关键保护留给被开的人');
  if(e.poke>=2)notes.push(t.engage?'对方消耗较多，确认先手距离和队友跟进后，再找中断消耗的机会':'对方消耗较多，保留状态和撤退路线，避免长时间正面吃技能');

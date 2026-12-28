@@ -1,3 +1,5 @@
+import {playstyle,playstyleSimilarity} from './recommendation-diversity.mjs';
+
 // All components use [0,1]. A neutral value keeps missing history from
 // impersonating a dislike, and missing public data from implying a win rate.
 export const RECOMMENDATION_MODES={
@@ -17,27 +19,60 @@ export function teamPreference(values){
 
 // Compute per-hero signals only after legality checks. No member identifiers,
 // match counts or weights from other lanes belong in a displayed result.
-export function lanePreferences(candidates,history,poolMode,pool,rolePool){
+export function lanePreferences(candidates,history,poolMode,pool,rolePool,{role,profileOf,unavailable=[],confidenceFor}={}){
  const counts=history?.usage.counts||{},mass=history?.mass??0;
- const max=Math.max(0,...Object.values(counts));
- const played=mass>0&&candidates.some(c=>Object.hasOwn(counts,c.id));
+ const games=id=>mass>0&&Object.hasOwn(counts,id)?counts[id]:0;
+ // An ineligible hero cannot set this lane's denominator. Four neutral
+ // observations soften a sparse, newly loaded history.
+ const played=candidates.filter(c=>games(c.id)>0);
+ // No slot-specific games are stored. Only compare across lanes when
+ // choosing between actual alternatives. A manually selected lane pool
+ // is stronger evidence than a population prior.
+ const strengths=new Map();
+ for(const c of played){
+  const selected=['prefer','only'].includes(rolePool?.mode)&&rolePool.heroes?.includes(c.id);
+  const factor=played.length>1&&!selected&&confidenceFor?confidenceFor(c):1;
+  strengths.set(c.id,factor*Math.log1p(games(c.id)));
+ }
+ const max=Math.max(0,...strengths.values());
+ const total=played.reduce((sum,c)=>sum+games(c.id),0),confidence=total/(total+4);
+ const styles=[];
+ if(profileOf&&mass>0){
+  const anchors=[...played,...unavailable.filter(c=>games(c.id)>=3&&profileOf(c,role).roles.includes(role))];
+  for(const c of anchors.sort((a,b)=>games(b.id)-games(a.id)||a.id.localeCompare(b.id)).slice(0,6)){
+   const n=games(c.id);
+   if(n<3)continue;
+   const style=playstyle(c,profileOf(c,role));
+   if(style)styles.push({style,strength:n/(n+4)});
+  }
+ }
  const preferred=new Set(rolePool?.mode==='prefer'?rolePool.heroes:[]);
  const global=poolMode==='prefer';
  const hasPreference=candidates.some(c=>preferred.has(c.id)||global&&pool.has(c.id));
  const only=poolMode==='only'||rolePool?.mode==='only';
  const result=new Map();
- for(const {id} of candidates){
-  const level=played?familiarityLevel(counts[id]||0,max):0;
+ for(const champion of candidates){
+  const {id}=champion,level=max?unit((strengths.get(id)||0)/max):0;
   const explicit=preferred.has(id)||global&&pool.has(id);
+  let affinity=0;
+  if(!level&&!explicit&&!only&&styles.length){
+   const style=playstyle(champion,profileOf(champion,role));
+   for(const anchor of styles)affinity=Math.max(affinity,anchor.strength*playstyleSimilarity(style,anchor.style));
+  }
   // Slider confidence blends a player's history toward neutral. Explicit
   // pool choices outrank inferred history, retaining order within the pool.
-  const personal=played ? .5*(1-mass)+mass*level : .5;
-  let value=played?personal:null;
+  // Similarity can break a close contest for an unplayed alternative. It
+  // cannot qualify the hero for a history-only pool or a low-fit exception.
+  const substitute=.16*mass*unit((affinity-.25)/.75);
+  const personal=.5+mass*confidence*(level-.5)+substitute;
+  let value=total||styles.length?personal:null;
   if(hasPreference){
    const priority=preferred.has(id) ? .8 : .75;
    value=explicit ? priority+.2*personal : .5*personal;
   }
-  result.set(id,{value,explicit:explicit||only,familiar:level>0,retain:only||explicit||level>=.5||mass===1&&level>0});
+  const regular=games(id)>=3&&level>=.5;
+  result.set(id,{value,explicit:explicit||only,familiar:level>0,regular,repeatable:regular&&mass>=.5,similar:affinity>=.55,
+   history:total>0,retain:only||explicit||regular||mass===1&&level>0});
  }
  return result;
 }
@@ -47,18 +82,24 @@ export function recommendationUtility(mode,personal,fit,reference){
  const score=100*(w.personal*(personal??.5)+w.fit*unit(fit)+w.reference*unit(reference));
  return Math.round(score*1e6)/1e6;
 }
-export function scoreRecommendation(members,requestedIds,context,fit,publicAdjustment){
+export function scoreRecommendation(members,requestedIds,context,fit,publicAdjustment,scoreOnly=false){
  const signals=[];
- let explicit=false,familiar=false,retain=false;
+ let explicit=false,familiar=false,retain=false,similar=false,regular=0,history=0;
  for(const member of members){
   if(!requestedIds.includes(member.champion))continue;
   const signal=context.preferences[member.role]?.get(member.champion);
   if(!signal)continue;
   if(signal.value!==null)signals.push(signal.value);
+  if(scoreOnly)continue;
   explicit||=signal.explicit;familiar||=signal.familiar;retain||=signal.retain;
+  similar||=signal.similar;
+  if(signal.history)history++;
+  if(signal.regular)regular++;
  }
  const mode=context.recommendationMode,personal=teamPreference(signals),reference=unit(.5+publicAdjustment/10);
- return {mode,personal,reference,explicit,familiar,retain,score:recommendationUtility(mode,personal,fit/100,reference)};
+ const score=recommendationUtility(mode,personal,fit/100,reference);
+ if(scoreOnly)return score;
+ return {mode,personal,reference,explicit,familiar,retain,...(history?{history,regular}:{}),...(similar?{similar:true}:{}),score};
 }
 
 // Complete one legal lineup per desired hero before beam pruning. An

@@ -4,20 +4,13 @@ import {comboLoadout,loadoutOptions,LOADOUTS,RUNE_PLANS,SKILL_PLANS} from './loa
 import {creativePlanMatches,creativeMemberCombo,validateCreativePlan} from './creative-plan.mjs';
 import {createCooperationGraph} from './cooperation.mjs';
 import {reviewedCatalogEntry} from './mechanic-review.mjs';
+import {rememberSearchValue} from './search-cache.mjs';
 import {comboKey} from './combo-members.mjs';
 import {threatNotes,describeCurve,describeForgiveness,controlChainLabel} from './strategy.mjs';
 
 const TEAM_TRAITS=['frontline','engage','peel','sustain','poke','aoe','burst','mobility','cleanup','zone'];
 
 export const signature=slots=>slots.map(s=>`${s.role}:${s.champion||'-'}`).join('|');
-
-// Search explores far more teams than it displays. Memoize scalar scores only;
-// retaining every team's analysis and play instructions grows the worker heap
-// by hundreds of MB in a wide draft. Eviction changes work, never scoring.
-export function rememberSearchValue(cache,key,value,limit){
- if(!cache.has(key)&&cache.size>=limit)cache.delete(cache.keys().next().value);
- cache.set(key,value);
-}
 
 // Catalog lookup indexes. Rebuilt only when the catalog arrays are replaced
 // (configureRuleCatalog reassigns them); reads are O(1)/O(subsets) instead of
@@ -82,6 +75,7 @@ export function teamAnalysis(slots,champions,context,scoreOnly,catalogMatches,co
  if(context?.catalogSelectionId&&!selected)throw Error('组合来源与当前阵容不一致，请重新推荐');
  const members=[],baseMembers=compact&&!combos.length?context.baseMembers:null;
  for(const s of analyzed){
+  if(!s.champion&&!byId.has(s.champion))continue;
   const key=s.champion+':'+s.role,cached=baseMembers?.get(key);
   if(cached){members.push(cached);continue;}
   const c=byId.get(s.champion);if(c===undefined&&!byId.has(s.champion))continue;

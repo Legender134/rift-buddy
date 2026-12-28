@@ -2,8 +2,8 @@ import {equipmentUse} from './equipment-notes.mjs';
 import {itemFeatures,routeLabels,fixedEngine} from './route-profile.mjs';
 
 const compact=text=>String(text||'').replace(/<[^>]*>/g,'').replace(/[。；]+$/,'').trim();
-function benefit(item){
- const f=itemFeatures(item),text=item.description||'';
+function benefit(item,f){
+ const text=item.description||'';
  if(item.tags?.includes('Consumable'))return '用消耗品补充对线续航';
  if(item.tags?.includes('Boots'))return '通过移速调整交战距离';
  if(f.lethality)return '用穿甲提高对低护甲目标的技能伤害';
@@ -19,11 +19,10 @@ function benefit(item){
  return compact(text.split('\n')[0])||'按配方为下一件成装做准备';
 }
 
-export function explainEquipment({data,hero,profile,item,slot='核心',impact,change,locked=false,owned=false}){
+export function explainEquipment({data,hero,profile,item,features=itemFeatures(item),use=equipmentUse(item),slot='核心',impact,change,locked=false,owned=false}){
  const name=hero?.name||data.champions?.find(c=>c.id===hero)?.name||hero;
  const base=item.purchaseBase||data.items[item.specialRecipe];
- const use=equipmentUse(item);
- const effect=itemFeatures(item).lethality&&item.id!==6694?benefit(item):use&&!/〔|@|(?:^|[^\d.])0(?:额外|点|秒|%|魔法|物理|生命)/.test(use)?use.split(/[；。]/)[0]:benefit(item);
+ const effect=features.lethality&&item.id!==6694?benefit(item,features):use&&!/〔|@|(?:^|[^\d.])0(?:额外|点|秒|%|魔法|物理|生命)/.test(use)?use.split(/[；。]/)[0]:benefit(item,features);
  const why=`${name}的${routeLabels[profile?.archetype]||'当前'}路线选${item.name}，${effect}`;
  const trigger=compact(change?.evidence||change?.text||impact?.reason||
   (owned?'背包已确认':locked?'保留手动选择':profile&&fixedEngine(item.id,profile)?'核心机制依赖此装备':slot+'选择'));

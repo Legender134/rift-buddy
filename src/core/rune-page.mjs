@@ -33,3 +33,11 @@ export function editRunePage(page,field,value,trees,patch){
  if(!validateRunePage(next,trees))throw Error('主副系须不同，副系须选两行不同符文，碎片须属于对应行');
  return validateCustomRunePage(next);
 }
+// Resolve one page in displayed order. Hex and unavailable configurations
+// have no page, and do not require a traversal of the Rift rune catalogue.
+export function describeRunePage(page,trees,shards){
+ if(!page)return [];
+ const names=new Map();
+ for(const tree of trees)for(const slot of tree.slots)for(const rune of slot.runes)names.set(rune.id,rune.name);
+ return page.selectedPerkIds.map(id=>({id,name:names.get(id)||shards[id]}));
+}

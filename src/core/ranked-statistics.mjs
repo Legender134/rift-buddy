@@ -16,6 +16,23 @@ function reference(builds,champion,role,{patch,source}={}){
  const ref=builds?.[champion+':'+role];
  return ref&&ref.champion===champion&&ref.role===role&&ref.scope===undefined&&ref.patch===patch&&sameBuildSource(ref,normalizeBuildSource(source))&&validRankedStatistics(ref.rankedStatistics)?ref:null;
 }
+// The history summary has no positions. An unusual lane is plausible, but
+// even hundreds of games on the hero do not establish experience in it.
+// Compare within the same champion and snapshot. A single position, a
+// missing row or a tiny sample cannot establish a second popular position.
+export function offRoleConfidence(builds,champion,role,patch,source){
+ const fallback=.42;
+ if(!patch)return fallback;
+ const ref=reference(builds,champion,role,{patch,source});
+ const positions=ref?.rankedStatistics.positions;
+ if(!positions||positions.length<2||ref.opponent!==undefined)return fallback;
+ const n=positions.find(row=>row.role===role)?.samples;
+ if(!n||n!==ref.roleSamples)return fallback;
+ const peak=Math.max(...positions.map(row=>row.samples));
+ // Confidence is a ranking heuristic, not the probability of a personal
+ // lane assignment. Shrink toward the fallback with 100 observations.
+ return fallback+(.36+.47*n/peak-fallback)*peak/(peak+100);
+}
 // Exact enumeration of the five role assignments (at most 120). Frequencies
 // are population priors, not evidence of the opponent's actual assigned lane.
 export function estimateEnemyRoles(players,builds,options){

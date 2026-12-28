@@ -1,8 +1,14 @@
 const path=require('node:path');const {pathToFileURL}=require('node:url');
+const {skillWindowData}=require('../src/guide-window-data.mjs');
 const {skillWidgetPlacement,skillWidgetOffset,guideWindowLimits}=require('../src/core/guide-placement.mjs');
 module.exports=function createSkillWindow({root,getState,setState,getPayload,getPresentation=()=>getPayload()?.presentation,getArea,getGameBounds,getScale,isQuitting,onChange,diagnostic,isActive=()=>getState()?.selection?.mode!=='hex',idleReleaseMs=45000}){
  const {BrowserWindow,ipcMain}=require('electron');let flushing=false,win=null,moving=false,timer,releaseTimer=null,last='',requested=false,placed=null;
  let shape=null;
+ let opacity;
+ function syncOpacity(){
+  const next=getState()?.opacity||1;
+  if(opacity!==next){win.setOpacity(next);opacity=next;}
+ }
  const cancelRelease=()=>{clearTimeout(releaseTimer);releaseTimer=null;};
  function scheduleRelease(){
   if(!(idleReleaseMs>0)||releaseTimer||!win||win.isDestroyed()||requested||peek.active())return;
@@ -42,12 +48,20 @@ module.exports=function createSkillWindow({root,getState,setState,getPayload,get
   const actual=win.getBounds();
   applyShape(actual,next.height);placed={requested:next,actual};moving=false;
  }
- function publish(value=getPayload()){if(!isActive()){hide();return;}if(peek.active()){peek.sync(true);return;}if(!win||win.isDestroyed())return;win.setOpacity(getState()?.opacity||1);const payload={model:value.model,presentation:value.presentation,referenceRevision:value.referenceRevision},key=JSON.stringify(payload);if(key!==last){last=key;win.webContents.send('skill-update',payload);}fit();}
+ function publish(value){
+  if(!isActive()){hide();return;}
+  if(peek.active()){peek.sync(true);return;}
+  if(!requested||!win||win.isDestroyed())return;
+  syncOpacity();
+  const payload=skillWindowData(value??getPayload()),key=JSON.stringify(payload);
+  if(key!==last){last=key;win.webContents.send('skill-update',payload);}
+  fit();
+ }
  function hide(){peek.unfold();resize.cancel();requested=false;if(win&&!win.isDestroyed()){if(win.isFocusable?.())win.setFocusable(false);win.hide();}scheduleRelease();}
  function create(){cancelRelease();const bounds=skillWidgetPlacement(getState()?.skillWidget?.offset,getArea(),getGameBounds(),getScale(),getState()?.skillWidget?.size);
   win=new BrowserWindow({...bounds,frame:false,show:false,alwaysOnTop:true,skipTaskbar:true,focusable:false,resizable:false,transparent:true,backgroundColor:'#00000000',title:'开黑搭子 · 加点',icon:path.join(root,'assets/icon.png'),webPreferences:{preload:path.join(root,'electron/skill-preload.cjs'),contextIsolation:true,nodeIntegration:false,sandbox:true}});
   fit();
-  win.setAlwaysOnTop(true,'screen-saver');win.setOpacity(getState()?.opacity||1);win.webContents.setWindowOpenHandler(()=>({action:'deny'}));win.webContents.on('will-navigate',(event,url)=>{if(url!==pathToFileURL(path.join(root,'src/skill.html')).href)event.preventDefault();});
+  win.setAlwaysOnTop(true,'screen-saver');opacity=undefined;syncOpacity();win.webContents.setWindowOpenHandler(()=>({action:'deny'}));win.webContents.on('will-navigate',(event,url)=>{if(url!==pathToFileURL(path.join(root,'src/skill.html')).href)event.preventDefault();});
   const created=win;
   win.once('ready-to-show',()=>{if(win!==created||created.isDestroyed())return;if(requested&&isActive())created.showInactive();publish();});
   win.on('blur',()=>{if(win===created&&!created.isDestroyed()&&created.isFocusable())created.setFocusable(false);});

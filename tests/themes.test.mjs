@@ -60,6 +60,25 @@ test('a transparent HUD receives the desktop palette and all text sizes without 
  }
 });
 
+test('light-dark switches settle palette transitions once without stopping motion or resampling a stable theme',t=>{
+ const previous=globalThis.document,done=[];
+ t.after(()=>{if(previous===undefined)delete globalThis.document;else globalThis.document=previous;});
+ const root={dataset:{},style:{setProperty(){}},classList:{contains:()=>false}};
+ let reads=0;
+ const transition=(transitionProperty,playState='running')=>({transitionProperty,playState,finish:()=>done.push(transitionProperty)});
+ globalThis.document={documentElement:root,getAnimations(){
+  reads++;
+  return [transition('color'),transition('background-color'),transition('transform'),transition('opacity'),
+   transition('border-left-color','paused'),transition(undefined)];
+ }};
+ applyPresentation({theme:'hextech'});applyPresentation({theme:'hextech',textScale:1.1});
+ assert.equal(reads,0);
+ applyPresentation({theme:'daylight'});
+ assert.deepEqual(done,['color','background-color']);
+ applyPresentation({theme:'daylight'});assert.equal(reads,1);
+ applyPresentation({theme:'hextech'});assert.equal(reads,2);
+});
+
 test('all nine standalone entries load the shared surface locally and both scrollbar palettes reach 3:1',async()=>{
  const source=name=>readFile(new URL('../src/'+name,import.meta.url),'utf8');
  for(const name of ['guide','skill','jungle','hex-hud','hex-micro','hex-scan','hex-tooltip','peek','postgame']){

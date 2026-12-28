@@ -11,7 +11,7 @@ import {createCompositionMechanics} from './composition-mechanics.mjs';
 
 export const COOPERATION_PATCH='16.20';
 export const COOPERATION_REVIEWED_AT='2026-10-09';
-const pairKey=(a,b)=>[a,b].sort().join(':');
+const pairKey=(a,b)=>a<b?a+':'+b:b+':'+a;
 const key=m=>m.role+':'+m.champion;
 const roleOrder={top:0,jungle:1,mid:2,bottom:3,support:4};
 const slowSetup={Ashe:'普攻或 W 的减速',Trundle:'E 柱子附近的减速',Karma:'Q 的减速',Lux:'Q 的禁锢',Morgana:'Q 的禁锢',Zyra:'E 的禁锢'};
@@ -53,12 +53,17 @@ const FAMILIES=[
   failure:'目标离开爆开范围就没有这段减速；不要为了引爆追进危险位置，Q 命中也不要求全员强行冲入。'},
 ];
 
+const FAMILY_OWNERS=new Set(FAMILIES.map(family=>family.owner));
+
 export function createCooperationGraph(champions,{links=CROSS_SYNERGIES,patch=RULES_PATCH,currentPatch=champions[0]?.combatStatsSource?.patch,reviewedAt=RULES_VERSION,cacheLimit=Infinity}={}){
  const byId=new Map(champions.map(c=>[c.id,c])),legacy=new Map(),cache=new Map(),profiles=new Map(),pairs=new Map(COOPERATION_PAIRS.map(row=>[pairKey(row[0],row[1]),row]));
  let cachedPairs=0;
  for(const [a,b,text] of links)if(byId.has(a)&&byId.has(b))legacy.set(pairKey(a,b),{id:'catalog:'+pairKey(a,b),family:'catalog',name:'已整理两两联动',a,b,step:text,condition:'双方实际具备对应技能与接近条件后再衔接。',failure:'原说明没有确认当前技能可用或对手站位；关键技能落空就停止强接。',patch,reviewedAt,current:false,tempo:'teamfight',sourceUrls:[]});
  const reviews=new Map(),isCurrent=id=>{if(!reviews.has(id))reviews.set(id,mechanicReview(byId.get(id),currentPatch));return reviews.get(id)==='current';};
  const prof=m=>{const k=key(m);if(!profiles.has(k)){const value=profile(byId.get(m.champion),m.role);profiles.set(k,{...value,reviewed:value.reviewed&&isCurrent(m.champion),reviewState:reviews.get(m.champion)});}return profiles.get(k);};
+ // A wide draft asks whether a candidate has a specifically reviewed partner
+ // before it needs any of the costlier family, spell or text explanations.
+ const hasReviewedPair=(a,b)=>pairs.has(pairKey(a.champion,b.champion))&&byId.has(a.champion)&&byId.has(b.champion)&&prof(a).reviewed&&prof(b).reviewed;
  const edge=(a,b)=>{
   const ak=key(a),bk=key(b),known=cache.get(ak);if(known?.has(bk))return known.get(bk);
   if(a.champion===b.champion||!byId.has(a.champion)||!byId.has(b.champion))return null;
@@ -66,25 +71,25 @@ export function createCooperationGraph(champions,{links=CROSS_SYNERGIES,patch=RU
   // family/third-member anchor. Authored a->b skill direction stays intact.
   if((roleOrder[a.role]??5)>(roleOrder[b.role]??5)||(roleOrder[a.role]??5)===(roleOrder[b.role]??5)&&key(a)>key(b))[a,b]=[b,a];
   let found=null;
-  const reviewedPair=pairs.get(pairKey(a.champion,b.champion));
+  const pairId=pairKey(a.champion,b.champion),reviewedPair=pairs.get(pairId);
   if(reviewedPair&&prof(a).reviewed&&prof(b).reviewed){
    const [first,second,name,step,condition,failure,tempo,control]=reviewedPair;
    found={id:'pair:'+pairKey(first,second),family:'pair:'+pairKey(first,second),name,a:first,b:second,step,condition,failure,tempo,control,current:true,patch:COOPERATION_PATCH,reviewedAt:reviewedPair[9]||COOPERATION_REVIEWED_AT,alreadyLinked:legacy.has(pairKey(first,second)),sourceUrls:[first,second].map(id=>`https://ddragon.leagueoflegends.com/cdn/16.20.1/data/en_US/champion/${id}.json`)};
   }
-  for(const family of FAMILIES){
+  if(!found&&(FAMILY_OWNERS.has(a.champion)||FAMILY_OWNERS.has(b.champion)))for(const family of FAMILIES){
    if(found)break;
    const owner=[a,b].find(m=>m.champion===family.owner),ally=owner===a?b:a;
    if(!owner||!prof(owner).reviewed||!prof(ally).reviewed||!family.accept(byId.get(ally.champion),prof(ally)))continue;
    const c=byId.get(ally.champion);found={id:family.id+':'+pairKey(a.champion,b.champion),family:family.id,name:family.name,a:a.champion,b:b.champion,step:family.step(c.name,c),condition:family.condition,failure:family.failure,patch:COOPERATION_PATCH,reviewedAt:COOPERATION_REVIEWED_AT,current:true,tempo:family.tempo,alreadyLinked:legacy.has(pairKey(a.champion,b.champion)),sourceUrls:[family.owner,ally.champion].map(id=>`https://ddragon.leagueoflegends.com/cdn/16.20.1/data/en_US/champion/${id}.json`)};break;
   }
-  found||=legacy.get(pairKey(a.champion,b.champion))||null;
+  found||=legacy.get(pairId)||null;
   // Cache both directions before canonicalization on the next lookup. Search
   // revisits the same role/hero pairs; keep this cache inside this one graph.
   if(cachedPairs>=cacheLimit){cache.clear();cachedPairs=0;}
   if(!cache.has(ak))cache.set(ak,new Map());if(!cache.has(bk))cache.set(bk,new Map());cache.get(ak).set(bk,found);cache.get(bk).set(ak,found);cachedPairs++;return found;
  };
  const skills=createSkillCooperation(byId,{isCurrent,cacheLimit}),fitCache=new Map(),mechanics=createCompositionMechanics(byId,currentPatch);
- return {edge,profile:prof,byId,currentPatch,skills,mechanics,fitCache,clearCaches(){cache.clear();cachedPairs=0;profiles.clear();reviews.clear();skills.clearCache();mechanics.clear();fitCache.clear();}};
+ return {edge,hasReviewedPair,profile:prof,byId,currentPatch,skills,mechanics,fitCache,clearCaches(){cache.clear();cachedPairs=0;profiles.clear();reviews.clear();skills.clearCache();mechanics.clear();fitCache.clear();}};
 }
 
 function connectedEdges(members,graph,pairs=null){

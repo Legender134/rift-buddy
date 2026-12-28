@@ -7,6 +7,8 @@ const keyPattern=/^(champion|item|rune|spell|augment|ability)\/[A-Za-z0-9_-]+$/;
 const imageKinds=['champion','item','rune','spell','augment','ability'];
 const imageHosts=new Set(['ddragon.leagueoflegends.com','raw.communitydragon.org','game.gtimg.cn']);
 const pngSignature=Buffer.from([137,80,78,71,13,10,26,10]);
+// At most 16 MiB of image data across the 32 concurrent bundle checks.
+const maxArchiveRead=512*1024;
 export function imageEntries(data,{forOfflineBundle=false}={}){
  const dd='https://ddragon.leagueoflegends.com';
  return [
@@ -54,22 +56,29 @@ async function mapConcurrent(values,limit,task){
  await Promise.all(workers);
 }
 const verifiedPngs=new Map();
-async function validPng(filename,minBytes){
+async function validPng(filename,minBytes,archived){
  const stat=await fs.stat(filename);
  if(!stat.isFile()||stat.size<minBytes)return false;
  const prior=verifiedPngs.get(filename);
  if(prior?.size===stat.size&&prior.mtimeMs===stat.mtimeMs&&prior.ctimeMs===stat.ctimeMs)return true;
  verifiedPngs.delete(filename);
- const file=await fs.open(filename,'r');
- try{
-  const signature=Buffer.alloc(pngSignature.length);
-  if((await file.read(signature,0,signature.length,0)).bytesRead!==signature.length||!signature.equals(pngSignature))return false;
- }finally{await file.close();}
+ if(archived&&stat.size<=maxArchiveRead){
+  // Electron 44 extracts an ASAR member to a temporary file on fs.open.
+  // readFile reads the packed bytes directly. Keep loose/large files bounded.
+  const bytes=await fs.readFile(filename);
+  if(bytes.length!==stat.size||!bytes.subarray(0,pngSignature.length).equals(pngSignature))return false;
+ }else{
+  const file=await fs.open(filename,'r');
+  try{
+   const signature=Buffer.alloc(pngSignature.length);
+   if((await file.read(signature,0,signature.length,0)).bytesRead!==signature.length||!signature.equals(pngSignature))return false;
+  }finally{await file.close();}
+ }
  if(verifiedPngs.size>=8192)verifiedPngs.delete(verifiedPngs.keys().next().value);
  verifiedPngs.set(filename,{size:stat.size,mtimeMs:stat.mtimeMs,ctimeMs:stat.ctimeMs});
  return true;
 }
-async function validImageKeys(baseDir,{found,unreadableKinds},entries,allowed,minBytes=101){
+async function validImageKeys(baseDir,{found,unreadableKinds},entries,allowed,minBytes=101,archived=false){
  const valid=new Set();
  if(!found.size&&!unreadableKinds.size)return valid;
  const keys=new Set();
@@ -78,7 +87,7 @@ async function validImageKeys(baseDir,{found,unreadableKinds},entries,allowed,mi
   if(found.has(diskKey(key))||unreadableKinds.size&&unreadableKinds.has(key.slice(0,key.indexOf('/'))))keys.add(key);
  }
  await mapConcurrent([...keys],32,async key=>{
-  try{if(await validPng(path.resolve(baseDir,key+'.png'),minBytes))valid.add(key);}catch{}
+  try{if(await validPng(path.resolve(baseDir,key+'.png'),minBytes,archived))valid.add(key);}catch{}
  });
  return valid;
 }
@@ -95,8 +104,9 @@ export async function loadImageOverrides(root,data){
 export async function cacheMissingImages({root,bundleRoot,data,progress=()=>{},fetchImage=fetch,budgetMs=60000,bundledKeys=null,forOfflineBundle=false}){
  const entries=imageEntries(data,{forOfflineBundle}),kinds=new Set(entries.map(([key])=>key.split('/',1)[0]));
  const minBytes=forOfflineBundle?100:101;
- const scan=async(dir,allowed)=>validImageKeys(dir,await scanExistingPngs(dir,kinds),entries,allowed,minBytes);
  const sameRoot=bundleRoot&&path.resolve(root)===path.resolve(bundleRoot);
+ const packedBundle=!sameRoot&&bundleRoot&&/\.asar[\\/]/i.test(path.resolve(bundleRoot));
+ const scan=async(dir,allowed)=>validImageKeys(dir,await scanExistingPngs(dir,kinds),entries,allowed,minBytes,packedBundle&&dir===bundleRoot);
  const [cached,bundled]=await Promise.all([scan(root),sameRoot||bundledKeys?.size===0?new Set():scan(bundleRoot,bundledKeys)]);
  const jobs=[];
  let failed=0;

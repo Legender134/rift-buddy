@@ -1,5 +1,17 @@
 // Public aggregate selections only. Never contains individual matches or player identities.
 const RARITIES=new Set(['Silver','Gold','Prismatic']);
+const poolFields=new Set(['games','id','withheld']);
+const statFields=new Set(['baselineWinRate','games','id','pickRate','rarity','winRate','withheld']);
+const pairFields=new Set(['a','b','delta','pickRate','winRate']);
+
+// Validate all enumerable fields without sorting or serializing every row
+// when a new snapshot brings tens of thousands of aggregate observations.
+function exactFields(row,expected){
+ const keys=Object.keys(row);
+ if(keys.length!==expected.size)return false;
+ for(const key of keys)if(!expected.has(key))return false;
+ return true;
+}
 const validRate=value=>typeof value==='number'&&Number.isFinite(value)&&value>=0&&value<=100;
 function validMayhemSource(record,hero,patch){
  if(typeof record.sourceUrl!=='string'||!/^https:\/\/mayhemmeta\.com\/champions\/[a-z0-9-]{1,50}\?patch=\d{2}\.\d{1,2}$/.test(record.sourceUrl))return false;
@@ -10,7 +22,12 @@ export function validHexPoolRecord(record,hero,patch){
  if(!record||record.champion!==hero||record.patch!==patch||record.kind!=='selected-game-counts'||record.source!=='Mayhem:Meta'||typeof record.fetchedAt!=='string'||!Number.isFinite(Date.parse(record.fetchedAt))||!Array.isArray(record.rows)||!record.rows.length||record.rows.length>400)return null;
  if(Object.keys(record).sort().join(',')!=='champion,fetchedAt,kind,patch,rows,source,sourceUrl')return null;
  if(!validMayhemSource(record,hero,patch))return null;
- const ids=new Set();for(const row of record.rows){if(!row||Object.keys(row).sort().join(',')!=='games,id,withheld'||!Number.isSafeInteger(row.id)||row.id<=0||row.id>100000||ids.has(row.id)||!Number.isSafeInteger(row.games)||row.games<0||row.games>1e9||typeof row.withheld!=='boolean')return null;ids.add(row.id);}
+ const ids=new Set();
+ for(const row of record.rows){
+  if(!row||!exactFields(row,poolFields)||!Number.isSafeInteger(row.id)||row.id<=0||row.id>100000||ids.has(row.id)||
+   !Number.isSafeInteger(row.games)||row.games<0||row.games>1e9||typeof row.withheld!=='boolean')return null;
+  ids.add(row.id);
+ }
  return record;
 }
 export const eligibleMayhemRow=row=>!row.withheld&&row.games>0&&Number.isFinite(row.winRate)&&Number.isFinite(row.baselineWinRate);
@@ -22,7 +39,7 @@ export function validHexAugmentStats(record,hero,patch){
  if(!validMayhemSource(record,hero,patch))return null;
  const ids=new Set();
  for(const row of record.rows){
-  if(!row||Object.keys(row).sort().join(',')!=='baselineWinRate,games,id,pickRate,rarity,winRate,withheld')return null;
+  if(!row||!exactFields(row,statFields))return null;
   if(!Number.isSafeInteger(row.id)||row.id<=0||row.id>100000||ids.has(row.id)||!Number.isSafeInteger(row.games)||row.games<0||row.games>1e9||typeof row.withheld!=='boolean'||!RARITIES.has(row.rarity)||!validRate(row.pickRate))return null;
   if(row.games===0?(row.winRate!==null&&!validRate(row.winRate))||(row.baselineWinRate!==null&&!validRate(row.baselineWinRate)):!validRate(row.winRate)||!validRate(row.baselineWinRate))return null;
   ids.add(row.id);
@@ -31,7 +48,7 @@ export function validHexAugmentStats(record,hero,patch){
   if(!Array.isArray(record.combos)||record.combos.length>64)return null;
   const pairs=new Set();
   for(const c of record.combos){
-   if(!c||Object.keys(c).sort().join(',')!=='a,b,delta,pickRate,winRate')return null;
+   if(!c||!exactFields(c,pairFields))return null;
    if(!Number.isSafeInteger(c.a)||!Number.isSafeInteger(c.b)||c.a<=0||c.b<=c.a||c.b>100000||!validRate(c.winRate)||!validRate(c.pickRate)||typeof c.delta!=='number'||!Number.isFinite(c.delta)||c.delta<-100||c.delta>100)return null;
    const key=`${c.a}:${c.b}`;if(pairs.has(key))return null;pairs.add(key);
   }

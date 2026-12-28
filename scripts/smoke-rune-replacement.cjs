@@ -1,9 +1,11 @@
 const {revealDraftAction}=require('./smoke-draft-ui.cjs');
-const {app,globalShortcut}=require('electron');
+const {app,dialog,globalShortcut}=require('electron');
 const fs=require('node:fs/promises'),path=require('node:path'),assert=require('node:assert/strict'),https=require('node:https'),{EventEmitter}=require('node:events'),{pathToFileURL}=require('node:url');
 const root=path.resolve(process.env.RIFT_BUDDY_USER_DATA),windows=[];
 // Keep this isolated rune test hidden so it cannot interrupt a real game.
-app.on('browser-window-created',(_e,w)=>{windows.push(w);w.show=()=>{};w.showInactive=()=>{};});
+app.on('browser-window-created',(_e,w)=>{windows.push(w);w.show=()=>{};w.showInactive=()=>{};w.webContents.setBackgroundThrottling(false);});
+// A failed mock assertion must fail the run, not block on a native error box.
+dialog.showErrorBox=title=>{console.error('Isolated rune test stopped:',title);app.exit(1);};
 globalShortcut.register=()=>false;
 const delay=ms=>new Promise(r=>setTimeout(r,ms));
 async function until(check,label){for(let n=0;n<160;n++){if(await check())return;await delay(100);}throw Error(label);}
@@ -23,6 +25,7 @@ async function run(){
   if(options.path==='/lol-champ-select/v1/session')return {value:{localPlayerCellId:1,myTeam:[{cellId:1,championId:ownChampion,assignedPosition:'top'}],theirTeam:[],actions:[],bans:{}}};
   if(['/lol-champ-select/v1/pickable-champion-ids','/lol-champ-select/v1/disabled-champion-ids'].includes(options.path)){assert.ok(!options.method||options.method==='GET');return {status:404,value:{message:'Optional selection scope unavailable in this fixture'}};}
   if(!options.method||options.method==='GET'){
+   if(options.path==='/lol-lobby/v2/lobby')return {status:404,value:{}};
    if(['/lol-game-data/assets/v1/champion-summary.json','/lol-game-data/assets/v1/items.json'].includes(options.path))return {value:[{id:999999,name:'隔离字典'}]};
    assert.equal(options.path,'/lol-perks/v1/pages');const value=structuredClone(pages);
    if(changeOnPages==='phase')phase='GameStart';else if(changeOnPages==='game')gameId='1402';else if(changeOnPages==='hero')ownChampion=data.champions.find(c=>c.id==='Zed').key;

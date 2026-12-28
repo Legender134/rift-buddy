@@ -1,4 +1,4 @@
-import {ITEM_FAMILIES,resolvePurchasableItem} from './mechanics.mjs';
+import {earnedBootBase,ITEM_FAMILIES,resolvePurchasableItem} from './mechanics.mjs';
 
 import {validHexPoolRecord,validHexAugmentStats} from './hex-pool-evidence.mjs';
 import {isReadableHexData} from './hex-data-current.mjs';
@@ -66,10 +66,9 @@ function starter(ids,data,champion,role){
 }
 function footwear(ids,data,champion){
  if(!Array.isArray(ids)||ids.length!==1)return null;
- let record=data.items[ids[0]];
+ const source=data.items[ids[0]];
+ const record=earnedBootBase(source,data.items)||source;
  if(!record?.tags?.includes('Boots'))return null;
- // Zero-combine-cost role-quest upgrades are earned. Plan their buyable base.
- if(record.gold?.base===0&&record.from?.length===1&&data.items[record.from[0]]?.tags?.includes('Boots'))record=data.items[record.from[0]];
  const purchase=resolvePurchasableItem(record.id,data,'rift',champion);
  if(!purchase)return null;
  const base=purchase===record?null:purchase;

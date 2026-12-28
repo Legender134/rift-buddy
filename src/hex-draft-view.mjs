@@ -3,8 +3,8 @@ import {hexAugmentStatistics} from './core/hex-augment-statistics.mjs';
 import {escape as e,portrait,button,asset} from './ui.mjs';
 
 const labels={self:'我',party:'我们',teammate:'队友'};
-export function hexDraftView({data,client,slots=[],clickPrepare=true,readOnly=false}){
- const model=hexPartyDraft({data,client,slots});
+export function hexDraftView({data,client,slots=[],clickPrepare=true,readOnly=false,history=null}){
+ const model=hexPartyDraft({data,client,slots,history:readOnly?null:history});
  const selectable=new Set(model.board.filter(p=>p.available).map(p=>p.hero.id));
  const member=(p,evidence)=>{const pick=!readOnly&&clickPrepare!==false&&p.self&&selectable.has(p.hero.id),condition=Object.values(evidence||{}).find(v=>typeof v==='string')||Object.values(evidence||{}).find(v=>v?.pending)?.pending||'机制资料待核';return `<span class="hex-party-member-wrap"><button type="button" class="hex-party-member ${p.self?'self':''}" data-action="${pick?'hex-quick-pick':p.self&&!readOnly?'hex-local-pick':'hex-reference-preview'}" data-id="${e(p.hero.id)}" title="${e(p.hero.name+' · '+condition)}" aria-label="${e((p.self?'我':'我们')+' · '+p.hero.name+(pick?'，点击直接切换':'，查看配置'))}">${portrait(p.hero,'sm')}${p.self?'<small>我</small>':''}</button>${pick?`<button type="button" class="hex-party-preview" data-action="hex-reference-preview" data-id="${e(p.hero.id)}" aria-label="${e('我 · '+p.hero.name+'，查看配置')}" title="查看配置">…</button>`:''}</span>`;};
  const lineup=(row,index)=>{
