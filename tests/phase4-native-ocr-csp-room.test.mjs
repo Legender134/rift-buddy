@@ -17,15 +17,15 @@ import {withTempDir} from './helpers/test-fixtures.mjs';
 const execFileAsync = promisify(execFile);
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-async function renderSampleChinesePng() {
-  // Generate a small crisp Chinese PNG buffer in memory via built-in .NET System.Drawing
+async function renderSamplePng(english) {
+  // WinRT falls back to the profile language when the Chinese pack is absent.
   const script = `
 Add-Type -AssemblyName System.Drawing
 $bmp = New-Object System.Drawing.Bitmap(320, 80)
 $g = [System.Drawing.Graphics]::FromImage($bmp)
 $g.Clear([System.Drawing.Color]::White)
-$font = New-Object System.Drawing.Font("Microsoft YaHei UI", 24, [System.Drawing.FontStyle]::Bold)
-$g.DrawString("海克斯测试", $font, [System.Drawing.Brushes]::Black, 20, 20)
+$font = New-Object System.Drawing.Font("${english ? 'Segoe UI' : 'Microsoft YaHei UI'}", 24, [System.Drawing.FontStyle]::Bold)
+$g.DrawString("${english ? 'RIFT BUDDY' : '海克斯测试'}", $font, [System.Drawing.Brushes]::Black, 20, 20)
 $ms = New-Object System.IO.MemoryStream
 $bmp.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)
 [Console]::Out.Write([Convert]::ToBase64String($ms.ToArray()))
@@ -61,12 +61,14 @@ test('native WinRT hex-ocr-worker compiles cleanly, recognizes in-memory PNG wit
     assert.equal(worker.isReady(), true, 'decode error must keep persistent native worker alive');
 
     // Real in-memory PNG buffer recognized with zero temp PNG writes in dir
-    const png = await renderSampleChinesePng();
+    const english = /^en(?:-|$)/i.test(info.language);
+    const png = await renderSamplePng(english);
     const rows = await worker.recognizeLines(png);
     if (info.engine) {
       assert.equal(worker.lastStatus(), 'ok');
       assert.ok(rows.length >= 1, 'expected at least one OCR line');
-      assert.ok(rows.some(r => /海克斯|测试/.test(r.text)), `unexpected OCR output: ${JSON.stringify(rows)}`);
+      const expected = english ? /rift\s*buddy/i : /海克斯|测试/;
+      assert.ok(rows.some(r => expected.test(r.text)), `unexpected ${info.language} OCR output: ${JSON.stringify(rows)}`);
       const {width, height, data} = decodePng(png);
       const pixels = Buffer.from(data);
       for (let i = 0; i < pixels.length; i += 4) {

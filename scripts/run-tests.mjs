@@ -11,6 +11,9 @@ const hasExplicitFiles=extraArgs.some(arg=>!arg.startsWith('-'));
 const testFiles=hasExplicitFiles?[]:fs.readdirSync('tests').filter(name=>name.endsWith('.test.mjs')).sort().map(name=>path.join('tests',name));
 const tmpRoot=path.join(os.tmpdir(),`rb-test-${crypto.randomBytes(4).toString('hex')}`);
 fs.mkdirSync(tmpRoot,{recursive:true});
+// Hosted Windows runners can point TEMP through a junction or a short name.
+// Give fixtures the same physical root as the filesystem checks they exercise.
+const fixtureRoot=fs.realpathSync.native(tmpRoot);
 
 let cleaned=false;
 function cleanup(){
@@ -21,7 +24,7 @@ function cleanup(){
 
 const child=spawn(process.execPath,['--test','--test-concurrency=4',...extraArgs,...testFiles],{
  stdio:'inherit',
- env:{...process.env,TEMP:tmpRoot,TMP:tmpRoot,TMPDIR:tmpRoot},
+ env:{...process.env,TEMP:fixtureRoot,TMP:fixtureRoot,TMPDIR:fixtureRoot},
 });
 
 for(const signal of ['SIGINT','SIGTERM']){
