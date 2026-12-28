@@ -64,3 +64,32 @@ SOFTWARE.
 `services/riot-stringtable.mjs` adapts the seed-zero short-key paths from xxHash v0.8.3, copyright Yann Collet, under the BSD 2-Clause license. The full upstream copyright, license and disclaimer are retained at the beginning of that module in both desktop and connection-helper bundles. The bounded implementation resolves Riot translation keys; it is not a security checksum.
 
 Source: https://github.com/Cyan4973/xxHash/blob/v0.8.3/xxhash.h . Riot RST lowercase hashing and the current 38-bit mask follow https://github.com/CommunityDragon/CDTB/blob/master/cdtb/rstfile.py .
+
+## Rift Buddy contributions that remain under MIT
+
+The following notice is preserved for contributions whose authors have
+not authorized a license change. It also records the original terms for
+earlier MIT releases. It does not offer an MIT alternative for material
+covered by the current project license.
+
+MIT License
+
+Copyright (c) 2026 Rift Buddy contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
