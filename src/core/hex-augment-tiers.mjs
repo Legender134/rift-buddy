@@ -5,12 +5,13 @@ import {hexMechanismContext,evaluateHexMechanism,hexPairInteractions} from './he
 import {explainHexCard,explainHexDecision,compareHexScores} from './hex-explanation.mjs';
 export {HEX_NO_CLEAR_CHOICE} from './hex-explanation.mjs';
 import {describeRadarEvidenceScope,getRadarEvidenceAugmentIds,getRadarGameplayNote} from './community-radar.mjs';
-import {buildUnifiedHexEquipmentPlan,prepareHexEquipmentPlan,computeHexNextItemHint as nextMayhemItem} from './equipment-plan.mjs';
+import {prepareHexEquipmentPlan,computeHexNextItemHint as nextMayhemItem} from './equipment-plan.mjs';
 import {prepareEquipmentAugmentFit,ownedAugmentIds} from './augment-equipment-impact.mjs';
 export {formatHexPoints} from './hex-format.mjs';
 import {situationItemIssue} from './live-situation.mjs';
 import {itemConflicts} from './mechanics.mjs';
 import {hexQuestReward} from './hex-equipment-quests.mjs';
+import {hexInventoryRoute} from './hex-inventory-route.mjs';
 import communityRoutes from './hex-community-routes.json' with {type:'json'};
 
 export const HEX_RARITY_ORDER=Object.freeze(['kPrismatic','kGold','kSilver']);
@@ -117,7 +118,8 @@ function tierFor(score){
  return score>=62?'S':score>=54?'A':score>=45?'B':score>=36?'C':'D';
 }
 
-function prepareEvaluation({data,hero,owned=[],liveInventory,inventoryKnown,round,allies,enemies,routeProfile}){
+function prepareEvaluation(input){
+ const {data,hero,owned=[],liveInventory,inventoryKnown,round,allies,enemies,routeProfile}=input;
  const index=hexStatIndex(data);
  const champion=index?.profiles.has(hero)&&data.champions.find(c=>c.id===hero);
  if(!champion)return null;
@@ -131,7 +133,8 @@ function prepareEvaluation({data,hero,owned=[],liveInventory,inventoryKnown,roun
   sourceUrl:stats?stats.sourceUrl??null:poolSource?.sourceUrl||ref?.sourceUrl||null,
   fetchedAt:stats?stats.fetchedAt??null:poolSource?.fetchedAt||ref?.fetchedAt||null};
  const opggIds=new Set(ref?.augmentIds||[]);
- const equipmentFitFor=prepareEquipmentAugmentFit({data,hero,owned,liveInventory:inventory,routeProfile});
+ const liveRoute=routeProfile||input.baseItems?null:hexInventoryRoute({...input,liveInventory:inventory});
+ const equipmentFitFor=prepareEquipmentAugmentFit({data,hero,owned,liveInventory:inventory,routeProfile:routeProfile||liveRoute?.routeProfile});
  function evaluate(id){
   const aug=index.catalog.get(id);
   if(!aug||index.disabled.has(id)&&!owned.includes(id))return null;
@@ -148,14 +151,21 @@ function prepareEvaluation({data,hero,owned=[],liveInventory,inventoryKnown,roun
   const mechanism=evaluateHexMechanism(aug,context,equipmentFit);
   const {synergies,conflicts,cautions,fit,contextScore}=mechanism;
   const comboStat=conflicts.length?null:hexComboStat(index,hero,id,owned);
-  const supported=!conflicts.length&&!!(posterior||fit>0||contextScore>0||equipmentScore>0||comboStat?.scope==='hero');
+  // A few end-of-game holdings can inherit a strong prior from unrelated
+  // heroes. Keep their measured rates, but require independent evidence
+  // before recommending an option on single-digit local observations.
+  const limitedSample=!!posterior&&games<10;
+  const supported=!conflicts.length&&!!(posterior&&!limitedSample||fit>0||contextScore>0||equipmentScore>0||comboStat?.scope==='hero');
   // Center at neutral, then smoothly compress extreme lifts. Catalogue
   // popularity, radar matches and the displayed letter never enter scoring.
   // Temper a sparse upside and any downside driven by peers alone. For
   // negative estimates, ease back to full weight as the reported local
   // difference passes through the ±1 percentage point overlap around zero.
   const discount=posterior&&posterior.delta<0?160*Math.max(0,Math.min(1,(1+winRate-baselineWinRate)/2)):80;
-  const lift=posterior?posterior.delta*4.3*(1-discount/(games+400)):-4;
+  const measuredLift=posterior?posterior.delta*4.3*(1-discount/(games+400)):-4;
+  // Fade in the statistical term from the existing no-sample baseline.
+  // A confirmed skill, purchase or partner retains its own contribution.
+  const lift=games<30?-4+(measuredLift+4)*games/30:measuredLift;
   // Generic skill affinity is already reflected in frequently observed
   // options. Live inventory, round and actual partners remain independent.
   const affinity=Math.min(9,fit)*(posterior&&!mechanism.directFit?160/(games+160):1);
@@ -166,11 +176,11 @@ function prepareEvaluation({data,hero,owned=[],liveInventory,inventoryKnown,roun
    id,name:aug.name,rarity,rarityLabel:HEX_RARITY_LABELS[rarity],tier,tierLabel:conflicts.length?'冲突':TIER_LABELS[tier],
    winRate,baselineWinRate,delta,smoothedDelta:posterior?.delta??null,posterior,games,pickRate:stat?.pickRate??null,withheld,
    opggFeatured:opggIds.has(id),owned:owned.includes(id),comboStat,synergies,conflicts,cautions,score,rankingScore:score,
-   equipmentFit,equipmentScore,lowSample:stat?.lowSample===true,supported,recommended:false,description:hexEffectText(aug).display,
+   equipmentFit,equipmentScore,lowSample:stat?.lowSample===true,limitedSample,supported,recommended:false,description:hexEffectText(aug).display,
   };
   return {...card,...explainHexCard(card,{source,mechanism,hasPartner:owned.some(other=>other!==id)})};
  }
- return {metadata,index,ref,inventory,evaluate};
+ return {metadata,index,ref,inventory,liveRoute,evaluate};
 }
 
 export function hexHeroAugmentTiers(args){
@@ -186,9 +196,9 @@ export function hexHeroAugmentTiers(args){
 // Repeated OCR frames share the same static item projections. Never cache a
 // live bag, a custom route, the player's verdict or a mutable renderer card.
 const offerPlans=new WeakMap();
-function offerEquipmentPlanner(index,{data,hero,liveInventory,routeProfile}){
+function offerEquipmentPlanner(index,{data,hero,liveInventory,routeProfile,baseItems,inventoryReason}){
  if(routeProfile){
-  const plan=prepareHexEquipmentPlan({data,hero,routeProfile});
+  const plan=prepareHexEquipmentPlan({data,hero,routeProfile,baseItems,inventoryReason});
   return owned=>plan({owned,liveInventory});
  }
  let cache=offerPlans.get(index);
@@ -230,12 +240,13 @@ function offerItemHint({data,hero,plan,mayhemItems,preferred,communityItems,inve
 }
 
 export function buildHexOwnedEquipmentPlan(input={}){
- const {data,liveInventory,inventoryKnown,routeProfile}=input;
+ const {data,liveInventory,inventoryKnown}=input;
  const hero=input.hero?.id??input.hero??input.selection?.id,owned=ownedAugmentIds({...input.selection,...input});
- const model=prepareEvaluation({data,hero,owned,liveInventory,inventoryKnown,routeProfile});
+ const model=prepareEvaluation({...input,hero,owned});
  const inventory=model?model.inventory:confirmedInventory(liveInventory,inventoryKnown);
  const byId=new Map(owned.map(id=>[id,model?.evaluate(id)]));
- const plan=buildUnifiedHexEquipmentPlan({...input,hero,owned,liveInventory:inventory,tierModel:{byId}});
+ const planFor=prepareHexEquipmentPlan({...input,hero,...model?.liveRoute});
+ const plan=planFor({...input,owned,liveInventory:inventory,tierModel:{byId}});
  if(!model||!plan.ownedAugments.length)return plan;
  const catalog=model.index.catalog,ids=plan.ownedAugments.map(a=>a.id);
  const conflict=ids.includes(1004)?hexPairInteractions(catalog.get(1004),{catalog,owned:ids}).conflicts[0]:null;
@@ -336,7 +347,7 @@ export function evaluateHexOffers({data,hero,offers=[],owned=[],round=null,expec
  const combos=model?adaptiveCombos({data,hero,owned,options:uniqueOffers,limit:12},model):[];
  const mayhemItems=currentHexItemChoices(model?data:{},hero);
  const catalog=model?.index.catalog||new Map();
- const planFor=model&&uniqueOffers.length&&offerEquipmentPlanner(model.index,{data,hero,liveInventory:inventory,routeProfile});
+ const planFor=model&&uniqueOffers.length&&offerEquipmentPlanner(model.index,{data,hero,liveInventory:inventory,routeProfile,...model.liveRoute});
  const cards=uniqueOffers.map((id,index)=>{
   const entry=model?.evaluate(id);
   const rawAug=catalog.get(id);
@@ -344,7 +355,10 @@ export function evaluateHexOffers({data,hero,offers=[],owned=[],round=null,expec
   const matchedOffer=entry&&findRadarOffer(data,hero,id,owned);
   const radarMatch=describeRadarOffer(data,matchedOffer);
   const plan=entry?planFor([...owned,id]):null;
-  const visible=plan?.boot?[...plan.items.filter(i=>!i.isBoot).slice(0,3),plan.boot]:plan?.items.slice(0,4)||[];
+  // A compact, unclassified catalogue has only the original reference
+  // slots. Do not promote a later alternative into a purchase signal.
+  const remaining=plan?.items.filter(item=>!plan.routeProfile||!item.owned)||[];
+  const visible=plan?.boot&&remaining.includes(plan.boot)?[...remaining.filter(i=>!i.isBoot).slice(0,3),plan.boot]:remaining.slice(0,4);
   const keyItems=visible.map(({id,name,signature})=>{
    const item={id,name,signature};
    const first=mayhemItems.firstItems.get(id);
@@ -380,5 +394,5 @@ export function evaluateHexOffers({data,hero,offers=[],owned=[],round=null,expec
  const comparison=historicalComparison({model,cards,reference,round,owned});
  const ownedAugments=owned.flatMap(id=>catalog.has(id)?[{id,name:catalog.get(id).name}]:[]);
  const metadata=model?.metadata||{hero:null,patch:data?.patch||null,mode:'unavailable',source:null};
- return {...metadata,ownedAugments,cards,expectedCount:targetCount,incompleteOffers,comparison,...decision};
+ return {...metadata,ownedAugments,cards,inventoryKnown:inventory!==null,expectedCount:targetCount,incompleteOffers,comparison,...decision};
 }

@@ -9,6 +9,7 @@ import {dependencyChanges} from './catalog-review.mjs';
 import {LOADOUT_DATE,LOADOUT_PATCH,RUNE_PLANS,SKILL_PLANS,loadoutOptions,loadoutSkillPlans,comboLoadout,comboSources,mechanismRuneKeys} from './loadouts.mjs';
 import {equipmentRoute,fitsEquipmentRoute,itemFeatures} from './route-profile.mjs';
 import {resolveEquipmentPlan} from './equipment-plan.mjs';
+import {hexInventoryRoute} from './hex-inventory-route.mjs';
 import {ownedAugmentIds} from './augment-equipment-impact.mjs';
 import {explainEquipment} from './equipment-explanations.mjs';
 import {itemConflicts,runeMechanicIssue,resolveGearTarget} from './mechanics.mjs';
@@ -316,14 +317,20 @@ export function getBuild(champion,role,data,selection={}) {
  if(hexSourceOnly&&conditions.length)selectionWarnings.push('当前版本的局势调整尚未复核，保留来源配置。');
  const {adjustments}=adaptive;
  const owned=mode==='hex'?ownedAugmentIds(selection):[];
- const hexEquipmentPlan=mode==='hex'&&owned.length?resolveEquipmentPlan({
-  data,hero:champion.id,selection,owned,baseItems:adaptive.sequence,routeProfile,
+ const liveRoute=mode==='hex'?hexInventoryRoute({data,hero:champion.id,selection,
+  liveInventory:selection.liveInventory,inventoryKnown:selection.inventoryKnown}):null;
+ const hexEquipmentPlan=mode==='hex'&&(owned.length||liveRoute)?resolveEquipmentPlan({
+  data,hero:champion.id,selection,owned,baseItems:adaptive.sequence,routeProfile,...liveRoute,
   liveInventory:selection.liveInventory,inventoryKnown:selection.inventoryKnown,purchaseTarget:selection.purchaseTarget,
  }):null;
  const sequence=hexEquipmentPlan?.hero?hexEquipmentPlan.items.map(i=>i.id):adaptive.sequence;
  const boots=hexEquipmentPlan?.hero?hexEquipmentPlan.boot?.id||null:adaptive.boots;
  if(hexEquipmentPlan?.cue)adjustments.push({title:'强化限制',text:hexEquipmentPlan.cue});
- if(hexEquipmentPlan?.items.some(i=>i.signature)){
+ if(liveRoute){
+  adaptive.adapted=true;
+  adaptive.routeProfile=liveRoute.routeProfile;
+  adjustments.push({title:'根据已购成装调整',text:liveRoute.inventoryReason});
+ }else if(hexEquipmentPlan?.items.some(i=>i.signature)){
   adaptive.adapted=true;
   adjustments.push({title:'已选强化联动',text:hexEquipmentPlan.reason});
  }

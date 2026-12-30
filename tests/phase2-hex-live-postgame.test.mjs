@@ -1515,15 +1515,87 @@ test('still native hands keep a bounded periodic full check and a small drift en
   assert.deepEqual(f.diagnostics,[]);
 });
 
-test('incomplete hands keep the shorter full verification period',async t=>{
+test('a stationary first hand gets a second look after only one title was legible',async t=>{
+  const f=await hexScannerFixture(t,{probeStaticFrames:true,nativeWorker:true});
+  f.setFrame([20001,null,null],{shade:40});
+  await f.tick(420);
+  assert.deepEqual(f.currentRound().options,[]);
+  assert.equal(f.overlay(),undefined);
+  f.setFrame([20001,20002,20003],{shade:40});
+  await f.tick(300);
+  assert.deepEqual(f.currentRound().options,[20001,20002,20003]);
+  assert.deepEqual(f.picks,[]);
+});
+
+test('the first partially legible frame is retried even with an already warm title renderer',async t=>{
+  const f=await hexScannerFixture(t,{probeStaticFrames:true,nativeWorker:true});
+  f.setFrame([20001,null,20003,20004],{shade:40});
+  await f.tick(420);
+  assert.equal(f.results.at(-1).verdict.bestId,null);
+  f.setFrame([20001,20002,20003,20004],{shade:40});
+  await f.tick(145);
+  assert.deepEqual(f.currentRound().options,[20001,20002,20003,20004]);
+  assert.equal(f.results.at(-1).verdict.incompleteOffers,false);
+  assert.deepEqual(f.picks,[]);
+});
+
+test('manual rescan during an automatic read runs once when the reader is free and never crosses a game change',async t=>{
+  const f=await hexScannerFixture(t,{probeStaticFrames:true,nativeWorker:true});
+  const overlap=async(delay,change)=>{
+    const start=Promise.withResolvers(),release=Promise.withResolvers();
+    let scans=0;
+    f.setOcrGate(()=>{scans++;start.resolve();return release.promise;});
+    const tick=f.tick(delay);
+    await start.promise;
+    const manual=f.scanner.scan(),again=f.scanner.scan();
+    if(change)f.scanner.setContext({active:true,foreground:true,hero:'Ahri',gameId:'999'});
+    release.resolve();
+    await tick;
+    const results=await Promise.all([manual,again]);
+    assert.equal(scans,change?1:2);
+    assert.equal(results.filter(r=>r?.verdict).length,change?0:1);
+  };
+  await overlap(420,false);
+  f.setFrame([20004,20002,20003]);
+  await overlap(145,true);
+  assert.deepEqual(f.picks,[]);
+  assert.deepEqual(f.diagnostics,[]);
+});
+
+test('a failed manual read cannot strand a stationary hand behind an empty overlay',async t=>{
+  const f=await hexScannerFixture(t,{probeStaticFrames:true,nativeWorker:true});
+  f.setFrame([20001,20002,20003],{shade:40});
+  await f.tick(420);
+  const overlay=f.overlay();
+  overlay.emit('ready-to-show');
+  const read=()=>f.call(overlay,'hex-scan-bootstrap');
+  const oldLayout=read().layoutVersion;
+  f.setFrame([20001,null,null],{shade:40});
+  assert.ok((await f.scanner.scan()).error);
+  assert.equal(await f.call(overlay,'hex-scan-pick',20003,oldLayout),false);
+  f.setFrame([20001,20002,20003],{shade:40});
+  await f.tick(145);
+  assert.equal(read()?.verdict?.bestId,20003);
+  assert.equal(f.timer(1500),0);
+  assert.deepEqual(f.picks,[]);
+});
+
+test('incomplete hands retry twice, then keep the shorter full verification period',async t=>{
   const f=await hexScannerFixture(t,{probeStaticFrames:true,nativeWorker:true});
   const captures=[];
+  let reads=0;
+  f.setOcrGate(()=>{reads++;});
   f.setCaptureGate(width=>captures.push(width));
   f.setFrame([20001,null,20003],{shade:40});
   await f.tick(420);
   await f.tick(145);
+  await f.tick(145);
+  assert.equal(reads,3);
+  captures.length=0;
+  await f.tick(145);
   for(let i=0;i<7;i++)await f.tick(145);
-  assert.equal(captures.filter(width=>width>480).length,3);
+  assert.equal(captures.filter(width=>width>480).length,2);
+  assert.equal(reads,3);
   assert.deepEqual(f.diagnostics,[]);
 });
 

@@ -24,7 +24,7 @@ const recognizedIds=slots=>[...new Set((slots||[]).map(slot=>slot?.id).filter(id
 // - Displays a compact, draggable HUD of owned augments and equipment.
 // - Zero memory reading, zero DLL injection, zero automated game inputs.
 module.exports=function createHexCardScanner({root,getData,getDataRevision=()=>undefined,getRound=()=>undefined,getHero,getOwned,getRecordedId=()=>undefined,getLiveInventory=()=>null,getPresentation=()=>undefined,
- getScanPosition=()=>'bottom',getGameBounds=()=>null,getCaptureBounds=()=>null,getMicroWindows=()=>undefined,getHudOffset=()=>null,isQuitting,
+ getScanPosition=()=>'bottom',canRescan=()=>false,getGameBounds=()=>null,getCaptureBounds=()=>null,getMicroWindows=()=>undefined,getHudOffset=()=>null,isQuitting,
  readDiagnosticImage,
  onSaveHudOffset=async()=>{},onPick=async()=>false,onRemove=async()=>{},onClear=async()=>{},onResult=()=>{},onOfferClosed=()=>{},diagnostic=()=>{},probeStaticFrames=false}){
  const {BrowserWindow,ipcMain,screen,desktopCapturer,nativeImage}=require('electron');
@@ -41,6 +41,7 @@ module.exports=function createHexCardScanner({root,getData,getDataRevision=()=>u
  let lastScanContextKey=null;
  let lastBandSig=null,lastOfferBandSig=null,lastBandVisible=null,lastProbeSig=null,probeFrames=0,ocrRetryDelay=0;
  let comparisonInvalidated=false,checkingChangedHand=false,uncertainOcrRetries=0,titleRetries=0;
+ let automaticRead=null,recheckTitles=false,restoreAfterMiss=false;
  let movingBackground=false;
  let windowGeometryKey=null;
  let destroyed=false;
@@ -49,7 +50,7 @@ module.exports=function createHexCardScanner({root,getData,getDataRevision=()=>u
  const captureAllowed=()=>!destroyed&&!isQuitting()&&ctx.foreground&&!!syncCaptureGeometry();
  const sameCaptureBounds=(a,b)=>a.x===b.x&&a.y===b.y&&a.width===b.width&&a.height===b.height;
  const hitRegions=new Map();
- let pointerTimer=null;
+ let pointerTimer=null,pointerInterval=0;
 
  function withPresentation(value){
   const presentation=getPresentation();
@@ -57,7 +58,8 @@ module.exports=function createHexCardScanner({root,getData,getDataRevision=()=>u
  }
  function scanPayload(){
   const visible=depsCache?.hexOverlayState?.(lastResult);
-  return visible?{...withPresentation(visible),layoutVersion:scanLayoutVersion}:null;
+  return visible?{...withPresentation(visible),layoutVersion:scanLayoutVersion,
+   canRescan:!overlayDiagnostic&&canRescan()===true}:null;
  }
  const hudPayload=()=>lastHud?{...withPresentation(lastHud),layoutVersion:hudLayoutVersion}:null;
  const scanPosition=()=>getScanPosition()==='top'?'top':'bottom';
@@ -134,20 +136,19 @@ module.exports=function createHexCardScanner({root,getData,getDataRevision=()=>u
   }
  }
 
- function sampleCursor(now=Date.now()){
+ function sampleCursor(now=Date.now(),point=screen?.getCursorScreenPoint?.()){
   if(destroyed||!ctx.active||!ctx.foreground||overlayWanted&&overlayDiagnostic||!autoSession)return;
   if(autoSession.snapshot().phase!=='selecting')return;
   const hero=trackedHero||ctx.hero;
   if(hero&&offerBlocked(hero))return;
-  const point=screen?.getCursorScreenPoint?.();
   const game=getGameBounds();
   if(point&&game)autoSession.noteCursor?.(point,game,now,lastGeometry);
  }
 
  function hitTest(){
-  sampleCursor();
   const cursor=screen?.getCursorScreenPoint?.();
   if(!cursor)return;
+  sampleCursor(Date.now(),cursor);
   for(const [window,entry] of hitRegions){
    if(!window.isVisible())continue;
    const bounds=window.getContentBounds();
@@ -163,11 +164,14 @@ module.exports=function createHexCardScanner({root,getData,getDataRevision=()=>u
  }
 
  function syncPointerTimer(){
-  if([...hitRegions.keys()].some(window=>window.isVisible())){
-   if(!pointerTimer){pointerTimer=setInterval(hitTest,60);pointerTimer.unref?.();}
-  }else{
-   clearInterval(pointerTimer);pointerTimer=null;
-  }
+  // Forwarded moves handle button crossings. Poll as a fallback when the
+  // pointer enters or leaves the entire native window between two events.
+  const visible=[...hitRegions.keys()].filter(window=>window.isVisible());
+  const interval=!visible.length?0:visible.includes(win)&&!overlayDiagnostic?16:60;
+  if(interval===pointerInterval)return;
+  clearInterval(pointerTimer);pointerTimer=null;
+  pointerInterval=interval;
+  if(interval){pointerTimer=setInterval(hitTest,interval);pointerTimer.unref?.();}
  }
 
  function resetRegions(window){
@@ -182,7 +186,7 @@ module.exports=function createHexCardScanner({root,getData,getDataRevision=()=>u
   const entry={rows:[],interactive:false};
   hitRegions.set(window,entry);
   window.setIgnoreMouseEvents(true,{forward:true});
-  window.on('show',syncPointerTimer);
+  window.on('show',()=>{syncPointerTimer();hitTest();});
   window.on('hide',()=>{
    resetRegions(window);
    syncPointerTimer();
@@ -216,7 +220,7 @@ module.exports=function createHexCardScanner({root,getData,getDataRevision=()=>u
   if(next.height!==before.height||next.y!==before.y)win.setBounds(next);
   const bounds=win.getContentBounds();
   const maxRight=Math.max(bounds.width,next.width)+2,maxBottom=Math.max(bounds.height,next.height)+2;
-  const buttons=overlayDiagnostic||lastResult.error||lastResult.kind==='recording'?[]:rows.filter(r=>r&&r.x>=0&&r.y>=0&&r.width<=96*scale&&r.height<=34*scale&&
+  const buttons=overlayDiagnostic||lastResult.error||lastResult.kind==='recording'?[]:rows.filter(r=>r&&r.x>=0&&r.y>=0&&r.width<=96*scale&&r.height<=42*scale&&
    r.x+r.width<=maxRight&&r.y+r.height<=maxBottom);
   return setRegions(event,win,buttons);
  }
@@ -639,12 +643,14 @@ module.exports=function createHexCardScanner({root,getData,getDataRevision=()=>u
   const hero=trackedHero;
   trackedHero=null;pendingPick=null;recordedScan=null;lastOfferBandSig=null;
   comparisonInvalidated=false;uncertainOcrRetries=0;
+  restoreAfterMiss=false;recheckTitles=false;titleRetries=0;
   if(!overlayDiagnostic)hideOverlay();
   if(hero)onOfferClosed(hero,ctx.gameId);
  }
  function observeOffer(hero,slots){
   if(!hero||!recognizedIds(slots).length)return false;
   trackedHero=hero;comparisonInvalidated=false;uncertainOcrRetries=0;
+  restoreAfterMiss=false;
   return true;
  }
 
@@ -723,6 +729,13 @@ module.exports=function createHexCardScanner({root,getData,getDataRevision=()=>u
  }
 
  async function scan({hero=getHero(),owned=getOwned(hero),imagePath=null,diagnosticOnly=Boolean(imagePath),show=true}={}){
+  // A hotkey during a background capture deserves one fresh frame. All
+  // callers wait on the same ticket and only the first can take the reader.
+  if(automaticRead&&!imagePath&&!diagnosticOnly&&ctx.foreground&&!offerBlocked(hero)){
+   const version=ctxVersion,captured=captureVersion;
+   await automaticRead.promise;
+   if(version!==ctxVersion||captured!==captureVersion)return null;
+  }
   if(destroyed||scanning||isQuitting()||Boolean(imagePath)!==Boolean(diagnosticOnly))return null;
   const geometrySnapshot=diagnosticOnly?null:syncCaptureGeometry();
   if(!diagnosticOnly&&(!ctx.foreground||!geometrySnapshot))return null;
@@ -746,7 +759,10 @@ module.exports=function createHexCardScanner({root,getData,getDataRevision=()=>u
    const {result,geometry,inventory}=detection;
    Object.assign(result,{diagnosticOnly:Boolean(diagnosticOnly),gameId:gameId||null});
    const hasCards=!!result.verdict?.cards.length;
-   if(!hasCards)result.error=recognizedIds(result.slots).length?'未确认本局英雄，暂不能比较强化':'未识别到强化选项';
+   if(!hasCards)result.error=recognizedIds(result.slots).length?'未确认本局英雄，暂不能比较强化':
+    ocrWorker?.engineInfo?.()?.engine===false?'中文识别不可用，图标未能确认选项':
+    detection.ocrFailed?'文字识别暂未完成，请重试':
+    detection.visible===null?'暂未读全选项，请等卡牌显示完整后重试':'未识别到强化选项';
    if(checkingChangedHand&&!hasCards)invalidateComparison(hero,gameId);
    if(!stillCurrent())return null;
    if(hasCards&&!diagnosticOnly&&observeOffer(hero,result.slots)){
@@ -766,6 +782,10 @@ module.exports=function createHexCardScanner({root,getData,getDataRevision=()=>u
    if(show)showOverlay(result,geometry,{manual:true,inventory});
    else if(emptyScanTimer&&!overlayDiagnostic)hideOverlay();
    if(show&&!diagnosticOnly&&!hasCards){
+    // Do not let the last successful signature suppress recovery behind
+    // the empty notice, even if the same IDs are read again after it expires.
+    restoreAfterMiss=true;
+    lastBandSig=null;lastProbeSig=null;titleRetries=0;
     emptyScanTimer=setTimeout(()=>{
      if(stillCurrent()&&lastResult===result)hideOverlay();
     },EMPTY_SCAN_TIMEOUT_MS);
@@ -794,10 +814,12 @@ module.exports=function createHexCardScanner({root,getData,getDataRevision=()=>u
   const stillCurrent=()=>!destroyed&&ctxVersion===tickVersion&&ctx.active&&ctx.foreground&&!isQuitting()
    &&ctx.hero===contextHero&&ctx.gameId===gameId&&(ctx.hero||trackedHero||getHero())===hero&&captureCurrent(tickCaptureVersion);
   scanning=true;
+  automaticRead=Promise.withResolvers();
   try{
    const {matcher}=await loadDeps();
    if(!stillCurrent())return;
    const phase=autoSession.snapshot().phase;
+   const recheck=recheckTitles&&!offerBlocked(hero);
    // Only a fresh recognition can contribute to closing a tracked hand.
    const confirmingClose=phase!=='idle'&&lastBandVisible===false;
    let probeSignature=null;
@@ -813,7 +835,7 @@ module.exports=function createHexCardScanner({root,getData,getDataRevision=()=>u
    const settled=lastBandVisible===false||
     lastBandVisible===true&&lastResult?.slots?.length>=3&&lastResult.slots.every(s=>s?.id);
    const limit=fast&&lastProbeSig&&settled&&!comparisonInvalidated?(phase==='selecting'?13:8):MAX_PROBE_FRAMES;
-   if(probeStaticFrames&&lastBandSig&&(!moving||sampleMotion)&&phase!=='paused'&&!confirmingClose&&!ocrRetryDelay&&probeFrames<limit){
+   if(probeStaticFrames&&lastBandSig&&(!moving||sampleMotion)&&phase!=='paused'&&!confirmingClose&&!ocrRetryDelay&&!recheck&&probeFrames<limit){
     probeFrames++;
     const probe=await captureGameImage(null,{probe:true,geometry:geometrySnapshot,stillCurrent});
     if(!probe||!stillCurrent())return;
@@ -844,7 +866,7 @@ module.exports=function createHexCardScanner({root,getData,getDataRevision=()=>u
    const bandChanged=matcher.bandSignatureChanged(lastBandSig,sig);
    movingBackground=phase==='idle'&&!!lastBandSig&&bandChanged;
    if(probeSignature||bandChanged)lastProbeSig=probeSignature;
-   if(phase!=='paused'&&!confirmingClose&&!ocrRetryDelay&&!bandChanged)return;
+   if(phase!=='paused'&&!confirmingClose&&!ocrRetryDelay&&!recheck&&!bandChanged)return;
    // Compare with the last detected hand even if the OCR cache was reset.
    const unchangedOffer=!!lastOfferBandSig&&(lastOfferBandSig===lastBandSig?
     !bandChanged:!matcher.bandSignatureChanged(lastOfferBandSig,sig));
@@ -856,6 +878,7 @@ module.exports=function createHexCardScanner({root,getData,getDataRevision=()=>u
    const hasCards=visible===true&&!!result.verdict?.cards.length;
    if(checkingChangedHand&&!hasCards)invalidateComparison(hero,gameId);
    if(!stillCurrent())return;
+   recheckTitles=false;
    if(ocrFailed){
     backOffOcr();
     if(!visible){autoSession.onDetection({visible:null});return;}
@@ -863,13 +886,24 @@ module.exports=function createHexCardScanner({root,getData,getDataRevision=()=>u
     if(bandChanged){uncertainOcrRetries=0;titleRetries=0;}
     // Showing a partial hand clears uncertainty about the previous hand,
     // but it must not renew the font warm-up allowance on a static image.
-    if(detection.retryTitles&&titleRetries<2){
+    const partial=visible===true&&result.slots.some(slot=>!slot?.id);
+    const uncertainOpening=visible===null&&(!lastOfferBandSig||restoreAfterMiss);
+    if(detection.retryTitles&&titleRetries<2&&!offerBlocked(hero)){
      titleRetries++;
      backOffOcr();
     }else if(visible===null&&comparisonInvalidated&&uncertainOcrRetries<MAX_UNCERTAIN_OCR_RETRIES){
      uncertainOcrRetries++;
      backOffOcr();
-    }else ocrRetryDelay=0;
+    }else{
+     ocrRetryDelay=0;
+     // A fading title can be unreadable even after the font atlas is ready.
+     // Allow two fresh full frames at the normal cadence, never a permanent
+     // OCR loop. A clear screen or an already recorded hand needs no retry.
+     if((partial||uncertainOpening)&&titleRetries<2&&!offerBlocked(hero)){
+      titleRetries++;
+      recheckTitles=true;
+     }
+    }
     lastBandSig=sig;
     lastBandVisible=visible;
    }
@@ -887,7 +921,7 @@ module.exports=function createHexCardScanner({root,getData,getDataRevision=()=>u
     if(!stillCurrent())return;
     const action=autoSession.onDetection({visible:true,slots:hasCards?result.slots:[],foreground:true,now:capturedAt});
     if(blocked)return;
-    if(hasCards&&(comparisonInvalidated||action.action==='show'||action.action==='update')&&observeOffer(hero,result.slots)){
+    if(hasCards&&(comparisonInvalidated||restoreAfterMiss||action.action==='show'||action.action==='update')&&observeOffer(hero,result.slots)){
      if(!stillCurrent())return;
      result.changedSlots=action.changedSlots||[];
      showOverlay(result,geometry,{inventory});
@@ -934,6 +968,7 @@ module.exports=function createHexCardScanner({root,getData,getDataRevision=()=>u
    diagnostic(`hex auto-watch tick skipped: ${error.message}`);
   }finally{
    checkingChangedHand=false;scanning=false;
+   automaticRead.resolve();automaticRead=null;
   }
  }
 

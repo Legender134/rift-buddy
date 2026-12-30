@@ -90,6 +90,64 @@ test('independent AramHex counts take precedence only for the corresponding patc
  }
 });
 
+test('three positive holdings on a marksman cannot inherit a top grade from other heroes',()=>{
+ const hero='Jinx',offers=[2104,1081,1115];
+ const champions=data.champions.map(c=>({hero:c.id,wins:50000,games:100000}));
+ const heroAugments=champions.map(({hero:id})=>id===hero
+  ?{hero,id:2104,games:3,wins:3,lowSample:true}
+  :{hero:id,id:2104,games:10000,wins:5900});
+ heroAugments.push({hero,id:1081,games:50000,wins:26200},{hero,id:1115,games:50000,wins:25400});
+ const bundle={...data,hexBuilds:{},hexStatistics:{source:'AramHex',region:'CN',patch:data.patch,heroes:champions,heroAugments}};
+ const run=cards=>evaluateHexOffers({data:bundle,hero,offers:cards});
+ const result=run(offers),bomb=result.cards[0];
+ assert.equal(bomb.winRate,100,'retain the actual reported rate in the detail view');
+ assert.equal(bomb.games,3);
+ assert.equal(bomb.confidence,'偏少');
+ assert.ok(bomb.posterior.mean>3,'the other heroes give this card a strong prior');
+ assert.equal(bomb.supported,false);
+ assert.ok(bomb.cautions.some(note=>note.includes('友军')));
+ assert.equal(result.bestId,1081);
+ assert.equal(run([...offers].reverse()).bestId,1081);
+ assert.equal(run([2104,1103,1115]).cards[0].recommended,false);
+});
+
+test('confirmed shielding, an owned heal and an unrelated team item do not get the same advice',()=>{
+ const bundle={...data,hexBuilds:{}};
+ const card=(hero,owned=[],liveInventory=[])=>evaluateHexOffers({data:bundle,hero,offers:[2104],owned,liveInventory}).cards[0];
+ const basic=card('Jinx'),healer=card('Soraka'),paired=card('Jinx',[1420]),shield=card('Jinx',[],[{id:3190,count:1}]);
+ assert.equal(basic.supported,false);
+ assert.ok(healer.score>basic.score);
+ assert.match(healer.why.join(' '),/友军/);
+ assert.ok(paired.score>basic.score);
+ assert.match(paired.synergies.join(' '),/咏叹奏鸣/);
+ assert.match(shield.why.join(' '),/钢铁烈阳之匣/);
+ assert.ok(shield.score>basic.score);
+ assert.equal(card('Jinx',[],[{id:6617,count:1}]).score,basic.score,'a multiplier is not a source of healing by itself');
+ assert.equal(card('Jinx',[],[{id:3190,count:0}]).score,basic.score);
+});
+
+test('one unconfirmed three-game option cannot turn two weak cards into a first pick',()=>{
+ const hero='Jhin',offers=[2104,1081,1115];
+ const hexStatistics={source:'AramHex',region:'CN',patch:data.patch,heroes:[{hero,wins:50000,games:100000}],
+  heroAugments:[{hero,id:2104,games:3,wins:3,lowSample:true},
+   {hero,id:1081,games:50000,wins:23200},{hero,id:1115,games:50000,wins:23950}]};
+ const result=evaluateHexOffers({data:{...data,hexBuilds:{},hexStatistics},hero,offers});
+ assert.equal(result.bestId,null);
+ assert.ok(result.cards.every(c=>!c.recommended));
+ assert.match(result.summary,/样本不足.*两项历史偏弱/);
+ assert.equal(result.comparison,null);
+});
+
+test('a feed-flagged low sample cannot be labelled a clear winner just because it exceeds 100 games',()=>{
+ const hero='Jinx',offers=[1081,1115,1062];
+ const hexStatistics={source:'AramHex',region:'CN',patch:data.patch,heroes:[{hero,games:10000,wins:5000}],
+  heroAugments:offers.map((id,i)=>({hero,id,games:500,wins:i?250:320,lowSample:true}))};
+ const result=evaluateHexOffers({data:{...data,hexStatistics},hero,offers});
+ assert.equal(result.bestId,1081);
+ assert.equal(result.decisionLabel,'优先参考');
+ assert.equal(result.cards[0].confidence,'偏少');
+});
+
 test('standalone Mayhem observations can score a card without granting an OP.GG build',()=>{
  const hero='Jinx',id=1077,{poolEvidence,augmentStats}=data.hexBuilds[hero];
  const ref={champion:hero,patch:data.patch,source:'Mayhem:Meta',observationsOnly:true,poolEvidence,augmentStats};

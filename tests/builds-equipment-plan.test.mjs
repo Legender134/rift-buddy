@@ -8,6 +8,7 @@ import {getBuild} from '../src/core/builds.mjs';
 import {createItemSet} from '../src/core/item-sets.mjs';
 import {createGuideModel} from '../src/core/guide.mjs';
 import {resolveEquipmentPlan,buildUnifiedHexEquipmentPlan,computeHexNextItemHint} from '../src/core/equipment-plan.mjs';
+import {evaluateHexOffers,buildHexOwnedEquipmentPlan} from '../src/core/hex-augment-tiers.mjs';
 import {contextualPreparationChoices} from '../src/core/matchup-preparation.mjs';
 import {itemConflicts,filterMutuallyExclusiveItems,resolvePurchasableItem} from '../src/core/mechanics.mjs';
 import {evaluateEquipmentAugmentFit} from '../src/core/augment-equipment-impact.mjs';
@@ -120,6 +121,87 @@ test('committed components, explicit core and unknown inventory are distinct',()
  assert.deepEqual(ids(locked.items).slice(0,3),[6655,4646,4645]);
  const unknown=solve('Lux',[1048],{liveInventory:bag(4645),inventoryKnown:false});
  assert.equal(unknown.nextItem.id,4645);assert(unknown.items.every(i=>!Object.hasOwn(i,'owned')));
+});
+
+test('a tank Malphite bag changes the offered route and the confirmed next purchase together',()=>{
+ const liveInventory=bag(3068,3084),args={data,hero:'Malphite',liveInventory};
+ const proposed=evaluateHexOffers({...args,offers:[1081,3265,1041]}).cards;
+ for(const card of proposed){
+  const hud=buildHexOwnedEquipmentPlan({...args,owned:[card.id]});
+  assert.equal(hud.routeProfile.archetype,'tank');
+  assert.deepEqual(ids(hud.items).slice(0,2),[3068,3084]);
+  assert.ok(hud.nextItem&&!ids(liveInventory).includes(hud.nextItem.id));
+  assert.equal(card.nextItemHint.id,hud.nextItem.id);
+  assert.ok(card.keyItems.some(item=>item.id===hud.nextItem.id));
+  assert.ok(!card.keyItems.some(item=>ids(liveInventory).includes(item.id)));
+  for(const id of [3118,4646,4645,3020]){
+   assert.ok(!ids(hud.items).includes(id),'no default AP purchase '+id);
+   assert.ok(!ids(card.keyItems).includes(id));
+  }
+ }
+ const full=build('Malphite','top',{mode:'hex',liveInventory,ownedAugmentIds:[1081]});
+ assert.equal(full.routeProfile.archetype,'tank');
+ assert.equal(full.hexEquipmentPlan.nextItem.id,proposed[0].nextItemHint.id);
+ assert.match(full.hexEquipmentPlan.nextItem.reason,/已购|承伤/);
+ assert.ok(!ids(full.items).includes(3118));
+});
+
+test('two purchases can identify a different core even within the same damage type',()=>{
+ for(const [hero,items,next] of [
+  ['Jhin',[6676,3094],3031], // Collector + RFC into Infinity Edge, not a fresh lethality opener.
+  ['Gwen',[3115,2510],4633], // Two AP on-hit items do not require switching to physical damage.
+  ['Azir',[2503,6653],3115], // Nashor's Tooth belongs to his burn core despite the attack speed.
+  ['MissFortune',[3042,3153],6676],
+ ]){
+  const args={data,hero,liveInventory:bag(...items)};
+  const plan=buildHexOwnedEquipmentPlan(args);
+  assert.equal(plan.nextItem.id,next,hero);
+  assert.match(plan.nextItem.reason,/本英雄/);
+  assert.equal(buildHexOwnedEquipmentPlan({...args,liveInventory:bag(...items.toReversed())}).nextItem.id,next);
+  const preview=evaluateHexOffers({...args,offers:[1081,1115,1041]}).cards[0];
+  assert.equal(preview.nextItemHint.id,next);
+  assert.ok(preview.keyItems.some(item=>item.id===next));
+ }
+});
+
+test('a same-hero mixed core can supply its third item without borrowing data from another patch',()=>{
+ const run=(games,patch=data.patch)=>{
+  const stats={patch,champions:{Ashe:{coreBuilds:[{items:[3118,4005,4628],games}]}}};
+  return buildHexOwnedEquipmentPlan({data:{...data,hexItemStats:stats},hero:'Ashe',liveInventory:bag(3118,4628)});
+ };
+ assert.equal(run(2981).nextItem.id,4005,'Imperial Mandate is the observed continuation of this AP pair');
+ assert.notEqual(run(2).nextItem.id,4005);
+ assert.notEqual(run(2981,'15.6').nextItem.id,4005);
+});
+
+test('the same alternate core is recognized before and after an automatic item upgrade',()=>{
+ for(const id of [3004,3042]){
+  const plan=buildHexOwnedEquipmentPlan({data,hero:'Varus',liveInventory:bag(id,126697)});
+  assert.equal(plan.routeProfile.archetype,'lethality');
+  assert.equal(plan.nextItem.id,6699);
+  assert.equal(plan.items.filter(row=>[3004,3042].includes(row.id)).length,1);
+ }
+});
+
+test('confirmed alternate AP cores stay on that hero’s route across inventory changes',()=>{
+ const run=(items,extra={})=>solve('Twitch',[1081],{liveInventory:bag(...items),...extra});
+ const ap=run([3115,3089]);
+ assert.equal(ap.routeProfile.archetype,'ap-burst');
+ assert.ok([4645,4633].includes(ap.nextItem.id));
+ assert.ok(!ids(ap.items).includes(3006));
+ assert.equal(run([3089,3115]).nextItem.id,ap.nextItem.id);
+ const original=run([]);
+ assert.equal(original.routeProfile.archetype,'crit');
+ for(const items of [[3115],[3115,3115],[3115,3802],[3089,3031],[3115,3020],[3115,2003]]){
+  assert.equal(run(items).routeProfile.archetype,'crit',items.join(','));
+ }
+ assert.equal(run([3115,3089],{inventoryKnown:false}).routeProfile.archetype,'crit');
+ const locked={selection:{coreId:'core-'+data.hexBuilds.Twitch.core[0].items.join('-')}};
+ assert.equal(run([3115,3089],locked).routeProfile.archetype,'crit');
+ assert.equal(run([3115,3089],{lockedIds:[3031]}).routeProfile.archetype,'crit');
+ assert.equal(run([3115,3089],{purchaseTarget:3031}).routeProfile.archetype,'crit');
+ assert.equal(run([3031,3085]).routeProfile.archetype,'crit');
+ assert.equal(run([3115,3089]).nextItem.id,ap.nextItem.id);
 });
 
 test('owned augments propagate through build, guide, micro-pairing and explicit shop preview',()=>{

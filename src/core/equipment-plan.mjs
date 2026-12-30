@@ -10,6 +10,7 @@ import {augmentMechanism,equipmentContext,itemImpact,ownedAugmentIds,requiresUlt
 import {validCurrentHexReference} from './gear-choices.mjs';
 import {disablesHexUltimate} from './hex-mechanics.mjs';
 import {isReadableHexData} from './hex-data-current.mjs';
+import {hexInventoryRoute} from './hex-inventory-route.mjs';
 
 // A raw Hex request returns the HUD projection. For both modes the guide and
 // shop supply the player's prepared build, including all manual choices.
@@ -150,12 +151,14 @@ function equipmentImpacts(data,context,resolve){
 }
 
 export function buildUnifiedHexEquipmentPlan(input={}){
- return prepareHexEquipmentPlan(input)(input);
+ const hero=input.hero?.id??input.hero??input.selection?.id;
+ const live=!input.baseItems&&!input.routeProfile?hexInventoryRoute({...input,hero}):null;
+ return prepareHexEquipmentPlan(live?{...input,...live}:input)(input);
 }
 
 // One static projection can serve all four options. Ownership, recipe credit,
 // locks and the chosen replacements are rebuilt for each prospective hand.
-export function prepareHexEquipmentPlan({data,hero:requested,selection={},baseItems,routeProfile}){
+export function prepareHexEquipmentPlan({data,hero:requested,selection={},baseItems,routeProfile,inventoryReason}){
  const hero=requested?.id??requested??selection.id;
  const champion=hero&&isReadableHexData(data)&&data.champions.find(c=>c.id===hero);
  if(!champion)return ({liveInventory,inventoryKnown})=>({
@@ -179,7 +182,7 @@ export function prepareHexEquipmentPlan({data,hero:requested,selection={},baseIt
  const profile=routeProfile||(compact?null:equipmentRoute({data,champion:hero,items:base,key:heroProfile(champion).build}));
  const context=equipmentContext(data,hero,profile);
  const impacts=equipmentImpacts(data,context,resolve);
- const route={data,hero,champion,compact,ref,firstItems,coreBuilds,base,context,profile,selection,resolve,impacts,
+ const route={data,hero,champion,compact,ref,firstItems,coreBuilds,base,context,profile,selection,resolve,impacts,inventoryReason,
   uncommitted:!base.length&&!routeProfile};
  return input=>solveHexEquipmentPlan(route,input);
 }
@@ -206,7 +209,7 @@ function solveHexEquipmentPlan(route,input){
  const allowed=item=>item&&(compact||item.gold?.total>0)&&(!noUltimate||!requiresUltimate(item))&&
   quests.canAdd(item.id)&&!situationItemIssue({data,id:item.id,inventory:bag});
  const isBoot=item=>item?.tags?.includes('Boots');
- let shoes=base.find(isBoot)||resolve(ref?.boots?.[0]?.items[0]);
+ let shoes=base.find(isBoot)||(!route.inventoryReason&&resolve(ref?.boots?.[0]?.items[0]));
  if(shoes&&profile&&!fitsEquipmentRoute(shoes,profile)&&!selection.bootsId)shoes=resolve(profile.kind==='magic'?3020:3158);
  const held=bag.map(i=>resolve(i.id)).filter(i=>i&&i.gold?.total>=650&&
   !i.tags?.some(t=>['Consumable','Trinket','Lane'].includes(t))&&!i.into?.some(id=>resolve(id)&&!data.items[id].specialRecipe));
@@ -305,10 +308,11 @@ function solveHexEquipmentPlan(route,input){
    ...(impact?{impact}:{}),...(item===boot?{isBoot:true}:{}),...(inventory?{owned}:{}),...explanation};
  });
  const nextItem=ids.length||inventory?computeHexNextItemHint(data,{firstItems},[],[],{hero,inventory,fallbackItems:items,bootId:boot?.id,planned:true,questState:quests}):null;
+ if(nextItem&&route.inventoryReason)nextItem.reason=route.inventoryReason+'。'+nextItem.reason;
  if(!nextItem&&inventorySlotsFull(bag)&&items.some(i=>!i.owned))questNotes.push('背包已满，先确认空位或能继续合成的组件。');
  const questCue=questNotes.join('')||null;
  const cue=[noUltimate?'回归基本功禁用终极技能，跳过依赖大招的装备。':'',questCue].filter(Boolean).join('')||null;
- const reason=items.some(i=>i.signature)?'按已选强化与英雄机制调整，无联合胜率':cue||data.patch+' 英雄出装参考';
+ const reason=route.inventoryReason||(items.some(i=>i.signature)?'按已选强化与英雄机制调整，无联合胜率':cue||data.patch+' 英雄出装参考');
  return {hero:{id:hero,name:champion.name},patch:data.patch,ownedAugments,items,boot:items.find(i=>i.isBoot)||null,reason,nextItem,cue,
   inventoryKnown:inventory!==null,routeProfile:profile,...(questCue?{questCue}:{}),
   ...(route.uncommitted&&!bag.length&&questCue?{uncommitted:true}:{})};

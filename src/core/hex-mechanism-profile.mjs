@@ -5,6 +5,8 @@ import {profile as heroTraits} from './rules.mjs';
 
 const clean=text=>String(text||'').replace(/<[^>]*>|\s/g,'');
 const effect=a=>hexEffectText(a).effect;
+const needsAllyHeal=text=>/^(?:为(?:友方英雄|友军)提供治疗[或和]护盾|你的治疗和护盾在用在一个友军身上时)/.test(text);
+const grantsAllyHeal=text=>/自动施放.*治疗附近友军|传送至你的友军并在着陆时提供.*护盾/.test(text);
 
 
 // Prefer the matching ability snapshot. The game bundle also carries the
@@ -92,6 +94,7 @@ function synergy(a,b,skills){
  }
  for(const [first,second] of [[a,b],[b,a]]){
   const trigger=effect(first),benefit=effect(second);
+  if(needsAllyHeal(benefit)&&grantsAllyHeal(trigger))return '可为友军提供治疗或护盾，需实际作用到队友';
   if(/当你获得护盾时.*适应之力/.test(benefit)){
    const shield=/脱离战斗之后获得.*护盾|降至.*生命值时.*获得.*护盾|施放你的终极技能时.*护盾/.test(trigger)||
     /定身或缚地.*获得.*护盾/.test(trigger)&&skills.some(s=>s.control||s.ground)||
@@ -153,7 +156,8 @@ function inferMechanism(augment,context,equipmentFit){
  const control=skills.find(s=>s.control)||(/缚地/.test(text)&&skills.find(s=>s.ground));
  const attack=basic.find(s=>s.attack),burn=skills.find(s=>s.burn);
  const crit=/暴击/.test(text),spellCrit=/技能可以造成暴击|技能可产生暴击/.test(text);
- const protection=/治疗(?:效果)?(?:和|或)护盾|治疗附近友军/.test(text);
+ const allyTrigger=needsAllyHeal(text);
+ const protection=allyTrigger||/治疗(?:效果)?(?:和|或)护盾|治疗附近友军/.test(text);
  // A known trigger can be present on the same card. Keep it distinct from
  // merely owning a compatible spell or matching a class tag.
  const suppliesCrit=/获得[^。]{0,28}%暴击几率/.test(text);
@@ -185,7 +189,12 @@ function inferMechanism(augment,context,equipmentFit){
  }else if(protection&&protect){
   const boost=detail.match(/友军.*变强([\d.]+%)/)?.[1];
   add(5,abilityName(protect)+'可保护友军'+(boost?'，对友军的治疗和护盾增强'+boost:''),'优先保住队友时');
- }else if(/治疗和护盾.*友军.*变强/.test(text))cautions.push('需要能作用于友军的治疗或护盾，单靠自身回复无法触发');
+ }else if(allyTrigger&&!context.owned.some(id=>grantsAllyHeal(effect(context.catalog.get(id))))){
+  // A healing multiplier or a self-shield is not an independent trigger.
+  const provider=items.find(i=>/为附近友军提供[^。]*护盾|为友方单位们回复[^。]*生命值/.test(i.description));
+  if(provider)adjust(3,'已购'+provider.name+'可保护友军，触发仍需实际作用到队友');
+  else adjust(-8,'需给友军治疗或护盾，当前未确认触发手段');
+ }
  if(/定身|缚地/.test(text)){
   if(control)add(4,abilityName(control)+(control.control?'提供控制，命中敌方英雄并满足定身条件时触发':'可缚地，命中符合条件的敌方英雄时触发'),'需要先手控制和承伤时');
   else cautions.push('当前技能资料未确认可由自己触发所需的控制');

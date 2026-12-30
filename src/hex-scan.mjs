@@ -14,10 +14,10 @@ let frame=null,lastRegions='',lastMarkup='',lastOffer='';
 function reportRegions(){
  if(frame!==null)return;
  if(typeof requestAnimationFrame!=='function')return measureRegions();
- frame=requestAnimationFrame(measureRegions);
+ frame=requestAnimationFrame(()=>measureRegions());
 }
-function measureRegions(){
- frame=null;
+function measureRegions(crossing=false){
+ if(!crossing)frame=null;
  if(!Number.isSafeInteger(state?.layoutVersion))return;
  const rows=[...root.querySelectorAll('[data-pick-id]')].map(button=>{
   const {x,y,width,height}=button.getBoundingClientRect();
@@ -27,9 +27,11 @@ function measureRegions(){
  const scale=normalizePresentation(state?.presentation).textScale;
  const meta={width,height,scale,offerRevision:state.offerRevision,layoutVersion:state.layoutVersion};
  const signature=JSON.stringify([rows,meta]);
- if(signature===lastRegions)return;
+ if(!crossing&&signature===lastRegions)return;
  lastRegions=signature;
- api.regions(rows,meta).catch(()=>{if(lastRegions===signature)lastRegions='';});
+ api.regions(rows,meta).then(accepted=>{
+  if(accepted===false&&lastRegions===signature)lastRegions='';
+ }).catch(()=>{if(lastRegions===signature)lastRegions='';});
 }
 
 function statRow(label,rate,delta,missing='—',baseline=''){
@@ -40,37 +42,43 @@ function statRow(label,rate,delta,missing='—',baseline=''){
  </div>`;
 }
 
-function stats(card,ownedCount){
+function stats(card,ownedCount,regional){
  const combo=card.comboStat;
  const missing=ownedCount?(card.evidenceStatus?.combo||'暂无双卡联合记录'):'暂无已选记录';
  const context=combo?.partnerName?
   (combo.scope==='global'?`${combo.heroCount} 英雄估算 · 配 ${combo.partnerName}`:`配 ${combo.partnerName}`):'';
+ const hideRate=card.withheld||card.limitedSample;
  return `<div class="scan-stats">
-  ${statRow('单选胜率',card.withheld?null:card.winRate,card.withheld?null:card.delta,card.withheld?'来源隐藏':card.confidence||'—','较英雄基准 ')}
-  ${statRow('组合协同',combo?.winRate,combo?.delta,missing)}
+  ${statRow(regional?'持有胜率':'单选胜率',hideRate?null:card.winRate,hideRate?null:card.delta,card.withheld?'来源隐藏':card.limitedSample?'样本过少':'暂无数据','较英雄基准 ')}
+  ${ownedCount||combo||!regional?statRow('组合协同',combo?.winRate,combo?.delta,missing):''}
   ${context?`<p class="scan-partner">${e(context+' · 联合局数未知')}</p>`:''}
  </div>`;
 }
 
 function cardNote(card){
- const conflict=card.conflicts[0],synergy=card.synergies[0]||card.why?.find(note=>note.includes('第 2 轮'))||card.why?.find(note=>!note.includes(' · 单卡 ')&&!note.includes('联合统计'));
+ const conflict=card.conflicts[0],synergy=card.synergies[0]||card.why?.find(note=>note.includes('第 2 轮'))||
+  card.why?.find(note=>!/ · 单卡 | · 结算持有 |联合统计|，仅供机制参考/.test(note))||card.cautions?.[0];
  if(conflict){
   const ultimate=conflict.includes('终极技能');
   const warning=ultimate?(card.id===1004?'禁用大招 R':'大招 R 已禁用'):'机制冲突';
   return `<p class="scan-note warn"><b>${warning}</b>${e(conflict)}</p>`;
  }
+ if((card.limitedSample||card.winRate===null)&&card.cautions?.length&&!card.synergies.length)return `<p class="scan-note warn">${e(card.cautions[0])}</p>`;
  return synergy?`<p class="scan-note syn">${e(synergy)}</p>`:'';
 }
 
 function cardFooter(card,verdict,{picked,diagnostic,conflict,layoutVersion}){
+ const next=!conflict&&verdict?.inventoryKnown?card.nextItemHint:null;
  const items=(card.keyItems||[]).map(item=>`<img class="${item.signature?'is-sig':''}" src="${e(imgSrc('item',item.id))}" alt="${e(item.name)}" title="${e(item.name)}">`).join('');
  const samples=Number.isSafeInteger(card.games)&&card.games>0
   ?`${Number.isFinite(card.winRate)?'':'选取 '}${sampleNumber.format(card.games)} 局`
   :card.opggFeatured?'OP.GG 推荐':'仅机制参考';
- const source=[samples,card.confidence,verdict?.source,verdict?.patch].filter(Boolean).join(' · ');
+ const regional=verdict?.source?.includes('AramHex');
+ const source=[...new Set([samples,card.confidence,regional?'国服 '+verdict.patch:verdict?.source,!regional&&verdict?.patch].filter(Boolean))].join(' · ');
  return `<footer class="scan-foot">
   <div class="scan-foot-left">
    ${conflict?'<b class="scan-skip">建议跳过</b>':''}
+   ${next?`<span class="scan-next" title="${e(next.reason||next.name)}">下件 · ${e(next.name)}</span>`:''}
    ${items?`<div class="scan-items" aria-label="配套装备">${items}</div>`:''}
   </div>
   ${diagnostic?'<span class="rb-honest-pill">截图诊断</span>':`<button type="button" class="scan-pick" data-pick-id="${e(card.id)}" data-layout-version="${e(layoutVersion)}" aria-pressed="${picked}" aria-label="${picked?'取消同步 ':'同步已选 '}${e(card.name)}">${picked?'已选 ✓':'+ 已选'}</button>`}
@@ -124,6 +132,7 @@ function render(value){
  }
 
  const verdict=value.verdict,owned=new Set(value.owned||[]),refreshed=new Set(value.changedSlots||[]);
+ const retry=value.canRescan&&!value.diagnosticOnly?'<span class="scan-retry">Alt+Q 重扫</span>':'';
  const slotCount=value.slots?.length===4||verdict?.expectedCount===4||verdict?.cards?.length===4?4:3;
  const cards=Array.from({length:slotCount},(_,index)=>{
   const id=value.slots?.[index]?.id;
@@ -132,7 +141,7 @@ function render(value){
  const complete=value.slots?.length===slotCount&&verdict?.cards?.length===slotCount&&!verdict.incompleteOffers&&cards.every(Boolean)&&new Set(cards.map(card=>card.id)).size===slotCount;
  const cardsHtml=cards.map((card,index)=>{
   const refreshedClass=refreshed.has(index)?' is-refreshed':'';
-  if(!card)return `<article class="scan-card hud-surface${refreshedClass}"><p class="scan-note">${value.kind==='scanning'?'识别中…':'未识别'}</p></article>`;
+  if(!card)return `<article class="scan-card hud-surface${refreshedClass}"><p class="scan-note">${value.kind==='scanning'?'识别中…':'未识别'+retry}</p></article>`;
 
   const conflict=card.conflicts.length>0,tier=conflict?(card.tier==='D'?'D':'C'):card.tier;
   const recommended=complete&&!conflict&&!owned.has(card.id)&&card.recommended&&verdict.bestId===card.id;
@@ -145,21 +154,47 @@ function render(value){
     <b class="scan-name">${e(card.name||value.slots[index].name||'强化 #'+card.id)}</b>
     <span class="scan-tier" data-tier="${e(tier)}">${e(tier)} ${e(tierLabel)}${recommended&&tier!=='S'?'<small>'+e(pickLabel)+'</small>':''}</span>
    </header>
-   ${stats(card,owned.size)}
+   ${stats(card,owned.size,verdict.source?.includes('AramHex'))}
    ${cardNote(card)}
    ${cardFooter(card,verdict,{picked:owned.has(card.id),diagnostic:value.diagnosticOnly,conflict,layoutVersion:value.layoutVersion})}
   </article>`;
  }).join('');
  const alert=value.error?'':comparisonView(verdict,complete);
  const notice=value.notice||(complete&&verdict?.bestId===null&&!verdict.rerollSuggested?verdict.summary:'');
- const body=value.error?`<div class="scan-empty hud-surface" role="status">${e(value.error)}${value.diagnosticOnly?' · 截图诊断':''}</div>`:`<div class="scan-grid" data-cols="${slotCount}">${cardsHtml}</div>`;
+ const body=value.error?`<div class="scan-empty hud-surface" role="status">${e(value.error)}${value.diagnosticOnly?' · 截图诊断':value.hero?retry:''}</div>`:`<div class="scan-grid" data-cols="${slotCount}">${cardsHtml}</div>`;
  paint(`<div class="scan-wrap">${notice?`<div class="scan-empty hud-surface" role="status">${e(notice)}</div>`:''}${alert}${body}</div>`);
  reportRegions();
 }
 
-root.addEventListener('click',event=>{
+// Windows forwards mouse moves through the transparent surface. Recheck the
+// real OS cursor immediately on a button edge, never turn the card into a target.
+for(const type of ['mouseover','mouseout'])root.addEventListener(type,event=>{
+ if(!state?.diagnosticOnly&&event.target.closest?.('[data-pick-id]'))measureRegions(true);
+});
+let submitting=null;
+root.addEventListener('click',async event=>{
  const button=event.target.closest('[data-pick-id]');
- if(button&&button.isConnected!==false&&Number(button.dataset.layoutVersion)===state?.layoutVersion&&!state.diagnosticOnly)api.pick(Number(button.dataset.pickId),Number(button.dataset.layoutVersion)).catch(()=>{});
+ if(!button||submitting?.layout===state?.layoutVersion||state?.diagnosticOnly)return;
+ const layout=Number(button.dataset.layoutVersion);
+ const current=()=>button.isConnected!==false&&layout===state?.layoutVersion;
+ if(!current())return;
+ const request={layout};
+ submitting=request;
+ const undo=state.kind==='recorded'||button.getAttribute?.('aria-pressed')==='true';
+ delete button.dataset.retry;
+ button.setAttribute?.('aria-busy','true');
+ button.textContent='处理中';
+ const accepted=await api.pick(Number(button.dataset.pickId),layout).catch(()=>false);
+ if(submitting!==request)return;
+ submitting=null;
+ if(!current())return;
+ button.removeAttribute?.('aria-busy');
+ // Success normally replaces the whole view with the undo toast. An IPC
+ // rejection during a reroll must not look like a successful selection.
+ if(accepted===false){
+  button.dataset.retry='true';
+  button.textContent='请重试';
+ }else button.textContent=undo?'已撤销':'已记录';
 });
 window.addEventListener('resize',reportRegions);
 if(typeof ResizeObserver==='function')new ResizeObserver(reportRegions).observe(root);

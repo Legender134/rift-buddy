@@ -19,7 +19,7 @@ export function hexOverlayState(result){
    notes.push(`【${badge}】${match.title} · ${match.evidenceScope}`);
   }
   const synergy=card.synergies.find(note=>note!==`社区套路成型「${match?.title}」`);
-  const reason=synergy||card.why?.find(note=>note.includes('第 2 轮'))||card.why?.[0];
+  const reason=synergy||card.why?.find(note=>note.includes('第 2 轮'))||card.why?.find(note=>!/ · 单卡 | · 结算持有 |联合统计/.test(note));
   if(reason&&!conflict)notes.push(reason);
   const field=conflict?'conflicts':'synergies';
   return {...card,[field]:[notes.join(' · '),...card[field].slice(1)]};

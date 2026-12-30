@@ -603,7 +603,7 @@ function wave2HexHarness(getPresentation, windowOptions, {realHudLayout = false,
   const fixture = wave2WindowHarness(windowOptions);
   const timers = new Map(), results = [], fileReads = [], picks = [];
   let recognizeLines = async () => [], captureStarted = async () => {};
-  let owned = [57], recordedId, captures = 0, pointerPoll;
+  let owned = [57], recordedId, captures = 0, pointerPoll, pointerDelay;
   const slots = [{id: 57, ocrScore: 1}, {id: 58, ocrScore: 1}, {id: 59, ocrScore: 1}];
   const image = (width = 1280, height = 720) => ({
     getSize: () => ({width, height}), isEmpty: () => false,
@@ -637,7 +637,7 @@ function wave2HexHarness(getPresentation, windowOptions, {realHudLayout = false,
     importTestDependency: async specifier => dependencies[specifier.split('/').at(-1)],
     setTimeout: (fn, delay) => { const token = {}; timers.set(token, {fn, delay}); return token; },
     clearTimeout: token => timers.delete(token),
-    setInterval: fn => { pointerPoll = fn; return {}; },
+    setInterval: (fn, delay) => { pointerPoll = fn; pointerDelay = delay; return {}; },
     clearInterval: () => { pointerPoll = undefined; }
   };
   const scannerCode = source('electron/hex-card-scanner.cjs')
@@ -656,6 +656,7 @@ function wave2HexHarness(getPresentation, windowOptions, {realHudLayout = false,
   });
   return {...fixture, scanner, results, fileReads, picks, testOverlay: sandbox.testOverlay,
     pollPointer: () => pointerPoll(),
+    pointerDelay: () => pointerPoll && pointerDelay,
     captures: () => captures, setOwned: value => { owned = value; }, setRecognition: fn => { recognizeLines = fn; },
     beforeCapture: fn => {captureStarted=fn;},
     countTimers: delay => [...timers.values()].filter(timer => timer.delay === delay).length,
@@ -984,7 +985,8 @@ test('Hex scan sizes to the rendered cards while only validated pick buttons int
     const initial=win.getBounds();
     const {layoutVersion}=f.call(win,'hex-scan-bootstrap');
     const view={height:206,width:initial.width,scale:1,offerRevision:result.offerRevision,layoutVersion};
-    const button={x:16,y:95,width:60,height:24};
+    assert.equal(f.pointerDelay(),16);
+    const button={x:16,y:95,width:88,height:40};
     const report=(rows,measurement=view)=>f.call(win,'hex-scan-regions',rows,measurement);
     assert.equal(report([button],{...view,offerRevision:view.offerRevision-1}),false);
     assert.equal(report([button],{...view,width:initial.width-5}),false);
@@ -996,6 +998,12 @@ test('Hex scan sizes to the rendered cards while only validated pick buttons int
     at(button.x+1,button.y+1);
     assert.equal(report([button]),true);
     assert.equal(win.ignored,false);
+    at(button.x+button.width-1,button.y+button.height-1);
+    f.pollPointer();
+    assert.equal(win.ignored,false,'the full enlarged target accepts a click');
+    at(button.x+button.width-1,button.y+button.height);
+    f.pollPointer();
+    assert.equal(win.ignored,true,'the adjacent game area stays transparent');
     at(button.x+button.width+1,button.y+1);
     report([button]);
     assert.equal(win.ignored,true);
@@ -1099,7 +1107,7 @@ test('fractional Windows DPI keeps all three Hex scan pick buttons reachable aft
     }
 
     const lastButton = buttons.at(-1);
-    assert.equal(report([{...lastButton, height: 34.5}]), true);
+    assert.equal(report([{...lastButton, height: 42.5}]), true);
     assert.equal(win.ignored, true, 'An oversized button does not intercept the mouse');
     assert.equal(report(buttons, {...view, width: content.width - 4}), true);
     assert.equal(win.ignored, false, 'The renderer may report four fewer DIPs than the native bounds');
@@ -1371,8 +1379,9 @@ test('the Hex scan overlay shows complete evidence and offers a pick only for li
   const {hexOverlayState} = await import('../src/hex-overlay.mjs');
   let render,click;
   const reports=[],picks=[];
-  const root = {innerHTML:'',addEventListener(_event,fn){click=fn;},querySelectorAll:()=>[]};
-  const api = {bootstrap:async()=>null,onUpdate(fn){render=fn;},regions:async(...args)=>reports.push(args),pick:async(...args)=>picks.push(args)};
+  const events={},response=Promise.withResolvers();
+  const root = {innerHTML:'',addEventListener(event,fn){events[event]=fn;},querySelectorAll:()=>[]};
+  const api = {bootstrap:async()=>null,onUpdate(fn){render=fn;},regions:async(...args)=>reports.push(args),pick:async(...args)=>{picks.push(args);return response.promise;}};
   globalThis.window = {hexScan: api, addEventListener() {}};
   globalThis.document = {getElementById: () => root};
   t.after(() => { delete globalThis.window; delete globalThis.document; });
@@ -1390,10 +1399,46 @@ test('the Hex scan overlay shows complete evidence and offers a pick only for li
   render(live);
   assert.match(root.innerHTML, /class="scan-pick" data-pick-id="58" data-layout-version="41"/);
   assert.equal(reports.at(-1)[1].layoutVersion,41);
-  click({target:{closest:()=>({dataset:{pickId:'58',layoutVersion:'41'}})}});
+  click=events.click;
+  const button={dataset:{pickId:'58',layoutVersion:'41'}},event={target:{closest:()=>button}};
+  const reportsBefore=reports.length;
+  events.mouseover(event);
+  assert.equal(reports.length,reportsBefore+1,'entering the button rechecks the native hit region immediately');
+  const first=click(event);
+  assert.equal(button.textContent,'处理中');
+  await click(event);
   assert.deepEqual(picks,[[58,41]]);
+  response.resolve(false);
+  await first;
+  assert.equal(button.textContent,'请重试');
+  api.pick=async(...args)=>{picks.push(args);return true;};
+  await click(event);
+  assert.deepEqual(picks,[[58,41],[58,41]]);
+  assert.equal(button.textContent,'已记录');
+  assert.equal(button.dataset.retry,undefined);
   for(const label of ['完整强化名称','S 优先','单选胜率','组合协同','412 局 · Mayhem:Meta · 16.20','C 冲突','禁用大招 R','建议跳过'])assert.ok(root.innerHTML.includes(label),label);
   assert.doesNotMatch(root.innerHTML,/首选|is-best|三张均|建议刷新|考虑刷新|首轮选卡/u);
+  assert.doesNotMatch(root.innerHTML,/Alt\+Q/);
+  const delayed=Promise.withResolvers();
+  api.pick=()=>delayed.promise;
+  const oldPick=click(event);
+  const sparse={...card,games:3,winRate:100,limitedSample:true,nextItemHint:{name:'荆棘之甲'}};
+  const next={...live,canRescan:true,layoutVersion:42,verdict:{...live.verdict,source:'国服统计（AramHex）',cards:[sparse],inventoryKnown:true}};
+  render(next);
+  assert.match(root.innerHTML,/未识别.*Alt\+Q 重扫/);
+  assert.match(root.innerHTML,/持有胜率.*样本过少/);
+  assert.match(root.innerHTML,/下件 · 荆棘之甲/);
+  assert.doesNotMatch(root.innerHTML,/100\.0%|暂无已选记录|首选/);
+  const fresh={dataset:{pickId:'58',layoutVersion:'42'}};
+  api.pick=async(...args)=>{picks.push(args);return true;};
+  await click(event);
+  await click({target:{closest:()=>fresh}});
+  delayed.resolve(false);
+  await oldPick;
+  assert.deepEqual(picks,[[58,41],[58,41],[58,42]],'a stale hand can neither block nor submit a new pick');
+  assert.equal(fresh.textContent,'已记录');
+  render({...next,diagnosticOnly:true,verdict:{...next.verdict,inventoryKnown:false}});
+  assert.doesNotMatch(root.innerHTML,/下件 ·|Alt\+Q|data-pick-id/);
   assert.equal(hexOverlayState(null), null);
 });
 

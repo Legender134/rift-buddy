@@ -808,6 +808,7 @@ async function boot(){
   root,getPresentation,getData:()=>data,getDataRevision:()=>dataRevision,
   getRound:hero=>hexRoundForHero(hexRounds.snapshot(),hero),getHero:()=>resolveActiveHexHero(),probeStaticFrames:true,
   getScanPosition:()=>state?.preferences?.guideHexScanPosition==='top'?'top':'bottom',
+  canRescan:()=>hexScanHotkeyAvailable,
   getHudOffset:()=>(liveOnlyGuide||state?.guide)?.hexWindows?.hud||null,
   onSaveHudOffset:offset=>saveHudOffset(offset),
   getOwned:(hero=resolveActiveHexHero())=>hexRoundForHero(hexRounds.snapshot(),hero)?.owned||[],
