@@ -115,7 +115,7 @@ ${stageFiles}
   File /oname=lifecycle.ps1 ${quote(lifecycle)}
 ${baseManifest?`  File /oname=base-install.json ${quote(baseManifest)}`:''}
 ${blockPatch?`  File /oname=block-patch.json ${quote(blockPatch)}`:''}
-  nsExec::ExecToStack /TIMEOUT=600000 '${ps} -RegistryId ${registryId} -ShortcutName "${shortcutName}" -InstallDir "$INSTDIR" -PreviousInstallDir "$PreviousInstallDir" -StagedDir "$PLUGINSDIR\\new" -FailureFile "$PLUGINSDIR\\failure.txt" -ResultFile "$PLUGINSDIR\\installed-dir.txt" $ExplicitInstallDir${baseManifest?' -BaseManifest "$PLUGINSDIR\\base-install.json" -RestartFile "$PLUGINSDIR\\restart-old.txt"':''}${blockPatch?' -BlockPatch "$PLUGINSDIR\\block-patch.json"':''}${stateArgument}'
+  nsExec::ExecToStack /TIMEOUT=600000 '${ps} -RegistryId ${registryId} -ShortcutName "${shortcutName}" -InstallDir "$INSTDIR" -PreviousInstallDir "$PreviousInstallDir" $ExplicitInstallDir${stateArgument} -PackageMode ${blockPatch?'Blocks':baseManifest?'Delta':'Full'}'
   Pop $0
   Pop $1
   ClearErrors

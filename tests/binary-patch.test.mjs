@@ -43,9 +43,11 @@ test('large compressible source additions retain useful binary reuse instead of 
 });
 const powershell=(file,args)=>new Promise((resolve,reject)=>{const child=spawn('powershell.exe',['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',file,...args],{windowsHide:true,stdio:['ignore','pipe','pipe']});let output='';child.stdout.on('data',bytes=>output+=bytes);child.stderr.on('data',bytes=>output+=bytes);child.once('error',reject);child.once('exit',code=>resolve({code,output:output.replace(/\r?\n/g,'')}));});
 test('native decoder reconstructs exact changed-length bytes before installation and does not touch the base', {skip:process.platform!=='win32'},async t=>{
- const f=await fixture(t),stage=path.join(f.root,'stage'),descriptor=path.join(f.root,'blocks.json');await fs.mkdir(stage);await fs.copyFile(path.join(f.next,INSTALL_MANIFEST),path.join(stage,INSTALL_MANIFEST));await fs.writeFile(path.join(stage,'卸载开黑搭子.exe'),Buffer.alloc(2048));
+ const f=await fixture(t),stage=path.join(f.root,'new'),descriptor=path.join(f.root,'block-patch.json');await fs.mkdir(stage);await fs.copyFile(path.join(f.next,INSTALL_MANIFEST),path.join(stage,INSTALL_MANIFEST));await fs.writeFile(path.join(stage,'卸载开黑搭子.exe'),Buffer.alloc(2048));
+ await fs.copyFile(path.join(f.old,INSTALL_MANIFEST),path.join(f.root,'base-install.json'));
  await fs.writeFile(descriptor,JSON.stringify({schema:1,files:[filePatch('resources/runtime.bin',base,f.target)]}));
- const result=await powershell(f.lifecycle,['-InstallDir',f.old,'-StagedDir',stage,'-BaseManifest',path.join(f.old,INSTALL_MANIFEST),'-BlockPatch',descriptor,'-RegistryId','RiftBuddy-Block-Fixture']);
+ const result=await powershell(f.lifecycle,['-InstallDir',f.old,'-RegistryId','RiftBuddy-Block-Fixture','-PackageMode','Blocks']);
+ assert.match(await fs.readFile(path.join(f.root,'failure.txt'),'utf16le'),/Target contains an existing file/);
  assert.equal(result.code,1);assert.match(result.output,/Target contains an existing file/,'Decoder must pass all hashes before hitting the intentional unowned-install guard');assert.deepEqual(await fs.readFile(path.join(stage,'resources/runtime.bin')),f.target);assert.deepEqual(await fs.readFile(path.join(f.old,'resources/runtime.bin')),base);
 });
 test('native decoder rejects corrupt ranges, literals, identities, collisions and links before any old-file replacement', {skip:process.platform!=='win32'},async t=>{
@@ -66,5 +68,5 @@ test('native decoder rejects corrupt ranges, literals, identities, collisions an
 });
 test('installer includes the descriptor outside its target files and requires a base',()=>{
  const args={version:'98.0.1',directory:'fixture',output:'update.exe',icon:'icon.ico',files:['app.bin',INSTALL_MANIFEST],payloadFiles:[INSTALL_MANIFEST],blockPatch:'blocks.json'};
- assert.throws(()=>installerScript(args),/基线/);const script=installerScript({...args,baseManifest:'base.json'});assert.match(script,/File \/oname=block-patch.json/);assert.match(script,/-BlockPatch "\$PLUGINSDIR\\block-patch.json"/);assert.doesNotMatch(script,/File "fixture[\\/]app.bin"/);
+ assert.throws(()=>installerScript(args),/基线/);const script=installerScript({...args,baseManifest:'base.json'});assert.match(script,/File \/oname=block-patch.json/);assert.match(script,/-PackageMode Blocks/);assert.doesNotMatch(script,/File "fixture[\\/]app.bin"/);
 });

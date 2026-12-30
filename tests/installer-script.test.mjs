@@ -27,7 +27,7 @@ test('installer explains replacement scope and reports a missing failure reason 
  assert.match(script,/MUI_WELCOMEPAGE_TEXT.*先备份旧程序.*收藏与配置保留/);
  assert.match(script,/\$1 == ""/);assert.match(script,/安装程序未返回详细原因/);
  assert.match(script,/MessageBox MB_OK\|MB_ICONSTOP "\$1"/);
- assert.match(script,/-FailureFile "\$PLUGINSDIR\\failure\.txt"/);
+ assert.match(script,/FileOpen \$2 "\$PLUGINSDIR\\failure\.txt" r/);
  assert.match(script,/FileReadUTF16LE \$2 \$3/);
 });
 test('only transaction-controlled uninstall uses the previous enumerated payload',()=>{
@@ -61,10 +61,11 @@ test('full and delta installers use the same guarded lifecycle and consume its v
   assert.match(script,/StrCmp \$1 "controlled" 0 \+2/);
   assert.match(script,/-StopOnly \$StandaloneUninstall/);
   assert.match(script,/-StandaloneUninstall/);
-  assert.match(script,/-ResultFile/);
+  assert.match(script,/FileOpen \$2 "\$PLUGINSDIR\\installed-dir\.txt" r/);
   assert.match(script,/FileReadUTF16LE \$2 \$INSTDIR/);
   assert.doesNotMatch(script,/-TransactionStateRoot/);
-  assert.equal(script.includes('-BaseManifest'),Boolean(baseManifest));
+  assert.ok(script.includes('-PackageMode '+(baseManifest?'Delta':'Full')));
+  assert.equal(script.includes('File /oname=base-install.json'),Boolean(baseManifest));
  }
 });
 test('installer marks an explicit command-line or changed interactive installation directory',()=>{
@@ -72,7 +73,20 @@ test('installer marks an explicit command-line or changed interactive installati
  assert.match(script,/GetCommandLineW.*[\s\S]*GetOptions\} \$4 "\/D="/);
  assert.match(script,/StrCpy \$InitialInstallDir \$INSTDIR/);
  assert.match(script,/StrCmp \$INSTDIR \$InitialInstallDir \+2\n    StrCpy \$ExplicitInstallDir "-ExplicitInstallDir"/);
- assert.match(script,/-ResultFile "\$PLUGINSDIR\\installed-dir\.txt" \$ExplicitInstallDir/);
+ assert.match(script,/-PreviousInstallDir "\$PreviousInstallDir" \$ExplicitInstallDir -PackageMode Full/);
+});
+test('long Windows paths keep the complete install command within the NSIS string limit',()=>{
+ const registryId='RiftBuddy-Fixture-abcdef1234';
+ for(const mode of ['Full','Delta','Blocks']){
+  const script=installerScript({...args,registryId,shortcutName:registryId,baseManifest:mode!=='Full'?'base.json':'',blockPatch:mode==='Blocks'?'patch.json':''});
+  const command=script.split('\n').find(line=>line.includes('nsExec::ExecToStack')&&line.includes('-PreviousInstallDir')).split("'")[1];
+  const install='D:\\'+('install dir\\'.repeat(14))+'RiftBuddy';
+  const expanded=command.replaceAll('$PLUGINSDIR','D:\\'+'long temp\\'.repeat(14)+'nsA123.tmp')
+   .replaceAll('$SYSDIR','C:\\Windows\\System32').replaceAll('$INSTDIR',install)
+   .replaceAll('$PreviousInstallDir',install).replaceAll('$ExplicitInstallDir','-ExplicitInstallDir');
+  assert.ok(expanded.length<1024,mode+' command truncated at '+expanded.length+' characters');
+  assert.ok(expanded.endsWith('-PackageMode '+mode));
+ }
 });
 test('an installer cannot redirect the real product journal to a test directory',()=>{
  const transactionStateRoot=String.raw`C:\isolated\transactions`;

@@ -1,4 +1,4 @@
-param([Parameter(Mandatory=$true)][string]$InstallDir,[string]$PreviousInstallDir='', [string]$StagedDir='', [string]$BaseManifest='', [string]$BlockPatch='', [switch]$StopOnly,[string]$RegistryId='RiftBuddy',[string]$ShortcutName='开黑搭子',[string]$FailureFile='',[string]$RestartFile='',[string]$ResultFile='',[string]$TransactionStateRoot='',[string]$UninstallGateFile='',[switch]$StandaloneUninstall,[switch]$ExplicitInstallDir)
+param([Parameter(Mandatory=$true)][string]$InstallDir,[string]$PreviousInstallDir='', [string]$StagedDir='', [string]$BaseManifest='', [string]$BlockPatch='', [switch]$StopOnly,[string]$RegistryId='RiftBuddy',[string]$ShortcutName='开黑搭子',[string]$FailureFile='',[string]$RestartFile='',[string]$ResultFile='',[string]$TransactionStateRoot='',[string]$UninstallGateFile='',[switch]$StandaloneUninstall,[switch]$ExplicitInstallDir,[ValidateSet('Full','Delta','Blocks')][string]$PackageMode)
 $ErrorActionPreference='Stop'
 # Use Windows PowerShell's own modules even when launched from pwsh/Node.
 $env:PSModulePath=Join-Path $PSHOME 'Modules'
@@ -723,6 +723,18 @@ $UninstallerName='卸载开黑搭子.exe'
 $Mutex=$null
 $OwnsMutex=$false
 try {
+ # Resolve packaged files next to the embedded script. Repeating the temp path
+ # in nsExec can truncate the command before the block descriptor is supplied.
+ if($PackageMode){
+  $StagedDir=Join-Path $PSScriptRoot 'new'
+  $FailureFile=Join-Path $PSScriptRoot 'failure.txt'
+  $ResultFile=Join-Path $PSScriptRoot 'installed-dir.txt'
+  if($PackageMode -ne 'Full'){
+   $BaseManifest=Join-Path $PSScriptRoot 'base-install.json'
+   $RestartFile=Join-Path $PSScriptRoot 'restart-old.txt'
+  }
+  if($PackageMode -eq 'Blocks'){$BlockPatch=Join-Path $PSScriptRoot 'block-patch.json'}
+ }
  if($RegistryId -notmatch '^[A-Za-z0-9-]{1,80}$'){throw 'Invalid registry identity'}
  if(!$ShortcutName -or $ShortcutName -match '[\\/:*?"<>|\r\n$]'){throw 'Invalid shortcut identity'}
  $Target=CheckedRoot $InstallDir
