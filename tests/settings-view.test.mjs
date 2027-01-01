@@ -49,6 +49,17 @@ function sampleProps(overrides = {}) {
   };
 }
 
+test('Hex discovery and placement controls match the saved choices and explain manual activation',()=>{
+  const defaults=renderSettingsView(sampleProps({activeTab:'display'}));
+  assert.match(defaults,/data-action="guide-hex-auto-scan"[^>]+aria-checked="true"/);
+  assert.match(defaults,/id="guide-hex-scan-position"><option value="top" selected>/);
+  const saved={preferences:{guideHexAutoScan:false,guideHexScanPosition:'bottom'}};
+  const manual=renderSettingsView(sampleProps({activeTab:'display',saved}));
+  assert.match(manual,/data-action="guide-hex-auto-scan"[^>]+aria-checked="false"/);
+  assert.match(manual,/<option value="bottom" selected>卡片正下方/);
+  assert.match(manual,/选牌时按 .*Alt\+Q.*选完这轮后自动停止截屏/);
+});
+
 test('settings view renders 3 accessible tabs without redundant overview duplication or inline styles', () => {
   assert.deepEqual(SETTINGS_TABS.map(t => t.id), ['connection', 'display', 'maintenance']);
   const html = renderSettingsView(sampleProps());

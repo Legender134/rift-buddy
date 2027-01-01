@@ -157,15 +157,15 @@ test('main saves the HUD position in both guide states and republishes changes t
     section(mainProcessSource, ' const guideFeatureSignature=', ' const {createPairStatisticsCache}') +
     section(mainProcessSource, ' const withHudOffset=', " guard('hex-scan',"), context);
 
-  assert.equal(scanner.getScanPosition(), 'bottom');
+  assert.equal(scanner.getScanPosition(), 'top');
   await scanner.onSaveHudOffset(offset);
   assert.deepEqual(structuredClone(context.state.guide.hexWindows), {economy, hud: offset});
   assert.equal(context.state.guide.selection.id, 'Lux');
   assert.deepEqual(structuredClone(setup.getState().hexWindows), {routes, hud: offset});
   assert.deepEqual(scanner.getHudOffset(), offset);
   assert.equal(moves, 0);
-  await context.saveCurrentState(current => ({...current, preferences: {...current.preferences, guideHexScanPosition: 'top'}}));
-  assert.equal(scanner.getScanPosition(), 'top');
+  await context.saveCurrentState(current => ({...current, preferences: {...current.preferences, guideHexScanPosition: 'bottom'}}));
+  assert.equal(scanner.getScanPosition(), 'bottom');
   assert.equal(moves, 1);
 
   const result = await setup.resetHexHudPlacement(async () => {
@@ -875,6 +875,7 @@ test('Wave 2 Hex scanner guards IPC owners, tolerates cold dependencies and remo
 test('Hex scanner and owned HUD carry presentation at bootstrap, ready, live update and reopen', async () => {
   let presentation = {theme: 'hextech', textScale: 1};
   const f = wave2HexHarness(() => presentation);
+  Object.assign(f.area,{width:1920,height:1080});
   try {
     f.scanner.setContext({active: true, foreground: true, hero: 'Ashe', gameId: '321'});
     await f.scanner.syncHud();
@@ -975,6 +976,7 @@ test('Wave 2 Hex overlays reject delayed diagnostic IPC after a live scan with t
 
 test('Hex scan sizes to the rendered cards while only validated pick buttons intercept the game', async () => {
   const f = wave2HexHarness();
+  Object.assign(f.area,{width:1920,height:1080});
   f.setOwned([]);
   f.scanner.setContext({active: true, foreground: true, hero: 'Ashe', gameId: '321'});
   try {
@@ -1017,7 +1019,7 @@ test('Hex scan sizes to the rendered cards while only validated pick buttons int
   }
 });
 
-test('Hex scan defaults below the cards and switches an open window between bottom and top', async () => {
+test('Hex scan defaults above the cards and switches an open window between bottom and top', async () => {
   const game = {x: -1830, y: 40, width: 1600, height: 1000};
   let position;
   const f = wave2HexHarness(undefined, undefined, {getGameBounds: () => game, getScanPosition: () => position});
@@ -1030,8 +1032,10 @@ test('Hex scan defaults below the cards and switches an open window between bott
     scan.emit('ready-to-show');
     const fallback = scan.getBounds();
     assert.equal(fallback.x + fallback.width / 2, game.x + game.width / 2);
-    assert.equal(fallback.y + fallback.height, game.y + game.height - 6);
-    assert.ok(fallback.y >= game.y + game.height * .82);
+    assert.ok(fallback.y>=game.y && fallback.y + fallback.height < game.y + game.height * .24);
+    position = 'bottom';
+    f.scanner.publishPresentation();
+    assert.equal(scan.getBounds().y + scan.getBounds().height, game.y + game.height - 6);
 
     const geometry = {normCentersX: [.24, .48, .72], normTitleY: .41};
     f.testOverlay.showOverlay(result, geometry, {manual: true});
@@ -1048,7 +1052,7 @@ test('Hex scan defaults below the cards and switches an open window between bott
     position = 'top';
     f.scanner.publishPresentation();
     const top = scan.getBounds();
-    assert.equal(top.y + top.height, Math.round(game.y + (geometry.normTitleY - .17) * game.height));
+    assert.equal(top.y + top.height, Math.round(game.y + (geometry.normTitleY - .17) * game.height)-4);
     assert.deepEqual(top, {...bottom, y: top.y});
     const topView = f.call(scan, 'hex-scan-bootstrap');
     assert.notEqual(topView.layoutVersion, bottomView.layoutVersion);
@@ -1065,6 +1069,34 @@ test('Hex scan defaults below the cards and switches an open window between bott
   } finally {
     f.scanner.destroy();
   }
+});
+
+test('live Hex row follows the captured game, staying above the OCR band even with a stale guide and a low title',async()=>{
+  const game={x:-1850,y:90,width:1600,height:900};
+  const f=wave2HexHarness(undefined,undefined,{
+    getCaptureBounds:()=>game,getGameBounds:()=>({x:400,y:520,width:1280,height:720}),
+  });
+  Object.assign(f.area,{x:-1920,y:0,width:1920,height:1080});
+  f.setOwned([]);
+  f.scanner.setContext({active:true,foreground:true,hero:'Ashe',gameId:'321'});
+  try{
+    const result=await f.scanner.scan({show:false});
+    f.testOverlay.showOverlay(result,{normCentersX:[.2,.4,.6,.8],normTitleY:.57},{manual:true});
+    const scan=f.windows.at(-1);
+    scan.emit('ready-to-show');
+    const view=f.call(scan,'hex-scan-bootstrap');
+    assert.ok(view.topSpace>150&&view.topSpace<game.height*.24);
+    const measured={width:scan.getBounds().width,height:view.topSpace,scale:1,layoutVersion:view.layoutVersion,offerRevision:view.offerRevision};
+    assert.equal(f.call(scan,'hex-scan-regions',[],measured),true);
+    const b=scan.getBounds();
+    assert.equal(b.x+b.width/2,game.x+game.width/2);
+    assert.ok(b.y>=game.y&&b.y+b.height<game.y+game.height*.24);
+    game.y=0;game.height=640;
+    f.scanner.setContext({active:true,foreground:true,hero:'Ashe',gameId:'321'});
+    const moved=f.call(scan,'hex-scan-bootstrap');
+    assert.ok(moved.topSpace<view.topSpace);
+    assert.equal(f.call(scan,'hex-scan-regions',[],measured),false);
+  }finally{f.scanner.destroy();}
 });
 
 test('fractional Windows DPI keeps all three Hex scan pick buttons reachable after resizing', async () => {

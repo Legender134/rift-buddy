@@ -3107,6 +3107,7 @@ document.addEventListener('click',async event=>{
  else if(action==='scan-hex-cards'){if(!api?.scanHexCards)throw Error('识卡仅在桌面客户端中可用');const activeHero=windowLayout.docked?currentHexRound()?.hero||hexHero:hexHero;el.disabled=true;try{const res=await api.scanHexCards({hero:activeHero});if(res?.error)toast(res.error,true);else if(res?.verdict?.summary)toast(res.verdict.summary);}finally{el.disabled=false;}}
  else if(action==='scan-hex-file'){if(!api?.scanHexFile)throw Error('截图测试仅在桌面客户端中可用');const activeHero=windowLayout.docked?currentHexRound()?.hero||hexHero:hexHero;el.disabled=true;try{const res=await api.scanHexFile({hero:activeHero});if(res?.error)toast(res.error,true);else if(res?.verdict?.summary)toast(res.verdict.summary);}finally{el.disabled=false;}}
  else if(action==='guide-auto-show'){saved.preferences.guideAutoShow=saved.preferences.guideAutoShow===false;persist();render();}
+ else if(action==='guide-hex-auto-scan'){saved.preferences.guideHexAutoScan=saved.preferences.guideHexAutoScan===false;persist();render();}
  else if(action==='guide-feature'){
   const field=el.dataset.field;
   if(!['guideEconomy','guideEquipment','guideHexRoutes','guideSkills','guideJungle'].includes(field))return;
@@ -3292,7 +3293,7 @@ document.addEventListener('keydown',event=>{if(event.key==='Escape'&&!event.defa
 document.addEventListener('change',event=>{
  const el=event.target;
  if(el.id!=='guide-hex-scan-position')return;
- saved.preferences.guideHexScanPosition=el.value==='top'?'top':'bottom';
+ saved.preferences.guideHexScanPosition=el.value==='bottom'?'bottom':'top';
  persist();render();
 });
 document.addEventListener('change',event=>{

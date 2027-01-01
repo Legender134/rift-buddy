@@ -4,7 +4,7 @@ import game from '../data/game.json' with {type:'json'};
 import * as matcher from '../services/hex-card-matcher.mjs';
 import {
  detectAugmentOffersFromOcrLines,fuseCardRecognition,matchAugmentByText,defaultHexCardSlots,
- watchBandSize,computeBandSignature,bandSignatureChanged,
+ watchBandSize,computeBandSignature,bandSignatureChanged,possibleCardRow,
 } from '../services/hex-card-matcher.mjs';
 import {effectRegion,matchCardDescription,recoverCardDescriptions} from '../services/hex-card-description.mjs';
 import {alignCardRow,locateCardRow} from '../services/hex-card-layout.mjs';
@@ -777,6 +777,32 @@ test('independent repairs cannot turn one card into two clickable positions',()=
  const overridden=[exact,image,{id:7,slot:2,manualOverride:true}];
  resolveDuplicateCards(overridden);
  assert.deepEqual(overridden.map(c=>c.id),[null,null,7]);
+});
+
+test('idle thumbnail distinguishes aligned titles from scattered effects and fails open on flashes',()=>{
+ const {width,height}=watchBandSize;
+ const signature=data=>computeBandSignature(data,width,height);
+ const baseline=Buffer.alloc(width*height*4,76);
+ const paint=(image,x,y,w,h,value)=>{
+  for(let row=y;row<y+h;row++)image.fill(value,4*(row*width+x),4*(row*width+x+w));
+ };
+ const background=Buffer.from(baseline);
+ for(let i=0;i<40;i++)paint(background,(i*59)%204,(i*37)%68,9,1,165);
+ const before=signature(baseline);
+ assert.equal(possibleCardRow(before,signature(background)),false);
+ assert.equal(possibleCardRow(before,signature(Buffer.alloc(baseline.length,110))),true);
+ assert.equal(possibleCardRow(before,new Uint8Array(48)),true);
+ for(const count of [3,4])for(const y of [20,35,50]){
+  for(let omitted=0;omitted<count;omitted++){
+   const pixels=Buffer.from(baseline);
+   for(let i=0;i<count;i++)if(i!==omitted){
+    const x=Math.round(width/2+(i-(count-1)/2)*42);
+    paint(pixels,x-5,y,10,3,101);
+    paint(pixels,x-2,y,2,3,76);
+   }
+   assert.equal(possibleCardRow(before,signature(pixels)),true,'faded titles, including just the two outer choices');
+  }
+ }
 });
 
 test('a tiny title edit in any card triggers re-reading while uniform noise and isolated specks do not',()=>{

@@ -102,6 +102,33 @@ html,body{margin:0;padding:0;background:transparent;overflow:hidden;font-family:
  width:max-content;max-width:100%;margin:0 auto;padding:7px 14px;border-radius:999px;border-color:var(--rb-ours);
 }
 .scan-toast img{width:22px;height:22px;border-radius:50%}
+/* Compact only when the measured row would intrude into the game's cards.
+   Keep the tier, warning, item icons and full-size pick target together. */
+.scan-wrap[data-fit]{gap:2px;padding-block:1px 2px}
+.scan-wrap[data-fit] .scan-card{gap:3px;padding:4px 6px}
+.scan-wrap[data-fit] .scan-foot{grid-template-columns:minmax(0,1fr) auto;gap:2px 4px;justify-items:stretch}
+.scan-wrap[data-fit] .scan-foot-left{display:grid;min-width:0;gap:2px}
+.scan-wrap[data-fit] .scan-foot-left:empty{display:none}
+.scan-wrap[data-fit] .scan-pick{grid-column:2;width:calc(88px * var(--text-scale))}
+.scan-wrap[data-fit] .scan-items{width:100%;flex-wrap:nowrap;gap:2px}
+.scan-wrap[data-fit] .scan-items img{min-width:0;max-width:100%;height:auto;aspect-ratio:1}
+.scan-wrap[data-fit] .scan-stats{gap:0;padding:2px 4px;line-height:1.23}
+.scan-wrap[data-fit] :is(.scan-note,.scan-partner,.scan-source){line-height:1.2}
+.scan-wrap[data-fit] .scan-note.warn b{display:inline;margin-right:.3em}
+.scan-wrap[data-fit]:not([data-fit=tight]) :is(.scan-next,.scan-note,.scan-source,.scan-partner){
+ overflow:hidden;white-space:nowrap;text-overflow:ellipsis;max-width:100%;
+}
+.scan-wrap[data-fit]:not([data-fit=tight]) .scan-partner,
+.scan-wrap[data-fit]:not([data-fit=tight]) .scan-reroll small{display:none}
+.scan-wrap:is([data-fit=short],[data-fit=score],[data-fit=minimal]) :is(.scan-source,.scan-stat-line+.scan-stat-line,.scan-note.syn,.scan-reroll){display:none}
+.scan-wrap:is([data-fit=short],[data-fit=score],[data-fit=minimal]) .scan-head{grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:3px}
+.scan-wrap:is([data-fit=short],[data-fit=score],[data-fit=minimal]) .scan-head img{width:21px;height:21px}
+.scan-wrap:is([data-fit=short],[data-fit=score],[data-fit=minimal]) .scan-name{grid-area:1/2}
+.scan-wrap:is([data-fit=short],[data-fit=score],[data-fit=minimal]) .scan-tier{grid-area:1/3}
+.scan-wrap:is([data-fit=score],[data-fit=minimal]) :is(.scan-note,.scan-next,.scan-skip,.scan-alert,.scan-delta){display:none}
+.scan-wrap:is([data-fit=score],[data-fit=minimal]) .scan-name{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.scan-wrap:is([data-fit=score],[data-fit=minimal]) .scan-card{gap:1px;padding-block:2px}
+.scan-wrap[data-fit=minimal] .scan-stats{display:none}
 @media(prefers-reduced-motion:no-preference){
  .scan-card.is-refreshed{animation:hex-refresh-glow .65s ease-out}
  @keyframes hex-refresh-glow{from{outline:2px solid var(--rb-ours)}to{outline:2px solid transparent}}

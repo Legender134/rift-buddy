@@ -371,12 +371,13 @@ test('Hex capture bounds fullscreen thumbnails and crops windowed games against 
    actualSize={width:shownSize[0],height:shownSize[1]};
    const {image:crop,displayId,captureBounds,gameBounds}=await context.capture();
    assert.deepEqual(Array.from(request.types),['screen']);
-   assert.notEqual(crop,full);
    assert.equal(displayId,'8');
    assert.deepEqual({...gameBounds},game);
    assert.deepEqual([request.thumbnailSize.width,request.thumbnailSize.height],expectedSize);
-   assert.deepEqual([crop.x,crop.y,crop.width,crop.height],expectedCrop);
    const [pixelX,pixelY,pixelWidth,pixelHeight]=expectedCrop;
+   if(!pixelX&&!pixelY&&pixelWidth===shownSize[0]&&pixelHeight===shownSize[1]){
+    assert.equal(crop,full,'fullscreen reuses the existing thumbnail without a second full-frame allocation');
+   }else assert.deepEqual([crop.x,crop.y,crop.width,crop.height],expectedCrop);
    const xScale=width/shownSize[0],yScale=height/shownSize[1];
    assert.deepEqual({...captureBounds},{x:-width+pixelX*xScale,y:-40+pixelY*yScale,width:pixelWidth*xScale,height:pixelHeight*yScale});
   }

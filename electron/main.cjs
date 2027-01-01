@@ -274,7 +274,7 @@ async function boot(){
    observeRoomMemberBindings?.();
   }
   if(previous?.guideHexScanPosition!==state.preferences.guideHexScanPosition)hexScanner?.publishPresentation?.();
-  if(previous.autoLive!==state.preferences.autoLive&&hexScanner)syncHexScannerContext();
+  if((previous.autoLive!==state.preferences.autoLive||previous.guideHexAutoScan!==state.preferences.guideHexAutoScan)&&hexScanner)syncHexScannerContext();
   if((previous?.ongoing?.streamer===true)!==(state.preferences?.ongoing?.streamer===true))postgame?.refreshPrivacy();if(JSON.stringify(data.buildSource)!==JSON.stringify(normalizeBuildSource(state.preferences.buildSource))){selectBuildSource(data,state.preferences.buildSource);refreshCatalogAvailability();sharedDataFields.set('builds',data.builds);publishData(['buildSource','catalogInfo']);}if(state.preferences.autoLive===false)latestLive=null;roomUsagePublisher?.sync();postgameLifecycle?.observe();const signature=guideFeatureSignature();if(signature!==lastGuideFeatures){lastGuideFeatures=signature;guide?.publish();}
  };
  const {createPairStatisticsCache}=await import('../services/pair-statistics-cache.mjs');
@@ -744,7 +744,7 @@ async function boot(){
    if(live?.teamKnown!==false&&players?.length)return players.map(p=>p.id);
    return (team||[]).map(p=>p.championId);
   };
-  hexScanner.setContext({active:inHexGame,foreground,gameId,hero,
+  hexScanner.setContext({active:inHexGame,foreground,gameId,hero,autoScan:state.preferences?.guideHexAutoScan!==false,
    round:live?.round??session?.round??null,
    allies:publicTeam('ally',live?.allies,session?.myTeam),enemies:publicTeam('enemy',live?.enemies,session?.theirTeam)});
   const changed=(snap.live||identified)&&hexRounds.setDecisionContext(hero,gameId,hexScanner.decisionContext(hero,gameId));
@@ -807,7 +807,7 @@ async function boot(){
  hexScanner=require('./hex-card-scanner.cjs')({
   root,getPresentation,getData:()=>data,getDataRevision:()=>dataRevision,
   getRound:hero=>hexRoundForHero(hexRounds.snapshot(),hero),getHero:()=>resolveActiveHexHero(),probeStaticFrames:true,
-  getScanPosition:()=>state?.preferences?.guideHexScanPosition==='top'?'top':'bottom',
+  getScanPosition:()=>state?.preferences?.guideHexScanPosition==='bottom'?'bottom':'top',
   canRescan:()=>hexScanHotkeyAvailable,
   getHudOffset:()=>(liveOnlyGuide||state?.guide)?.hexWindows?.hud||null,
   onSaveHudOffset:offset=>saveHudOffset(offset),

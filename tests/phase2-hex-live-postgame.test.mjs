@@ -856,7 +856,7 @@ test('LCU WAMP retries quietly, rotates authentication and cancels stale socket 
   assert.deepEqual(diagnostics, []);
 });
 
-async function hexScannerFixture(t, {hero='Ahri',gameId='321',probeStaticFrames=false,bundled=false,nativeWorker=false,titlesPreparing=()=>false}={}) {
+async function hexScannerFixture(t, {hero='Ahri',gameId='321',probeStaticFrames=false,bundled=false,nativeWorker=false,autoScan=true,titlesPreparing=()=>false}={}) {
   const windows = [], handlers = new Map(), results = [], diagnostics = [], timers = new Map(), picks = [];
   const area = {x: 0, y: 0, width: 1280, height: 720};
   const display = {id: 'display', bounds: area, workArea: area, scaleFactor: 1};
@@ -880,7 +880,7 @@ async function hexScannerFixture(t, {hero='Ahri',gameId='321',probeStaticFrames=
     usageCollector:{observe:async()=>{}},roomUsagePublisher:{sync(){}},observeRoomMemberBindings:null,latestHistoryTransport:null,
     observationEpoch:0,feedObservationEpoch:0,
     clientPlaying:()=>true,
-    state:{},data,liveOnlyGuide:null,observedWindows:{game:{foreground:true}},observedAt:1,gameWindowForeground:windows=>windows?.game?.foreground===true,
+    state:{preferences:{guideHexAutoScan:autoScan}},data,liveOnlyGuide:null,observedWindows:{game:{foreground:true}},observedAt:1,gameWindowForeground:windows=>windows?.game?.foreground===true,
     hasLiveGameEvidence:()=>false,hexScanner:null,hexRounds:roundStore,
     hexRoundForHero,publicClientGameId,activeHexLive:()=>null,actualGuideSelection:()=>null,
     guard:(name,handler)=>handlers.set(name,handler),publishHexRound(){},syncHexGuide:async()=>{}
@@ -1013,6 +1013,7 @@ async function hexScannerFixture(t, {hero='Ahri',gameId='321',probeStaticFrames=
     hud: windows.find(win => win.path.endsWith('hex-hud.html')),
     overlay: () => windows.findLast(win => win.path.endsWith('hex-scan.html')),
     setInventory(value) { inventory = value; },
+    setDiscovery(value) { mainContext.state.preferences.guideHexAutoScan=value;mainHex.syncHexScannerContext(); },
     setPublicLive(live) {
       mainContext.latestLive=live;
       mainContext.activeHexLive=()=>mainContext.latestLive;
@@ -1394,7 +1395,7 @@ test('native watch verifies one thumbnail reference, avoids redundant OCR and ca
   assert.deepEqual(f.diagnostics,[]);
 });
 
-test('bright moving gameplay uses one full capture per poll after the first changed probe and still catches the first hand',async t=>{
+test('bright gameplay bounds desktop-sized OCR and resumes fast selection on the first live hand',async t=>{
   const f=await hexScannerFixture(t,{probeStaticFrames:true,nativeWorker:true});
   const captures=[];
   let reads=0;
@@ -1402,21 +1403,59 @@ test('bright moving gameplay uses one full capture per poll after the first chan
   f.setOcrGate(()=>{reads++;});
   for(let i=0;i<12;i++){
     f.setFrame([],{shade:130+i*6});
-    await f.tick(i?300:420);
+    await f.tick(i===1?300:420);
   }
-  assert.equal(captures.filter(w=>w<=480).length,1);
-  assert.equal(captures.filter(w=>w>480).length,12);
-  assert.equal(reads,12);
+  assert.equal(captures.filter(w=>w<=480).length,9);
+  assert.equal(captures.filter(w=>w>480).length,4);
+  assert.equal(reads,4,'the first two frames and two bounded periodic full checks');
   assert.equal(f.overlay(),undefined);
-  for(let i=0;i<4;i++)await f.tick(300);
-  assert.equal(reads,12,'static images should resume the thumbnail path');
-  assert.equal(captures.filter(w=>w<=480).length,4);
+  for(let i=0;i<2;i++)await f.tick(420);
+  assert.equal(reads,4,'static images should resume the thumbnail path');
   f.setFrame([20001,20002,20003],{shade:176});
-  await f.tick(300);
-  assert.equal(reads,13);
+  await f.tick(420);
+  assert.equal(reads,5);
   assert.equal(f.timer(145),1);
   assert.deepEqual(f.currentRound().options,[20001,20002,20003]);
   assert.deepEqual(f.diagnostics,[]);
+});
+
+test('manual discovery performs no idle reads, follows rerolls and stops after the third confirmed absence',async t=>{
+  const f=await hexScannerFixture(t,{probeStaticFrames:true,nativeWorker:true,autoScan:false});
+  const captures=[];
+  f.setCaptureGate(width=>captures.push(width));
+  const idle=()=>[145,250,300,320,420].every(delay=>!f.timer(delay));
+  assert.ok(idle());
+  f.setDiscovery(false);
+  assert.ok(idle());
+  const result=await f.scanner.scan();
+  assert.ok(result.verdict);
+  assert.deepEqual(captures,[1280]);
+  f.setFrame([20004,20002,20003]);
+  await f.tick(145);
+  assert.deepEqual(f.currentRound().options,[20004,20002,20003]);
+  f.setFrame([]);
+  for(let i=0;i<3;i++)await f.tick(145);
+  assert.ok(idle());
+  assert.deepEqual(f.currentRound().options,[]);
+  f.setDiscovery(true);
+  assert.equal(f.timer(300),1);
+  assert.deepEqual(f.diagnostics,[]);
+});
+
+test('switching off discovery retires an in-flight read even if the preference is re-enabled before it finishes',async t=>{
+  const f=await hexScannerFixture(t,{probeStaticFrames:true,nativeWorker:true});
+  const start=Promise.withResolvers(),release=Promise.withResolvers();
+  f.setOcrGate(()=>{start.resolve();return release.promise;});
+  const tick=f.tick(420);
+  await start.promise;
+  f.setDiscovery(false);
+  f.setDiscovery(true);
+  release.resolve();
+  await tick;
+  assert.equal(f.results.length,0);
+  assert.equal(f.timer(300),1);
+  await f.tick(300);
+  assert.deepEqual(f.currentRound().options,[20001,20002,20003]);
 });
 
 test('shaded motion tolerates a broad midtone, but one faint stroke still checks the first hand immediately',async t=>{

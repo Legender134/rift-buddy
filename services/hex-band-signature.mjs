@@ -68,6 +68,49 @@ export function dimSmoothBand(signature){
  return true;
 }
 
+// A 216 × 72 watch band covers 84% × 36% of the viewport. At this
+// scale a title is only a few pixels tall. Look for two separated runs
+// of light strokes on a darker panel, without trying to read any text.
+// This hint is used only after confirmed empty frames. A hit, a flash or
+// an unknown representation always asks the full reader to check now.
+export function possibleCardRow(previous,next){
+ const {width:w,height:h}=watchBandSize;
+ const pixels=bandPixels.get(next);
+ if(!pixels||pixels.length!==w*h||!previous||previous.length!==next.length)return true;
+ let shift=0;
+ for(let i=0;i<next.length;i++)shift+=next[i]-previous[i];
+ if(Math.abs(shift)>=16*next.length)return true;
+ // A title normally occupies 4–5 rows. Check for quiet panel material
+ // above and below it. Health bars, damage numbers and spell trails also
+ // have bright runs, but much less consistent surroundings.
+ const offset=w*6;
+ for(let y=6;y<h-6;y++){
+  let first=-1;
+  for(let x=7,i=y*w+x;x<w-7;x++,i++){
+   const v=pixels[i];
+   if(v<64||pixels[i-offset]>v-20||pixels[i+offset]>v-20)continue;
+   let low=255,high=0;
+   for(let j=i-7;j<=i+7;j+=2){
+    const above=pixels[j-offset],below=pixels[j+offset];
+    low=Math.min(low,above,below);high=Math.max(high,above,below);
+    if(high>128||high-low>44)break;
+   }
+   if(high>128||high-low>44)continue;
+   // Eleven light samples in a 9 × 3 patch allow tiny and faded glyphs.
+   let strokes=0;
+   for(let j=i-4;j<=i+4;j++){
+    if(pixels[j-w]>=high+20)strokes++;
+    if(pixels[j]>=high+20)strokes++;
+    if(pixels[j+w]>=high+20)strokes++;
+   }
+   if(strokes<11)continue;
+   if(first<0)first=x;
+   else if(x-first>=20)return true;
+  }
+ }
+ return false;
+}
+
 export function bandSignatureChanged(prev,next,threshold=2.5){
  if(!prev||!next||prev.length!==next.length)return true;
  const a=bandPixels.get(prev),b=bandPixels.get(next);

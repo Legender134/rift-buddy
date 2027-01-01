@@ -172,7 +172,7 @@ export function renderSettingsView({
   const afterGameOptions = GUIDE_AFTER_GAME_OPTIONS.map(
     ([id, label]) => `<option value="${id}" ${(prefs.guideAfterGame || 'hide') === id ? 'selected' : ''}>${label}</option>`,
   ).join('');
-  const hexScanPosition = prefs.guideHexScanPosition === 'top' ? 'top' : 'bottom';
+  const hexScanPosition = prefs.guideHexScanPosition === 'bottom' ? 'bottom' : 'top';
 
   const appearancePanel = `<section class="panel">
    <div class="panel-head"><h3>外观与侧栏</h3></div>
@@ -194,7 +194,9 @@ export function renderSettingsView({
    <div class="panel-head"><h3>局内小窗与海克斯识卡</h3></div>
    <div class="panel-body">
     ${settingToggle('guide-auto-show', '开局自动显示小窗', prefs.guideAutoShow !== false)}
-    <div class="setting-row"><label for="guide-hex-scan-position"><b>海克斯识卡浮窗位置</b></label><select class="select" id="guide-hex-scan-position"><option value="bottom" ${hexScanPosition === 'bottom' ? 'selected' : ''}>卡片正下方</option><option value="top" ${hexScanPosition === 'top' ? 'selected' : ''}>卡片正上方</option></select></div>
+    ${settingToggle('guide-hex-auto-scan', '自动发现海克斯选牌', prefs.guideHexAutoScan !== false)}
+    ${prefs.guideHexAutoScan === false ? '<p>选牌时按 <kbd class="key">Alt+Q</kbd> 开始识别，选完这轮后自动停止截屏。</p>' : ''}
+    <div class="setting-row"><label for="guide-hex-scan-position"><b>海克斯识卡浮窗位置</b></label><select class="select" id="guide-hex-scan-position"><option value="top" ${hexScanPosition === 'top' ? 'selected' : ''}>卡片正上方</option><option value="bottom" ${hexScanPosition === 'bottom' ? 'selected' : ''}>卡片正下方</option></select></div>
     <div class="settings-subsection">
      <div class="settings-subsection-title">局内显示模块</div>
      <div class="settings-feature-grid">${guideFeatureRows}</div>
@@ -202,6 +204,7 @@ export function renderSettingsView({
     <details class="ui-help" data-disclosure-key="settings-window-help">
      <summary>快捷键与窗口检查</summary>
      <p>主界面 <kbd class="key">Ctrl+Shift+Space</kbd> · 指引 <kbd class="key">Ctrl+Shift+G</kbd> · 识卡 <kbd class="key">Alt+Q</kbd>。建议使用无边框模式。</p>
+     <p>对局掉帧时可关闭自动发现。选牌时按 Alt+Q，只跟踪这轮选牌和换牌，平时不截屏。</p>
      <div class="settings-actions">${button('window-info', '窗口检查', '', 'small')}</div>
     </details>
    </div>

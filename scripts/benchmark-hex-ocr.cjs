@@ -70,6 +70,7 @@ async function benchmark(){
  const policy='<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src data:">';
  await page.loadURL('data:text/html;charset=UTF-8,'+encodeURIComponent(policy));
  const data=JSON.parse(fs.readFileSync(path.join(root,'data/game.json')));
+ const {computeBandSignature,possibleCardRow,watchBandSize}=require(path.join(root,'services/hex-card-matcher.mjs'));
  let image;
  const scanner=require(path.join(root,'electron/hex-card-scanner.cjs'))({
   root,getData:()=>data,getHero:()=>'Ahri',getOwned:()=>[],isQuitting:()=>false,readDiagnosticImage:async()=>image,
@@ -82,6 +83,14 @@ async function benchmark(){
    const png=await page.executeJavaScript('('+paint.toString()+')('+JSON.stringify(fixture)+')');
    image=nativeImage.createFromBuffer(Buffer.from(png,'base64'));
    assert.equal(image.getSize().height,height);
+   // Exercise discovery independently from the forced diagnostic OCR path.
+   // Comparing a hand to itself excludes the bright-flash shortcut.
+   if(cards.length){
+    const thumb=image.resize({width:480,height:270,quality:'good'});
+    const band=thumb.crop({x:38,y:65,width:403,height:97}).resize({...watchBandSize,quality:'good'});
+    const signature=computeBandSignature(band.toBitmap(),watchBandSize.width,watchBandSize.height);
+    assert.ok(possibleCardRow(signature,signature),'Idle probe missed a '+height+'p '+kind+' hand');
+   }
    const start=performance.now();
    const result=await scanner.scan({hero:'Ahri',owned:[],diagnosticOnly:true,imagePath:'synthetic',show:false});
    const elapsed=performance.now()-start;

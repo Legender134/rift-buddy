@@ -16,9 +16,28 @@ function reportRegions(){
  if(typeof requestAnimationFrame!=='function')return measureRegions();
  frame=requestAnimationFrame(()=>measureRegions());
 }
+// Measure the real fonts and translated content before deciding how much
+// detail fits above the game. Never shrink the click target to make room.
+const densities=['tight','summary','short','score','minimal'];
+function fitCardRow(){
+ if(!Number.isFinite(state?.topSpace))return;
+ const wrap=root.querySelector?.('.scan-wrap');
+ if(!wrap?.querySelector('.scan-grid'))return;
+ let index=densities.indexOf(wrap.dataset.fit)+1;
+ while(index<densities.length&&root.getBoundingClientRect().height>state.topSpace){
+  wrap.dataset.fit=densities[index++];
+ }
+ if(index>1)for(const card of wrap.querySelectorAll('.scan-card')){
+  const button=card.querySelector('.scan-pick');
+  if(!button||button.title)continue;
+  const detail=[...card.querySelectorAll('.scan-name,.scan-stat-line,.scan-partner,.scan-note,.scan-next,.scan-source')];
+  button.title=detail.map(node=>node.textContent.trim().replace(/\s+/gu,' ')).join('\n');
+ }
+}
 function measureRegions(crossing=false){
  if(!crossing)frame=null;
  if(!Number.isSafeInteger(state?.layoutVersion))return;
+ if(!crossing)fitCardRow();
  const rows=[...root.querySelectorAll('[data-pick-id]')].map(button=>{
   const {x,y,width,height}=button.getBoundingClientRect();
   return {x,y,width,height};
@@ -50,7 +69,7 @@ function stats(card,ownedCount,regional){
  const hideRate=card.withheld||card.limitedSample;
  return `<div class="scan-stats">
   ${statRow(regional?'持有胜率':'单选胜率',hideRate?null:card.winRate,hideRate?null:card.delta,card.withheld?'来源隐藏':card.limitedSample?'样本过少':'暂无数据','较英雄基准 ')}
-  ${ownedCount||combo||!regional?statRow('组合协同',combo?.winRate,combo?.delta,missing):''}
+  ${ownedCount||combo||!regional?statRow(combo?.scope==='global'?'组合估算':'组合协同',combo?.winRate,combo?.delta,missing):''}
   ${context?`<p class="scan-partner">${e(context+' · 联合局数未知')}</p>`:''}
  </div>`;
 }

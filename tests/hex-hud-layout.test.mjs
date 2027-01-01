@@ -175,18 +175,18 @@ test('the optional Hex route window survives saving and importing legacy prefere
  assert.equal(mergeState(enabled,{...legacy,preferences:{guideHexRoutes:false}},[]).preferences.guideHexRoutes,false);
 });
 
-test('the Hex scan position defaults to bottom and survives saving and importing',async t=>{
- const legacy={...defaultState(),preferences:{}},top={...legacy,preferences:{guideHexScanPosition:'top'}};
- assert.equal(defaultState().preferences.guideHexScanPosition,'bottom');
- assert.equal(validateState(legacy).preferences.guideHexScanPosition,'bottom');
- assert.equal(validateState(top).preferences.guideHexScanPosition,'top');
- assert.equal(validateState({...legacy,preferences:{guideHexScanPosition:'left'}}).preferences.guideHexScanPosition,'bottom');
+test('Hex discovery defaults on and above the cards, preserving explicit choices through saves and imports',async t=>{
+ const legacy={...defaultState(),preferences:{}},custom={...legacy,preferences:{guideHexScanPosition:'bottom',guideHexAutoScan:false}};
+ const settings=state=>[state.preferences.guideHexScanPosition,state.preferences.guideHexAutoScan];
+ assert.deepEqual(settings(defaultState()),['top',true]);
+ assert.deepEqual(settings(validateState(legacy)),['top',true]);
+ assert.deepEqual(settings(validateState({...legacy,preferences:{guideHexScanPosition:'left'}})),['top',true]);
  const dir=await fs.promises.mkdtemp(path.join(os.tmpdir(),'rift-buddy-hex-scan-'));
  t.after(()=>fs.promises.rm(dir,{recursive:true,force:true}));
- await saveState(dir,top);
+ await saveState(dir,custom);
  const saved=await readState(dir);
- assert.equal(saved.preferences.guideHexScanPosition,'top');
- assert.equal(mergeState(saved,legacy,[]).preferences.guideHexScanPosition,'top');
- assert.equal(mergeState(legacy,saved,[]).preferences.guideHexScanPosition,'top');
- assert.equal(mergeState(saved,defaultState(),[]).preferences.guideHexScanPosition,'bottom');
+ assert.deepEqual(settings(saved),['bottom',false]);
+ assert.deepEqual(settings(mergeState(saved,legacy,[])),['bottom',false]);
+ assert.deepEqual(settings(mergeState(legacy,saved,[])),['bottom',false]);
+ assert.deepEqual(settings(mergeState(saved,defaultState(),[])),['top',true]);
 });
