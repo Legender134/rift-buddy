@@ -9,12 +9,12 @@
 
 <p align="center"><strong>选人有搭子，进局有参考。</strong><br>阵容推荐 · 分路配置 · 局内小窗 · 海克斯大乱斗</p>
 <p align="center">
-  <a href="https://room.riftbuddy.dpdns.org/downloads/v1.5.2/RiftBuddy-1.5.2-Setup.exe"><strong>↓ 下载 Windows 版</strong></a>　 ·　
+  <a href="https://room.riftbuddy.dpdns.org/downloads/v1.5.3/RiftBuddy-1.5.3-Setup.exe"><strong>↓ 下载 Windows 版</strong></a>　 ·　
   <a href="https://room.riftbuddy.dpdns.org/downloads/">浏览官网</a>　 ·　
-  <a href="https://github.com/Legender134/rift-buddy/releases/tag/v1.5.2">GitHub 下载</a>　 ·　
-  <a href="https://gitee.com/legender134/rift-buddy/releases/v1.5.2">Gitee 镜像</a>
+  <a href="https://github.com/Legender134/rift-buddy/releases/tag/v1.5.3">GitHub 下载</a>　 ·　
+  <a href="https://gitee.com/legender134/rift-buddy/releases/v1.5.3">Gitee 镜像</a>
 </p>
-<p align="center"><sub>1.5.2 正式版 · Windows x64 · 免费使用 · 无需注册助手账号</sub></p>
+<p align="center"><sub>1.5.3 正式版 · Windows x64 · 免费使用 · 无需注册助手账号</sub></p>
 
 ---
 
@@ -95,6 +95,8 @@
 </tr>
 </table>
 
+识卡浮窗默认显示在卡片上方。可以在「设置 → 窗口与局内指引」切换位置。对局掉帧时，可以关闭「自动发现海克斯选牌」，等选牌出现再按 **Alt+Q**。助手会跟踪本轮换牌，选完后停止截屏。
+
 海克斯资料按游戏版本区分。截图为界面演示，实际请查看软件内的来源与版本标注。
 
 ## 想查的，也在这里
@@ -112,19 +114,21 @@
 2. **进选人，点头像。** 在侧栏查看阵容，点本人英雄预选并准备配置，再去客户端确认锁定。
 3. **无边框，抬眼看。** 进局前按提示切换无边框，游戏中用小窗查看参考。
 
-**下载 1.5.2 正式版** → [完整安装包（约 144 MiB）](https://room.riftbuddy.dpdns.org/downloads/v1.5.2/RiftBuddy-1.5.2-Setup.exe) · [GitHub](https://github.com/Legender134/rift-buddy/releases/tag/v1.5.2) · [Gitee](https://gitee.com/legender134/rift-buddy/releases/v1.5.2) · [SHA-256 校验](https://room.riftbuddy.dpdns.org/downloads/v1.5.2/SHA256SUMS-1.5.2.txt)
+**下载 1.5.3 正式版** → [完整安装包（约 144 MiB）](https://room.riftbuddy.dpdns.org/downloads/v1.5.3/RiftBuddy-1.5.3-Setup.exe) · [GitHub](https://github.com/Legender134/rift-buddy/releases/tag/v1.5.3) · [Gitee](https://gitee.com/legender134/rift-buddy/releases/v1.5.3) · [SHA-256 校验](https://room.riftbuddy.dpdns.org/downloads/v1.5.3/SHA256SUMS-1.5.3.txt)
 
 <details>
 <summary><strong>已经安装？查看增量更新与镜像下载说明</strong></summary>
 
 在「数据与连接 → 软件更新」检查更新。适用的补丁会在助手退出后后台安装，完成后自动打开新版，保留收藏和个人配置。
 
-- **1.5.1 → 1.5.2** [专用增量补丁（约 0.62 MiB）](https://room.riftbuddy.dpdns.org/downloads/v1.5.2/RiftBuddy-1.5.2-From-1.5.1-Update.exe)。
-- **1.5.0 → 1.5.2** [专用增量补丁（约 1.49 MiB）](https://room.riftbuddy.dpdns.org/downloads/v1.5.2/RiftBuddy-1.5.2-From-1.5.0-Update.exe)。
-- **1.4.7 → 1.5.2** [专用增量补丁（约 2.13 MiB）](https://room.riftbuddy.dpdns.org/downloads/v1.5.2/RiftBuddy-1.5.2-From-1.4.7-Update.exe)。
-- **1.4.6 → 1.5.2** [专用增量补丁（约 2.18 MiB）](https://room.riftbuddy.dpdns.org/downloads/v1.5.2/RiftBuddy-1.5.2-From-1.4.6-Update.exe)。
-- **1.4.5 → 1.5.2** [专用增量补丁（约 2.18 MiB）](https://room.riftbuddy.dpdns.org/downloads/v1.5.2/RiftBuddy-1.5.2-From-1.4.5-Update.exe)。仅适用于对应旧版本，其他版本请使用完整包。
-- **Gitee 手动下载**时，将两个分卷与 `RiftBuddy-1.5.2-Merge.cmd` 放在同一文件夹，双击脚本合并安装包。
+- **1.5.2 → 1.5.3** [专用增量补丁（约 0.42 MiB）](https://room.riftbuddy.dpdns.org/downloads/v1.5.3/RiftBuddy-1.5.3-From-1.5.2-Update.exe)。
+- **1.5.1 → 1.5.3** [专用增量补丁（约 0.72 MiB）](https://room.riftbuddy.dpdns.org/downloads/v1.5.3/RiftBuddy-1.5.3-From-1.5.1-Update.exe)。
+- **1.5.0 → 1.5.3** [专用增量补丁（约 1.50 MiB）](https://room.riftbuddy.dpdns.org/downloads/v1.5.3/RiftBuddy-1.5.3-From-1.5.0-Update.exe)。
+- **1.4.7 → 1.5.3** [专用增量补丁（约 2.13 MiB）](https://room.riftbuddy.dpdns.org/downloads/v1.5.3/RiftBuddy-1.5.3-From-1.4.7-Update.exe)。
+- **1.4.6 → 1.5.3** [专用增量补丁（约 2.18 MiB）](https://room.riftbuddy.dpdns.org/downloads/v1.5.3/RiftBuddy-1.5.3-From-1.4.6-Update.exe)。
+- **1.4.5 → 1.5.3** [专用增量补丁（约 2.18 MiB）](https://room.riftbuddy.dpdns.org/downloads/v1.5.3/RiftBuddy-1.5.3-From-1.4.5-Update.exe)。仅适用于对应旧版本，其他版本请使用完整包。
+- **Gitee 手动下载**时，将两个分卷与 `RiftBuddy-1.5.3-Merge.cmd` 放在同一文件夹，双击脚本合并安装包。
+- Gitee 只保留最新版安装文件。旧版安装包可从 [GitHub 历史发布页](https://github.com/Legender134/rift-buddy/releases) 下载。
 
 </details>
 
@@ -162,7 +166,7 @@ pnpm start
 
 提交前运行 `pnpm test`、`pnpm check`，并按改动验证打包后的应用。Electron 主进程与预加载在 `electron/`，界面在 `src/`，共享推荐逻辑在 `src/core/`。
 
-当前源码为 **1.5.3**。上方链接指向已发布的 Windows 安装包 **1.5.2**。
+当前源码和已发布的 Windows 安装包均为 **1.5.3**。
 
 本项目有权许可的原创代码和文档允许非商业使用、修改和再分发，商用须事先取得相关权利人的书面授权。详见[非商业使用许可](LICENSE)和[其他贡献及第三方声明](THIRD_PARTY_NOTICES.md)。已发布版本沿用随附的许可。
 
