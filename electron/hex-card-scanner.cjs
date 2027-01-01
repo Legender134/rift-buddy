@@ -7,6 +7,7 @@ const {readHexOffers,resolveDuplicateCards}=require('../services/hex-card-reader
 const {createIconThread}=require('../services/hex-icon-thread.mjs');
 const VIEW_ROUNDING_TOLERANCE=4;
 const MAX_PROBE_FRAMES=6;
+const IDLE_CAPTURE_MS=420;
 const MAX_MOTION_PROBES=4;
 const MOTION_CHECK_MS=1800;
 const INITIAL_OCR_RETRY_MS=500;
@@ -64,7 +65,7 @@ module.exports=function createHexCardScanner({root,getData,getDataRevision=()=>u
  function scanPayload(){
   const visible=depsCache?.hexOverlayState?.(lastResult);
   return visible?{...withPresentation(visible),layoutVersion:scanLayoutVersion,
-   topSpace:!overlayDiagnostic&&scanPosition()==='top'?scanAnchor(lastGeometry).topSpace:null,
+   availableHeight:overlayDiagnostic?null:scanAnchor(lastGeometry).availableHeight,
    canRescan:!overlayDiagnostic&&canRescan()===true}:null;
  }
  const hudPayload=()=>lastHud?{...withPresentation(lastHud),layoutVersion:hudLayoutVersion}:null;
@@ -272,12 +273,13 @@ module.exports=function createHexCardScanner({root,getData,getDataRevision=()=>u
   // A wrapped title or a body line must never pull the row down the screen.
   const title=geometry?.normTitleY;
   const fraction=Number.isFinite(title)?Math.max(.10,Math.min(.24,title-.17)):.24;
-  const edge=Math.min(area.y+area.height-6,Math.round(anchor.y+anchor.height*fraction)-4);
-  return {anchor,area,edge,topSpace:Math.max(1,edge-Math.max(area.y+6,anchor.y+4))};
+  const requested=scanPosition()==='bottom'?Math.round(anchor.y+anchor.height)-6:Math.round(anchor.y+anchor.height*fraction)-4;
+  const edge=Math.min(area.y+area.height-6,requested);
+  return {anchor,area,edge,availableHeight:Math.max(1,edge-Math.max(area.y+6,anchor.y+4))};
  }
 
  function overlayBounds(geometry=null,result=null){
-  const {anchor,area,edge,topSpace}=scanAnchor(geometry);
+  const {anchor,area,edge,availableHeight}=scanAnchor(geometry);
   const hasNotes=result?.notice||result?.verdict?.incompleteOffers||result?.verdict?.comparison||result?.verdict?.bestId===null||result?.verdict?.cards.some(card=>card.radarMatch);
   const scale=normalizePresentation(getPresentation()).textScale;
   const baseHeight=Math.min(182,Math.max(134,Math.round(anchor.height*.16)))+(hasNotes?64:0);
@@ -288,8 +290,10 @@ module.exports=function createHexCardScanner({root,getData,getDataRevision=()=>u
    const current=measurement&&measurement.revision===result?.offerRevision&&Math.abs(measurement.width-width)<=8&&measurement.scale===scale;
    const measured=current?measurement.height:initialHeight;
    // Do not reuse a tall measurement after a move into a shorter viewport.
-   // Reserve the header and the pick button even in a tiny game window.
-   const limit=!overlayDiagnostic&&scanPosition()==='top'?Math.max(topSpace,Math.ceil(72*scale)):area.height;
+   // The minimal row needs a header, a full pick button and, on a failed
+   // pick or an undecided hand, one status line above the buttons.
+   const minRow=result?.notice||result?.verdict?.bestId===null?90:72;
+   const limit=overlayDiagnostic?area.height:Math.max(availableHeight,Math.ceil(minRow*scale));
    return Math.min(Math.max(1,area.height-16),measured,limit);
   };
   let width,x;
@@ -308,11 +312,6 @@ module.exports=function createHexCardScanner({root,getData,getDataRevision=()=>u
    x=Math.max(area.x+12,Math.min(area.x+area.width-width-12,Math.round(anchor.x+(anchor.width-width)/2)));
   }
   const height=heightFor(width);
-  if(scanPosition()==='bottom'){
-   const bottomEdge=Math.min(area.y+area.height-6,anchor.y+anchor.height-6);
-   const y=Math.max(area.y+6,Math.min(area.y+area.height-height-6,Math.round(bottomEdge-height)));
-   return {x,y,width,height};
-  }
   const y=Math.max(area.y+6,edge-height);
   return {x,y,width,height};
  }
@@ -797,7 +796,9 @@ module.exports=function createHexCardScanner({root,getData,getDataRevision=()=>u
     if(!show&&lastResult&&(checkingChangedHand||action.action==='update'))retireComparisonOverlay();
     lastOfferBandSig=sig;
     lastBandSig=null;lastProbeSig=null;
-    syncTimers();
+    // A manual hit can interrupt a longer idle wait. Start following the
+    // identified hand immediately, including its first reroll.
+    scheduleWatch();
    }
    if(!stillCurrent())return null;
    if(show)showOverlay(result,geometry,{manual:true,inventory});
@@ -848,18 +849,18 @@ module.exports=function createHexCardScanner({root,getData,getDataRevision=()=>u
    // Don't run desktop-sized OCR on every camera movement. Only the idle
    // phase may use negative visual evidence. Rerolls, ambiguous reads and
    // the three confirmations that close a hand always use the normal path.
+   const idle=phase==='idle'&&!trackedHero&&!lastOfferBandSig&&lastBandVisible===false&&
+    !comparisonInvalidated&&!ocrRetryDelay&&!recheck&&probeStaticFrames&&(fast||!!ocrWorker?.recognizeImage);
    const moving=phase==='idle'&&!trackedHero&&!lastOfferBandSig&&movingBackground;
-   const sampleMotion=moving&&lastBandVisible===false&&!comparisonInvalidated&&
-    canSampleMotion(geometrySnapshot)&&(fast||ocrWorker?.recognizeImage);
+   const sampleMotion=moving&&idle&&canSampleMotion(geometrySnapshot);
    const smooth=sampleMotion&&matcher.dimSmoothBand(lastBandSig);
-   // With identical pixels, 14 x 145 ms and 9 x 300 ms are still below
-   // the old periodic intervals (7 x 320 ms and 7 x 420 ms). Never extend
-   // an incomplete or invalidated comparison, or an unverified reference.
-   const settled=lastBandVisible===false||
-    lastBandVisible===true&&lastResult?.slots?.length>=3&&lastResult.slots.every(s=>s?.id);
+   // Only an unchanged, complete hand can extend the fast probe sequence.
+   // For an overdue full check, avoid asking the OS for a thumbnail first.
+   const settled=phase==='selecting'&&lastBandVisible===true&&lastResult?.slots?.length>=3&&lastResult.slots.every(s=>s?.id);
+   const overdue=sampleMotion&&Date.now()-lastFullAt>=MOTION_CHECK_MS;
    const limit=sampleMotion?(smooth?1:MAX_MOTION_PROBES):
-    fast&&lastProbeSig&&settled&&!comparisonInvalidated?(phase==='selecting'?13:8):MAX_PROBE_FRAMES;
-   if(probeStaticFrames&&lastBandSig&&(!moving||sampleMotion)&&phase!=='paused'&&!confirmingClose&&!ocrRetryDelay&&!recheck&&probeFrames<limit){
+    fast&&lastProbeSig&&settled&&!comparisonInvalidated?13:MAX_PROBE_FRAMES;
+   if(probeStaticFrames&&lastBandSig&&(!moving||sampleMotion)&&!overdue&&phase!=='paused'&&!confirmingClose&&!ocrRetryDelay&&!recheck&&probeFrames<limit){
     probeFrames++;
     const probe=await captureGameImage(null,{probe:true,geometry:geometrySnapshot,stillCurrent});
     if(!probe||!stillCurrent())return;
@@ -877,8 +878,11 @@ module.exports=function createHexCardScanner({root,getData,getDataRevision=()=>u
       motionProbe=probeSignature;
       return;
      }
-    }else if(lastProbeSig&&!matcher.bandSignatureChanged(lastProbeSig,probeSignature)&&
-      (probeFrames<=MAX_PROBE_FRAMES||matcher.sameBandPixels(lastProbeSig,probeSignature)))return;
+    }else if(lastProbeSig){
+     const changed=matcher.bandSignatureChanged(lastProbeSig,probeSignature);
+     if(!changed&&(probeFrames<=MAX_PROBE_FRAMES||matcher.sameBandPixels(lastProbeSig,probeSignature)))return;
+     if(changed&&idle&&matcher.sameIdleBackground(lastProbeSig,probeSignature))return;
+    }
     checkingChangedHand=!!lastOfferBandSig;
    }
    const capturedAt=Date.now();
@@ -893,9 +897,15 @@ module.exports=function createHexCardScanner({root,getData,getDataRevision=()=>u
    const titleBand=cropTitleBand(capture.image);
    const sig=titleBandSignature(titleBand,matcher);
    const bandChanged=matcher.bandSignatureChanged(lastBandSig,sig);
+   const extraRead=idle&&!!probeSignature;
+   if(bandChanged&&idle&&matcher.sameIdleBackground(lastBandSig,sig)){
+    movingBackground=false;
+    lastProbeSig??=probeSignature;
+    return extraRead;
+   }
    movingBackground=phase==='idle'&&!!lastBandSig&&bandChanged;
    if(probeSignature||bandChanged)lastProbeSig=probeSignature;
-   if(phase!=='paused'&&!confirmingClose&&!ocrRetryDelay&&!recheck&&!bandChanged)return;
+   if(phase!=='paused'&&!confirmingClose&&!ocrRetryDelay&&!recheck&&!bandChanged)return extraRead;
    // Compare with the last detected hand even if the OCR cache was reset.
    const unchangedOffer=!!lastOfferBandSig&&(lastOfferBandSig===lastBandSig?
     !bandChanged:!matcher.bandSignatureChanged(lastOfferBandSig,sig));
@@ -912,7 +922,12 @@ module.exports=function createHexCardScanner({root,getData,getDataRevision=()=>u
     backOffOcr();
     if(!visible){autoSession.onDetection({visible:null});return;}
    }else{
-    if(bandChanged){uncertainOcrRetries=0;titleRetries=0;}
+    if(bandChanged){
+     uncertainOcrRetries=0;
+     // A single stray word over a moving game is still the same unresolved
+     // opening. Do not grant two more fast retries on every background change.
+     if(phase!=='idle'||visible!==null||lastBandVisible!==null||!lastBandSig)titleRetries=0;
+    }
     // Showing a partial hand clears uncertainty about the previous hand,
     // but it must not renew the font warm-up allowance on a static image.
     const partial=visible===true&&result.slots.some(slot=>!slot?.id);
@@ -985,6 +1000,7 @@ module.exports=function createHexCardScanner({root,getData,getDataRevision=()=>u
       }
      }
     }
+    return extraRead&&visible===false&&!ocrFailed;
    }
   }catch(error){
    if(!stillCurrent())return;
@@ -1008,17 +1024,18 @@ module.exports=function createHexCardScanner({root,getData,getDataRevision=()=>u
   return crop.width*scale>=240&&crop.height*scale>=135;
  }
 
- function scheduleWatch(){
+ function scheduleWatch(extraRead=false){
   clearTimeout(watchTimer);watchTimer=null;
   if(!watchEnabled()||!captureAllowed())return;
   const selecting=autoSession?.snapshot().phase==='selecting';
   const fast=probeStaticFrames&&ocrWorker?.isNative?.();
-  const quiet=fast&&movingBackground&&lastBandVisible===false&&!trackedHero&&!recheckTitles&&
-   lastBandSig&&!depsCache.matcher.dimSmoothBand(lastBandSig);
-  const interval=Math.max(ocrRetryDelay,selecting?(fast?145:320):(fast&&!quiet?300:420));
+  // A thumbnail and its immediate full confirmation are two desktop
+  // requests. Pay for both only after a negative result, never on a hand.
+  const idleDelay=fast&&recheckTitles?300:IDLE_CAPTURE_MS*(extraRead?2:1);
+  const interval=Math.max(ocrRetryDelay,selecting?(fast?145:320):idleDelay);
   watchTimer=setTimeout(async()=>{
-   await autoTick().catch(()=>{});
-   scheduleWatch();
+   const extra=await autoTick().catch(()=>false);
+   scheduleWatch(extra);
   },interval);
   watchTimer.unref?.();
  }

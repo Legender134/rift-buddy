@@ -4,7 +4,7 @@ import game from '../data/game.json' with {type:'json'};
 import * as matcher from '../services/hex-card-matcher.mjs';
 import {
  detectAugmentOffersFromOcrLines,fuseCardRecognition,matchAugmentByText,defaultHexCardSlots,
- watchBandSize,computeBandSignature,bandSignatureChanged,possibleCardRow,
+ watchBandSize,computeBandSignature,bandSignatureChanged,possibleCardRow,sameIdleBackground,
 } from '../services/hex-card-matcher.mjs';
 import {effectRegion,matchCardDescription,recoverCardDescriptions} from '../services/hex-card-description.mjs';
 import {alignCardRow,locateCardRow} from '../services/hex-card-layout.mjs';
@@ -803,6 +803,28 @@ test('idle thumbnail distinguishes aligned titles from scattered effects and fai
    assert.equal(possibleCardRow(before,signature(pixels)),true,'faded titles, including just the two outer choices');
   }
  }
+});
+
+test('empty-scene tolerance never suppresses an emerging row, dim stroke, broad transition or unknown sample',()=>{
+ const {width,height}=watchBandSize;
+ const signature=pixels=>computeBandSignature(pixels,width,height);
+ const base=Buffer.alloc(width*height*4,78);
+ base.fill(220,0,20);
+ const before=signature(base);
+ const changed=Buffer.from(base);
+ const mark=(x,y,w,h,value)=>{
+  for(let j=y;j<y+h;j++)changed.fill(value,(j*width+x)*4,(j*width+x+w)*4);
+ };
+ mark(34,17,12,1,170);
+ assert.equal(sameIdleBackground(before,signature(changed)),true);
+ mark(70,37,9,3,116);
+ mark(142,37,9,3,116);
+ assert.equal(sameIdleBackground(before,signature(changed)),false);
+ const dim=Buffer.alloc(base.length,50),faint=Buffer.from(dim);
+ faint.fill(80,width*15*4,(width*15+4)*4);
+ assert.equal(sameIdleBackground(signature(dim),signature(faint)),false);
+ assert.equal(sameIdleBackground(before,signature(Buffer.alloc(base.length,81))),false);
+ assert.equal(sameIdleBackground(before,new Uint8Array(48)),false);
 });
 
 test('a tiny title edit in any card triggers re-reading while uniform noise and isolated specks do not',()=>{

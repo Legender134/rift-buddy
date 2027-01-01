@@ -1085,8 +1085,8 @@ test('live Hex row follows the captured game, staying above the OCR band even wi
     const scan=f.windows.at(-1);
     scan.emit('ready-to-show');
     const view=f.call(scan,'hex-scan-bootstrap');
-    assert.ok(view.topSpace>150&&view.topSpace<game.height*.24);
-    const measured={width:scan.getBounds().width,height:view.topSpace,scale:1,layoutVersion:view.layoutVersion,offerRevision:view.offerRevision};
+    assert.ok(view.availableHeight>150&&view.availableHeight<game.height*.24);
+    const measured={width:scan.getBounds().width,height:view.availableHeight,scale:1,layoutVersion:view.layoutVersion,offerRevision:view.offerRevision};
     assert.equal(f.call(scan,'hex-scan-regions',[],measured),true);
     const b=scan.getBounds();
     assert.equal(b.x+b.width/2,game.x+game.width/2);
@@ -1094,9 +1094,48 @@ test('live Hex row follows the captured game, staying above the OCR band even wi
     game.y=0;game.height=640;
     f.scanner.setContext({active:true,foreground:true,hero:'Ashe',gameId:'321'});
     const moved=f.call(scan,'hex-scan-bootstrap');
-    assert.ok(moved.topSpace<view.topSpace);
+    assert.ok(moved.availableHeight<view.availableHeight);
     assert.equal(f.call(scan,'hex-scan-regions',[],measured),false);
   }finally{f.scanner.destroy();}
+});
+
+test('a small Hex window leaves room to retry a failed pick without capturing the adjacent game', async () => {
+  for(const scale of [1,1.1,1.25]){
+    const game={x:0,y:0,width:614,height:345};
+    let position='top';
+    const f=wave2HexHarness(()=>({textScale:scale}),undefined,{getGameBounds:()=>game,getScanPosition:()=>position,onPick:()=>false});
+    Object.assign(f.area,{width:1536,height:831});
+    f.setOwned([]);
+    f.scanner.setContext({active:true,foreground:true,hero:'Ashe',gameId:'321'});
+    try{
+      await f.scanner.scan();
+      const win=f.windows.at(-1);
+      win.emit('ready-to-show');
+      const read=()=>f.call(win,'hex-scan-bootstrap');
+      const initial=read();
+      assert.equal(await f.call(win,'hex-scan-pick',58,initial.layoutVersion),false);
+      const {notice,layoutVersion,offerRevision,availableHeight}=read();
+      assert.match(notice,/重试/);
+      const button={x:60,y:43*scale,width:88*scale,height:40*scale};
+      const height=Math.ceil(85*scale);
+      assert.ok(height>availableHeight);
+      const view={layoutVersion,offerRevision,width:win.getBounds().width,height,scale};
+      assert.equal(f.call(win,'hex-scan-regions',[button],view),true);
+      const fitted=win.getBounds();
+      assert.equal(fitted.height,height);
+      const x=fitted.x+button.x+10,y=fitted.y+Math.ceil(button.y+button.height);
+      f.cursor({x,y:y-1});f.pollPointer();
+      assert.equal(win.ignored,false);
+      f.cursor({x,y});f.pollPointer();
+      assert.equal(win.ignored,true);
+      position='bottom';
+      f.scanner.publishPresentation();
+      const bottom=read();
+      assert.equal(bottom.availableHeight,game.height-12);
+      assert.equal(f.call(win,'hex-scan-regions',[],{...view,layoutVersion:bottom.layoutVersion,height:380}),true);
+      assert.equal(win.getBounds().y+win.getBounds().height,game.height-6);
+    }finally{f.scanner.destroy();}
+  }
 });
 
 test('fractional Windows DPI keeps all three Hex scan pick buttons reachable after resizing', async () => {

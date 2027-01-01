@@ -111,6 +111,25 @@ export function possibleCardRow(previous,next){
  return false;
 }
 
+// Only compare with a confirmed empty scene. A few moving health bars or
+// damage numbers can look like a one-letter reroll to bandSignatureChanged.
+// Keep the original reference so a gradual transition cannot drift past it.
+export function sameIdleBackground(previous,next){
+ const a=bandPixels.get(previous),b=bandPixels.get(next);
+ if(!a||!b||a.length!==watchBandSize.width*watchBandSize.height||a.length!==b.length)return false;
+ // Require both a small change in total light and a small changed area.
+ // Exit early on camera motion. Never suppress a possible row or an
+ // emerging faint stroke on a smooth background.
+ let total=0,changed=0;
+ for(let i=0;i<a.length;i++){
+  const d=Math.abs(a[i]-b[i]);
+  total+=d;
+  if(d>=8)changed++;
+  if(total>a.length*1.25||changed>a.length*.02)return false;
+ }
+ return !dimSmoothBand(previous)&&!possibleCardRow(previous,next);
+}
+
 export function bandSignatureChanged(prev,next,threshold=2.5){
  if(!prev||!next||prev.length!==next.length)return true;
  const a=bandPixels.get(prev),b=bandPixels.get(next);

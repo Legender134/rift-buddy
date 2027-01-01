@@ -1403,7 +1403,7 @@ test('bright gameplay bounds desktop-sized OCR and resumes fast selection on the
   f.setOcrGate(()=>{reads++;});
   for(let i=0;i<12;i++){
     f.setFrame([],{shade:130+i*6});
-    await f.tick(i===1?300:420);
+    await f.tick(i===2?840:420);
   }
   assert.equal(captures.filter(w=>w<=480).length,9);
   assert.equal(captures.filter(w=>w>480).length,4);
@@ -1419,11 +1419,57 @@ test('bright gameplay bounds desktop-sized OCR and resumes fast selection on the
   assert.deepEqual(f.diagnostics,[]);
 });
 
+test('local movement in an empty scene does not trigger OCR, but the same change in a hand checks for a reroll',async t=>{
+  const f=await hexScannerFixture(t,{probeStaticFrames:true,nativeWorker:true});
+  const captures=[];
+  let reads=0;
+  f.setCaptureGate(width=>captures.push(width));
+  f.setOcrGate(()=>{reads++;});
+  const {width,height}=hexMatcher.watchBandSize;
+  const bar=(x,level)=>{
+    const pixels=Buffer.alloc(width*height*4,level);
+    const first=(width*31+x)*4;
+    pixels.fill(225,first,first+12*4);
+    return pixels;
+  };
+  for(let i=0;i<16;i++){
+    f.setFrame([],{shade:bar(20+i*3,140)});
+    await f.tick(i===2?840:420);
+  }
+  assert.equal(reads,1,'one confirmed empty image is enough for small, local differences');
+  assert.equal(captures.length,17,'a thumbnail plus its full reference must count as two desktop requests');
+  assert.equal(captures.filter(w=>w>480).length,4,'the periodic full-size check still runs');
+  f.setFrame([20001,20002,20003],{shade:bar(10,170)});
+  await f.tick(420);
+  assert.deepEqual(f.currentRound().options,[20001,20002,20003]);
+  f.setFrame([20004,20002,20003],{shade:bar(30,170)});
+  await f.tick(145);
+  assert.deepEqual(f.currentRound().options,[20004,20002,20003]);
+  assert.equal(reads,3);
+  assert.deepEqual(f.diagnostics,[]);
+});
+
+test('Alt+Q bypasses a double-read idle delay and immediately follows the first reroll',async t=>{
+  const f=await hexScannerFixture(t,{probeStaticFrames:true,nativeWorker:true});
+  f.setFrame([],{shade:20});
+  await f.tick(420);
+  f.setFrame([],{shade:26});
+  await f.tick(420);
+  assert.equal(f.timer(840),1);
+  f.setFrame([20001,20002,20003],{shade:90});
+  assert.ok((await f.scanner.scan()).verdict);
+  assert.equal(f.timer(840),0);
+  f.setFrame([20001,20004,20003],{shade:104});
+  await f.tick(145);
+  assert.deepEqual(f.currentRound().options,[20001,20004,20003]);
+  assert.deepEqual(f.diagnostics,[]);
+});
+
 test('manual discovery performs no idle reads, follows rerolls and stops after the third confirmed absence',async t=>{
   const f=await hexScannerFixture(t,{probeStaticFrames:true,nativeWorker:true,autoScan:false});
   const captures=[];
   f.setCaptureGate(width=>captures.push(width));
-  const idle=()=>[145,250,300,320,420].every(delay=>!f.timer(delay));
+  const idle=()=>[145,250,300,320,420,840].every(delay=>!f.timer(delay));
   assert.ok(idle());
   f.setDiscovery(false);
   assert.ok(idle());
@@ -1438,7 +1484,7 @@ test('manual discovery performs no idle reads, follows rerolls and stops after t
   assert.ok(idle());
   assert.deepEqual(f.currentRound().options,[]);
   f.setDiscovery(true);
-  assert.equal(f.timer(300),1);
+  assert.equal(f.timer(420),1);
   assert.deepEqual(f.diagnostics,[]);
 });
 
@@ -1453,8 +1499,8 @@ test('switching off discovery retires an in-flight read even if the preference i
   release.resolve();
   await tick;
   assert.equal(f.results.length,0);
-  assert.equal(f.timer(300),1);
-  await f.tick(300);
+  assert.equal(f.timer(420),1);
+  await f.tick(420);
   assert.deepEqual(f.currentRound().options,[20001,20002,20003]);
 });
 
@@ -1471,14 +1517,14 @@ test('shaded motion tolerates a broad midtone, but one faint stroke still checks
   };
   for(const level of [130,140,150,160]){
     f.setFrame([],{shade:shaded(level)});
-    await f.tick(level===130?420:300);
+    await f.tick(level===150?840:420);
   }
   assert.deepEqual(captures,[1280,480,1280,480,1280]);
   const first=shaded(170);
   const at=(width*27+112)*4;
   first.fill(176,at,at+3);
   f.setFrame([20001,20002,20003],{shade:first});
-  await f.tick(300);
+  await f.tick(420);
   assert.deepEqual(captures.slice(-2),[480,1280]);
   assert.deepEqual(f.currentRound().options,[20001,20002,20003]);
   assert.deepEqual(f.diagnostics,[]);
@@ -1490,12 +1536,12 @@ test('dim moving backgrounds can omit at most one native full capture, and text 
   f.setCaptureGate(width=>captures.push(width));
   for(const shade of [20,26,32,38]){
     f.setFrame([],{shade});
-    await f.tick(shade===20?420:300);
+    await f.tick(shade===32?840:420);
   }
   assert.deepEqual(captures,[1280,480,1280,480,1280]);
   assert.equal(f.overlay(),undefined);
   f.setFrame([20001,20002,20003],{shade:176});
-  await f.tick(300);
+  await f.tick(420);
   assert.deepEqual(captures.slice(-2),[480,1280]);
   assert.deepEqual(f.currentRound().options,[20001,20002,20003]);
   assert.deepEqual(f.diagnostics,[]);
@@ -1507,10 +1553,10 @@ test('a small desktop thumbnail cannot delay a dim first hand',async t=>{
   f.setCaptureGate(width=>{captures.push(width);if(width<=480)return 'small';});
   for(const shade of [20,26]){
     f.setFrame([],{shade});
-    await f.tick(shade===20?420:300);
+    await f.tick(420);
   }
   f.setFrame([20001,20002,20003],{shade:53});
-  await f.tick(300);
+  await f.tick(840);
   assert.deepEqual(captures.slice(-2),[480,1280]);
   assert.deepEqual(f.currentRound().options,[20001,20002,20003]);
   assert.deepEqual(f.diagnostics,[]);
@@ -1520,12 +1566,12 @@ test('a dim hand hiding entirely in a low-detail thumbnail is checked on the ver
   const f=await hexScannerFixture(t,{probeStaticFrames:true,nativeWorker:true});
   for(const shade of [20,26]){
     f.setFrame([],{shade});
-    await f.tick(shade===20?420:300);
+    await f.tick(420);
   }
   f.setFrame([20001,20002,20003],{shade:53});
-  await f.tick(300);
+  await f.tick(840);
   assert.equal(f.overlay(),undefined);
-  await f.tick(300);
+  await f.tick(420);
   assert.deepEqual(f.currentRound().options,[20001,20002,20003]);
   assert.equal(f.timer(145),1);
   assert.deepEqual(f.diagnostics,[]);
@@ -1564,6 +1610,19 @@ test('a stationary first hand gets a second look after only one title was legibl
   await f.tick(300);
   assert.deepEqual(f.currentRound().options,[20001,20002,20003]);
   assert.deepEqual(f.picks,[]);
+});
+
+test('a moving scene with one stray title cannot renew fast discovery indefinitely',async t=>{
+  const f=await hexScannerFixture(t,{probeStaticFrames:true,nativeWorker:true});
+  for(const [i,delay] of [420,300,300,420,420].entries()){
+    f.setFrame([20001,null,null],{shade:40+i*12});
+    await f.tick(delay);
+    assert.equal(f.overlay(),undefined);
+  }
+  f.setFrame([20001,20002,20003],{shade:128});
+  await f.tick(420);
+  assert.deepEqual(f.currentRound().options,[20001,20002,20003]);
+  assert.equal(f.timer(145),1);
 });
 
 test('the first partially legible frame is retried even with an already warm title renderer',async t=>{

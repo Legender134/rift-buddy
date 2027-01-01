@@ -129,6 +129,15 @@ html,body{margin:0;padding:0;background:transparent;overflow:hidden;font-family:
 .scan-wrap:is([data-fit=score],[data-fit=minimal]) .scan-name{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .scan-wrap:is([data-fit=score],[data-fit=minimal]) .scan-card{gap:1px;padding-block:2px}
 .scan-wrap[data-fit=minimal] .scan-stats{display:none}
+/* A second badge line can push every pick target outside the native window.
+   In this last density keep the grade and the recommendation on one line. */
+.scan-wrap[data-fit=minimal]{padding-block:0;gap:1px}
+.scan-wrap[data-fit=minimal] .scan-card,.scan-wrap[data-fit=minimal] .scan-tier{padding-block:1px}
+.scan-wrap[data-fit=minimal] .scan-tier span{display:none}
+.scan-wrap[data-fit=minimal] .scan-tier small{display:inline;margin:0}
+.scan-wrap[data-fit=minimal] .scan-empty{
+ padding:0 4px;line-height:1.2;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;
+}
 @media(prefers-reduced-motion:no-preference){
  .scan-card.is-refreshed{animation:hex-refresh-glow .65s ease-out}
  @keyframes hex-refresh-glow{from{outline:2px solid var(--rb-ours)}to{outline:2px solid transparent}}

@@ -16,21 +16,24 @@ function reportRegions(){
  if(typeof requestAnimationFrame!=='function')return measureRegions();
  frame=requestAnimationFrame(()=>measureRegions());
 }
-// Measure the real fonts and translated content before deciding how much
-// detail fits above the game. Never shrink the click target to make room.
+// Fit the measured row above the cards or within a short bottom-aligned
+// game window. Never shrink the click target to make room.
 const densities=['tight','summary','short','score','minimal'];
 function fitCardRow(){
- if(!Number.isFinite(state?.topSpace))return;
+ if(!Number.isFinite(state?.availableHeight))return;
  const wrap=root.querySelector?.('.scan-wrap');
  if(!wrap?.querySelector('.scan-grid'))return;
  let index=densities.indexOf(wrap.dataset.fit)+1;
- while(index<densities.length&&root.getBoundingClientRect().height>state.topSpace){
+ while(index<densities.length&&root.getBoundingClientRect().height>state.availableHeight){
   wrap.dataset.fit=densities[index++];
  }
- if(index>1)for(const card of wrap.querySelectorAll('.scan-card')){
+ if(index<=1)return;
+ const notice=wrap.querySelector('.scan-empty');
+ for(const card of wrap.querySelectorAll('.scan-card')){
   const button=card.querySelector('.scan-pick');
   if(!button||button.title)continue;
   const detail=[...card.querySelectorAll('.scan-name,.scan-stat-line,.scan-partner,.scan-note,.scan-next,.scan-source')];
+  if(notice)detail.unshift(notice);
   button.title=detail.map(node=>node.textContent.trim().replace(/\s+/gu,' ')).join('\n');
  }
 }
@@ -166,12 +169,13 @@ function render(value){
   const recommended=complete&&!conflict&&!owned.has(card.id)&&card.recommended&&verdict.bestId===card.id;
   const pickLabel=verdict.decisionLabel==='差距接近按玩法任选'?'接近':verdict.decisionLabel==='优先参考'?'参考':'首选';
   const tierLabel=conflict?'冲突':recommended&&tier==='S'?pickLabel:tierLabels[tier];
+  const badge=recommended&&tier!=='S'?`<span>${e(tierLabel)}</span><small>${e(pickLabel)}</small>`:e(tierLabel);
   const cardClass=conflict?' is-conflict':recommended?' is-best':'';
   return `<article class="scan-card hud-surface${cardClass}${refreshedClass}" title="${e([recommended&&verdict.decisionLabel,...(card.why||[]),card.whenToPick].filter(Boolean).join(' · '))}">
    <header class="scan-head">
     <img src="${e(imgSrc('augment',card.id))}" alt="">
     <b class="scan-name">${e(card.name||value.slots[index].name||'强化 #'+card.id)}</b>
-    <span class="scan-tier" data-tier="${e(tier)}">${e(tier)} ${e(tierLabel)}${recommended&&tier!=='S'?'<small>'+e(pickLabel)+'</small>':''}</span>
+    <span class="scan-tier" data-tier="${e(tier)}">${e(tier)} ${badge}</span>
    </header>
    ${stats(card,owned.size,verdict.source?.includes('AramHex'))}
    ${cardNote(card)}

@@ -4,7 +4,7 @@ import {inflateSync} from 'node:zlib';
 import {createTitleMatcher} from './hex-title-matching.mjs';
 import {iconDetail} from './hex-icon-detail.mjs';
 export {verifyIconDetail} from './hex-icon-detail.mjs';
-export {watchBandSize,computeBandSignature,bandSignatureChanged,sameBandPixels,dimSmoothBand,possibleCardRow} from './hex-band-signature.mjs';
+export {watchBandSize,computeBandSignature,bandSignatureChanged,sameBandPixels,dimSmoothBand,possibleCardRow,sameIdleBackground} from './hex-band-signature.mjs';
 export {matchAugmentByText,fuseCardRecognition} from './hex-title-matching.mjs';
 
 const FEATURE_SIZE=16;
